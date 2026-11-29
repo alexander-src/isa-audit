@@ -365,3 +365,260 @@ extern "C" void vaes_vpclmul_kernel(const __m256i* a, const __m256i* b, __m256i*
         f.feature == IsaFeature::Vpclmulqdq && f.symbol.as_deref() == Some("vaes_vpclmul_kernel")
     }));
 }
+
+#[test]
+fn gcc_ground_truth_verifies_avx2_shuffles_blendvb_opmask_and_evex_scalar_bw() {
+    if !has_gxx() {
+        eprintln!("skipping gcc_ground_truth avx2/avx512: g++ not available on PATH");
+        return;
+    }
+
+    // 1. 256-bit vpshufhw, vpshuflw, and vpblendvb must all classify as AVX2
+    let avx2_shuf_src = r#"
+#include <immintrin.h>
+extern "C" void shufhw_256(const __m256i* a, __m256i* out) {
+    *out = _mm256_shufflehi_epi16(*a, 0x1b);
+}
+extern "C" void shuflw_256(const __m256i* a, __m256i* out) {
+    *out = _mm256_shufflelo_epi16(*a, 0x1b);
+}
+extern "C" void blendvb_256(const __m256i* a, const __m256i* b, const __m256i* m, __m256i* out) {
+    __m256i va = _mm256_loadu_si256(a);
+    __m256i vb = _mm256_loadu_si256(b);
+    __m256i vm = _mm256_loadu_si256(m);
+    _mm256_storeu_si256(out, _mm256_blendv_epi8(va, vb, vm));
+}
+"#;
+    let obj = compile_kernel("avx2_shuf_blend", avx2_shuf_src, &["-mavx2", "-mno-fma"]);
+    let data = fs::read(&obj).unwrap();
+    let elf = ElfBinary::parse(&data).unwrap();
+    let rep = audit_binary(
+        "avx2_shuf_blend.o",
+        &elf,
+        &AuditOptions {
+            forbidden: TargetProfile::AvxNoFma.forbidden_features(),
+            ..AuditOptions::default()
+        },
+    );
+    assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
+    assert!(
+        !rep.passed(),
+        "avx2_shuf_blend.o must fail avx-no-fma policy"
+    );
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.feature == IsaFeature::Avx2
+                && f.mnemonic == "vpshufhw"
+                && f.symbol.as_deref() == Some("shufhw_256")
+        }),
+        "expected vpshufhw AVX2 finding in shufhw_256, got: {:?}",
+        rep.findings
+    );
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.feature == IsaFeature::Avx2
+                && f.mnemonic == "vpshuflw"
+                && f.symbol.as_deref() == Some("shuflw_256")
+        }),
+        "expected vpshuflw AVX2 finding in shuflw_256, got: {:?}",
+        rep.findings
+    );
+    assert!(
+        rep.findings.iter().any(|f| {
+            f.feature == IsaFeature::Avx2
+                && f.mnemonic == "vpblendvb"
+                && f.symbol.as_deref() == Some("blendvb_256")
+        }),
+        "expected vpblendvb AVX2 finding in blendvb_256, got: {:?}",
+        rep.findings
+    );
+
+    // 2. AVX-512F opmask + EVEX scalar FP must classify as Avx512F (zero Avx512Vl/Bw/Dq)
+    let avx512f_scalar_src = r#"
+#include <immintrin.h>
+extern "C" void avx512f_scalar_and_mask(const float* a, const float* b, float* out, __mmask16 m1, __mmask16 m2) {
+    __mmask16 m = _mm512_kand(m1, m2);
+    __m128 va = _mm_load_ss(a);
+    __m128 vb = _mm_load_ss(b);
+    __m128 vr = _mm_mask_add_ss(va, static_cast<__mmask8>(m), va, vb);
+    _mm_store_ss(out, vr);
+}
+"#;
+    let obj = compile_kernel(
+        "avx512f_scalar",
+        avx512f_scalar_src,
+        &[
+            "-mavx512f",
+            "-mno-avx512vl",
+            "-mno-avx512bw",
+            "-mno-avx512dq",
+        ],
+    );
+    let data = fs::read(&obj).unwrap();
+    let elf = ElfBinary::parse(&data).unwrap();
+    let rep = audit_binary(
+        "avx512f_scalar.o",
+        &elf,
+        &AuditOptions {
+            forbidden: TargetProfile::X86_64V3.forbidden_features(),
+            ..AuditOptions::default()
+        },
+    );
+    assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
+    assert!(!rep.passed(), "avx512f_scalar.o must fail x86-64-v3 policy");
+    assert!(
+        rep.feature_counts
+            .get(&IsaFeature::Avx512F)
+            .copied()
+            .unwrap_or(0)
+            >= 4,
+        "expected kmovw/kandw + EVEX vaddss counted as Avx512F, got {:?}",
+        rep.feature_counts
+    );
+    assert_eq!(
+        rep.feature_counts
+            .get(&IsaFeature::Avx512Vl)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "scalar EVEX vaddss must not be misclassified as Avx512Vl: {:?}",
+        rep.findings
+    );
+    assert!(rep.findings.iter().any(|f| {
+        f.feature == IsaFeature::Avx512F
+            && f.mnemonic == "avx512f-scalar"
+            && f.symbol.as_deref() == Some("avx512f_scalar_and_mask")
+    }));
+
+    // 3. 512-bit AVX-512BW (kmovq/kandq + vmovdqu8/vpaddb/vpsubw/vpcmpeqb) -> Avx512Bw (zero Avx512Vl/Dq)
+    let avx512bw_src = r#"
+#include <immintrin.h>
+extern "C" __mmask64 avx512bw_kernel(const void* a, const void* b, void* out, __mmask64 m1, __mmask64 m2) {
+    __mmask64 m = _kand_mask64(m1, m2);
+    __m512i va = _mm512_maskz_loadu_epi8(m, a);
+    __m512i vb = _mm512_loadu_si512(b);
+    __m512i s = _mm512_add_epi8(va, vb);
+    __m512i d = _mm512_sub_epi16(s, vb);
+    _mm512_mask_storeu_epi8(out, m, d);
+    return _mm512_cmpeq_epi8_mask(d, vb);
+}
+"#;
+    let obj = compile_kernel(
+        "avx512bw",
+        avx512bw_src,
+        &["-mavx512f", "-mavx512bw", "-mno-avx512vl", "-mno-avx512dq"],
+    );
+    let data = fs::read(&obj).unwrap();
+    let elf = ElfBinary::parse(&data).unwrap();
+    let rep = audit_binary(
+        "avx512bw.o",
+        &elf,
+        &AuditOptions {
+            forbidden: TargetProfile::X86_64V3.forbidden_features(),
+            ..AuditOptions::default()
+        },
+    );
+    assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
+    assert!(!rep.passed(), "avx512bw.o must fail x86-64-v3 policy");
+    assert!(
+        rep.feature_counts
+            .get(&IsaFeature::Avx512Bw)
+            .copied()
+            .unwrap_or(0)
+            >= 8,
+        "expected >= 8 Avx512Bw ops (kmovq/kandq + byte/word EVEX), got {:?}",
+        rep.feature_counts
+    );
+    assert_eq!(
+        rep.feature_counts
+            .get(&IsaFeature::Avx512Dq)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "512-bit BW kernel must not report false Avx512Dq: {:?}",
+        rep.findings
+    );
+    assert_eq!(
+        rep.feature_counts
+            .get(&IsaFeature::Avx512Vl)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "512-bit BW kernel must not report false Avx512Vl: {:?}",
+        rep.findings
+    );
+
+    // 4. AVX-512DQ VEX opmask-only kernel (kmovb/kandb/kshiftlb/kaddb) -> Avx512Dq (zero plain Avx)
+    let avx512dq_mask_src = r#"
+#include <immintrin.h>
+extern "C" __mmask8 avx512dq_mask_kernel(__mmask8 m1, __mmask8 m2) {
+    __mmask8 a = _kand_mask8(m1, m2);
+    __mmask8 b = _kshiftli_mask8(a, 1);
+    return _kadd_mask8(a, b);
+}
+"#;
+    let obj = compile_kernel(
+        "avx512dq_mask",
+        avx512dq_mask_src,
+        &["-mavx512f", "-mavx512dq", "-mno-avx512vl", "-mno-avx512bw"],
+    );
+    let data = fs::read(&obj).unwrap();
+    let elf = ElfBinary::parse(&data).unwrap();
+    let rep = audit_binary(
+        "avx512dq_mask.o",
+        &elf,
+        &AuditOptions {
+            forbidden: TargetProfile::X86_64V3.forbidden_features(),
+            ..AuditOptions::default()
+        },
+    );
+    assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
+    assert!(!rep.passed(), "avx512dq_mask.o must fail x86-64-v3 policy");
+    assert!(
+        rep.feature_counts
+            .get(&IsaFeature::Avx512Dq)
+            .copied()
+            .unwrap_or(0)
+            >= 5,
+        "expected kmovb/kandb/kshiftlb/kaddb counted as Avx512Dq, got {:?}",
+        rep.feature_counts
+    );
+    assert_eq!(
+        rep.feature_counts
+            .get(&IsaFeature::Avx)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "opmask-only kernel must not misclassify opmask ops as plain Avx: {:?}",
+        rep.feature_counts
+    );
+    assert!(rep.findings.iter().any(|f| {
+        f.feature == IsaFeature::Avx512Dq
+            && f.mnemonic == "kshiftlb"
+            && f.symbol.as_deref() == Some("avx512dq_mask_kernel")
+    }));
+
+    // 5. MOVBE load compiled with -mmovbe still classifies cleanly under tightened prefix/ModRM check
+    let movbe_src = r#"
+#include <cstdint>
+extern "C" uint32_t movbe_load_kernel(const uint32_t* p) {
+    return __builtin_bswap32(*p);
+}
+"#;
+    let obj = compile_kernel("movbe", movbe_src, &["-mmovbe", "-mno-avx"]);
+    let data = fs::read(&obj).unwrap();
+    let elf = ElfBinary::parse(&data).unwrap();
+    let rep = audit_binary(
+        "movbe.o",
+        &elf,
+        &AuditOptions {
+            forbidden: TargetProfile::X86_64V2.forbidden_features(),
+            ..AuditOptions::default()
+        },
+    );
+    assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
+    assert!(!rep.passed(), "movbe.o must fail x86-64-v2 policy");
+    assert!(rep.findings.iter().any(|f| {
+        f.feature == IsaFeature::Movbe && f.symbol.as_deref() == Some("movbe_load_kernel")
+    }));
+}
