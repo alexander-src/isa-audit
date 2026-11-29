@@ -44,7 +44,7 @@ Exit codes: `0` pass, `1` policy violation, `2` I/O, archive, or malformed ELF e
 | `x86-64-v3` | v2 + AVX, AVX2, FMA3, BMI1/2, F16C, LZCNT, MOVBE |
 | `x86-64-v4` | v3 + AVX-512F, VL, BW, DQ |
 
-Also classifies `SHA-NI`, `VAES`, `VPCLMULQDQ`, and `ADX`.
+Also classifies `SHA-NI`, `VAES`, `VPCLMULQDQ`, `ADX`, `RDRAND`, `RDSEED`, `RDPID`, and `AVX-VNNI`.
 
 ## Speed
 

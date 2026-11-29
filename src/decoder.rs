@@ -461,6 +461,17 @@ fn classify_vex(
                 }
             }
 
+            // AVX-VNNI: VEX.66.0F38.W0 50..53 (128-bit and 256-bit)
+            if pp == 1 && !w && matches!(opcode, 0x50..=0x53) {
+                let name = match opcode {
+                    0x50 => "vpdpbusd",
+                    0x51 => "vpdpbusds",
+                    0x52 => "vpdpwssd",
+                    _ => "vpdpwssds",
+                };
+                return (IsaFeature::AvxVnni, name);
+            }
+
             // AVX2-specific VEX.66.0F38 instructions (both 128-bit and 256-bit)
             if pp == 1 {
                 match opcode {
@@ -839,6 +850,10 @@ fn decode_0f(bytes: &[u8], pos: usize, pref: LegacyPrefixes, rex_w: bool) -> Dec
     };
 
     let _ = rex_w;
+    let modrm = bytes[after_op2];
+    let mod_bits = modrm >> 6;
+    let reg_field = (modrm >> 3) & 0x07;
+
     let (feature, mnemonic) = match op2 {
         0xB8 if pref.last_rep == 0xF3 => (IsaFeature::Popcnt, "popcnt"),
         // F3 0F BC (`tzcnt`) is encoded as `rep bsf` and never raises #UD/SIGILL on
@@ -846,6 +861,12 @@ fn decode_0f(bytes: &[u8], pos: usize, pref: LegacyPrefixes, rex_w: bool) -> Dec
         // baseline x86-64-v1 binaries. Only VEX-encoded BMI1 ops fault without BMI1.
         0xBC if pref.last_rep == 0xF3 => (IsaFeature::Baseline, "tzcnt/rep-bsf"),
         0xBD if pref.last_rep == 0xF3 => (IsaFeature::Lzcnt, "lzcnt"),
+        0xC7 if mod_bits == 3 => match reg_field {
+            6 if !pref.has_f2 && !pref.has_f3 => (IsaFeature::Rdrand, "rdrand"),
+            7 if !pref.has_f2 && !pref.has_f3 => (IsaFeature::Rdseed, "rdseed"),
+            7 if pref.last_rep == 0xF3 => (IsaFeature::Rdpid, "rdpid"),
+            _ => (IsaFeature::Baseline, "x86-0f"),
+        },
         0x12 if pref.last_rep == 0xF3 || pref.last_rep == 0xF2 => (IsaFeature::Sse3, "movs/ddup"),
         0x16 if pref.last_rep == 0xF3 => (IsaFeature::Sse3, "movshdup"),
         0x7C | 0x7D | 0xD0 if pref.has_66 || pref.last_rep == 0xF2 => {

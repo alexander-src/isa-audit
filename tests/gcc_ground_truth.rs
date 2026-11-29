@@ -622,3 +622,142 @@ extern "C" uint32_t movbe_load_kernel(const uint32_t* p) {
         f.feature == IsaFeature::Movbe && f.symbol.as_deref() == Some("movbe_load_kernel")
     }));
 }
+
+#[test]
+fn gcc_ground_truth_verifies_rdrand_rdseed_rdpid_and_avx_vnni() {
+    if !has_gxx() {
+        eprintln!("skipping gcc_ground_truth rdrand/rdseed/rdpid/avx-vnni: g++ not available");
+        return;
+    }
+
+    // 1. RDRAND + RDSEED + RDPID compiled via real g++ intrinsics
+    let rng_pid_src = r#"
+#include <immintrin.h>
+#include <cstdint>
+extern "C" uint64_t rng_and_pid_kernel(unsigned long long* out_rand, unsigned long long* out_seed) {
+    unsigned long long a = 0, b = 0;
+    _rdrand64_step(&a);
+    _rdseed64_step(&b);
+    *out_rand = a;
+    *out_seed = b;
+    return _rdpid_u32();
+}
+"#;
+    let obj = compile_kernel(
+        "rng_pid",
+        rng_pid_src,
+        &["-mrdrnd", "-mrdseed", "-mrdpid", "-mno-avx"],
+    );
+    let data = fs::read(&obj).unwrap();
+    let elf = ElfBinary::parse(&data).unwrap();
+    let rep = audit_binary(
+        "rng_pid.o",
+        &elf,
+        &AuditOptions {
+            forbidden: TargetProfile::X86_64V4.forbidden_features(),
+            ..AuditOptions::default()
+        },
+    );
+    assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
+    assert!(!rep.passed(), "rng_pid.o must fail x86-64-v4 policy");
+    assert_eq!(rep.min_profile, "custom");
+    for (feat, mn) in [
+        (IsaFeature::Rdrand, "rdrand"),
+        (IsaFeature::Rdseed, "rdseed"),
+        (IsaFeature::Rdpid, "rdpid"),
+    ] {
+        assert!(
+            rep.findings.iter().any(|f| {
+                f.feature == feat
+                    && f.mnemonic == mn
+                    && f.symbol.as_deref() == Some("rng_and_pid_kernel")
+            }),
+            "expected {feat} ({mn}) finding in rng_and_pid_kernel, got: {:?}",
+            rep.findings
+        );
+    }
+
+    // 2. AVX-VNNI via g++ -mavxvnni (or as --64 fallback on older compilers)
+    let dir = std::env::temp_dir().join(format!("isa_audit_gt_{}_avx_vnni", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let vnni_src = r#"
+#include <immintrin.h>
+extern "C" void avx_vnni_kernel(const __m256i* acc, const __m256i* a, const __m256i* b, __m256i* out) {
+    __m256i r = _mm256_dpbusd_avx_epi32(*acc, *a, *b);
+    r = _mm256_dpwssd_avx_epi32(r, *a, *b);
+    *out = r;
+}
+"#;
+    let cpp_path = dir.join("kernel.cpp");
+    let obj_path = dir.join("kernel.o");
+    fs::write(&cpp_path, vnni_src).expect("write avx_vnni C++ source");
+
+    let gxx_out = Command::new("g++")
+        .args(["-c", "-O2", "-mavx2", "-mavxvnni", "-mno-avx512f"])
+        .arg(&cpp_path)
+        .arg("-o")
+        .arg(&obj_path)
+        .output()
+        .expect("invoke g++ for avx_vnni");
+
+    if !gxx_out.status.success() {
+        let asm_path = dir.join("kernel.s");
+        let asm_src = r#"
+.text
+.globl avx_vnni_kernel
+.type avx_vnni_kernel, @function
+avx_vnni_kernel:
+    {vex} vpdpbusd %ymm2, %ymm1, %ymm0
+    {vex} vpdpwssd %ymm2, %ymm1, %ymm0
+    ret
+.size avx_vnni_kernel, .-avx_vnni_kernel
+"#;
+        fs::write(&asm_path, asm_src).expect("write avx_vnni asm fallback");
+        let as_out = Command::new("as")
+            .args(["--64"])
+            .arg(&asm_path)
+            .arg("-o")
+            .arg(&obj_path)
+            .output()
+            .expect("invoke as for avx_vnni");
+        assert!(
+            as_out.status.success(),
+            "neither g++ -mavxvnni nor as --64 succeeded:\n{}\n{}",
+            String::from_utf8_lossy(&gxx_out.stderr),
+            String::from_utf8_lossy(&as_out.stderr)
+        );
+    }
+
+    let data = fs::read(&obj_path).unwrap();
+    let elf = ElfBinary::parse(&data).unwrap();
+    let rep = audit_binary(
+        "avx_vnni.o",
+        &elf,
+        &AuditOptions {
+            forbidden: TargetProfile::X86_64V4.forbidden_features(),
+            ..AuditOptions::default()
+        },
+    );
+    assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
+    assert!(!rep.passed(), "avx_vnni.o must fail x86-64-v4 policy");
+    assert_eq!(rep.min_profile, "custom");
+    assert!(
+        rep.feature_counts
+            .get(&IsaFeature::AvxVnni)
+            .copied()
+            .unwrap_or(0)
+            >= 2,
+        "expected >= 2 AVX-VNNI instructions, got {:?}",
+        rep.feature_counts
+    );
+    assert!(rep.findings.iter().any(|f| {
+        f.feature == IsaFeature::AvxVnni
+            && f.mnemonic == "vpdpbusd"
+            && f.symbol.as_deref() == Some("avx_vnni_kernel")
+    }));
+    assert!(rep.findings.iter().any(|f| {
+        f.feature == IsaFeature::AvxVnni
+            && f.mnemonic == "vpdpwssd"
+            && f.symbol.as_deref() == Some("avx_vnni_kernel")
+    }));
+}
