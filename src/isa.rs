@@ -229,6 +229,15 @@ pub enum TargetProfile {
 }
 
 impl TargetProfile {
+    /// All built-in target profiles in ascending capability order.
+    pub const ALL: &'static [TargetProfile] = &[
+        TargetProfile::X86_64V1,
+        TargetProfile::X86_64V2,
+        TargetProfile::AvxNoFma,
+        TargetProfile::X86_64V3,
+        TargetProfile::X86_64V4,
+    ];
+
     pub const fn id(self) -> &'static str {
         match self {
             TargetProfile::X86_64V1 => "x86-64-v1",
@@ -236,6 +245,28 @@ impl TargetProfile {
             TargetProfile::AvxNoFma => "avx-no-fma",
             TargetProfile::X86_64V3 => "x86-64-v3",
             TargetProfile::X86_64V4 => "x86-64-v4",
+        }
+    }
+
+    /// Accepted CLI aliases for this profile (in addition to `id()`).
+    pub const fn aliases(self) -> &'static [&'static str] {
+        match self {
+            TargetProfile::X86_64V1 => &["x86-64", "v1", "baseline"],
+            TargetProfile::X86_64V2 => &["v2"],
+            TargetProfile::AvxNoFma => &["avx", "sandybridge"],
+            TargetProfile::X86_64V3 => &["v3"],
+            TargetProfile::X86_64V4 => &["v4"],
+        }
+    }
+
+    /// Concise human-readable description of this profile.
+    pub const fn description(self) -> &'static str {
+        match self {
+            TargetProfile::X86_64V1 => "Baseline x86-64 (SSE/SSE2)",
+            TargetProfile::X86_64V2 => "v1 + SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT",
+            TargetProfile::AvxNoFma => "v2 + AVX, AES-NI, PCLMULQDQ (forbids FMA3/AVX2/AVX-512)",
+            TargetProfile::X86_64V3 => "v2 + AVX, AVX2, FMA3, BMI1, BMI2, F16C, LZCNT, MOVBE",
+            TargetProfile::X86_64V4 => "v3 + AVX-512F/VL/BW/DQ",
         }
     }
 
@@ -307,7 +338,7 @@ impl FromStr for TargetProfile {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "x86-64-v1" | "v1" | "baseline" => Ok(TargetProfile::X86_64V1),
+            "x86-64-v1" | "x86-64" | "v1" | "baseline" => Ok(TargetProfile::X86_64V1),
             "x86-64-v2" | "v2" => Ok(TargetProfile::X86_64V2),
             "avx-no-fma" | "avx" | "sandybridge" => Ok(TargetProfile::AvxNoFma),
             "x86-64-v3" | "v3" => Ok(TargetProfile::X86_64V3),

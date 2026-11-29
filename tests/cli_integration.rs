@@ -396,6 +396,266 @@ fn cli_json_reports_sections_and_truncation_and_sarif_encodes_uri_and_rules() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn cli_supports_eq_flags_and_end_of_options_sentinel() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_eq_dash_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let dash_name = "-dash-binary.elf";
+    let dash_path = dir.join(dash_name);
+    let out_json = dir.join("out.json");
+    // vfmadd213ps xmm0, xmm1, xmm2; vaddps ymm0, ymm1, ymm2; ret
+    let code = [0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc5, 0xf4, 0x58, 0xc2, 0xc3];
+    fs::write(&dash_path, build_minimal_elf(&code)).expect("write dash-prefixed ELF");
+
+    // check with --flag=value and `--` before dash-prefixed path
+    let check = Command::new(bin)
+        .current_dir(&dir)
+        .args([
+            "check",
+            "--target=x86-64-v3",
+            "--format=json",
+            "--section=.text",
+            "--max-findings=10",
+            "--top=5",
+            &format!("--out={}", out_json.to_str().unwrap()),
+            "--",
+            dash_name,
+        ])
+        .output()
+        .expect("run check with = flags and --");
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let written = fs::read_to_string(&out_json).expect("read --out= json");
+    assert!(written.contains("\"passed\": true"));
+    assert!(written.contains("\"name\": \".text\""));
+
+    // bench with --iterations=2 and `--`
+    let bench = Command::new(bin)
+        .current_dir(&dir)
+        .args(["bench", "--iterations=2", "--", dash_name])
+        .output()
+        .expect("run bench with --iterations=2 and --");
+    assert_eq!(bench.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&bench.stdout).contains("iterations       : 2"));
+
+    // diff with --flag=value and `--` before two dash-prefixed paths
+    let diff = Command::new(bin)
+        .current_dir(&dir)
+        .args([
+            "diff",
+            "--format=json",
+            "--section=.text",
+            "--",
+            dash_name,
+            dash_name,
+        ])
+        .output()
+        .expect("run diff with = flags and --");
+    assert_eq!(diff.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&diff.stdout).contains("\"regressed\": false"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_check_allow_exceptions_and_forbid_precedence() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let fixture = std::env::temp_dir().join(format!("isa_audit_allow_{pid}.elf"));
+
+    // aesenc xmm0, xmm1 (AES); vaddps ymm0, ymm1, ymm2 (AVX); vfmadd213ps xmm0, xmm1, xmm2 (FMA3); ret
+    let code = [
+        0x66, 0x0f, 0x38, 0xdc, 0xc1, // aesenc -> AES
+        0xc5, 0xf4, 0x58, 0xc2, // vaddps -> AVX
+        0xc4, 0xe2, 0x71, 0xa8, 0xc2, // vfmadd213ps -> FMA3
+        0xc3, // ret
+    ];
+    fs::write(&fixture, build_minimal_elf(&code)).expect("write fixture");
+    let fpath = fixture.to_str().unwrap();
+
+    // 1. --target=x86-64-v2 with --allow=aes,avx,fma3 passes (exit 0)
+    let allowed = Command::new(bin)
+        .args([
+            "check",
+            fpath,
+            "--target=x86-64-v2",
+            "--allow=aes,avx,fma3",
+            "--format=json",
+        ])
+        .output()
+        .expect("run check with --allow");
+    assert_eq!(allowed.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&allowed.stdout).contains("\"passed\": true"));
+
+    // 2. --forbid takes precedence over --allow regardless of flag order
+    for args in [
+        vec![
+            "check",
+            fpath,
+            "--target=x86-64-v2",
+            "--allow=aes,avx,fma3",
+            "--forbid=fma3",
+            "--format=json",
+        ],
+        vec![
+            "check",
+            fpath,
+            "--forbid=fma3",
+            "--allow=aes,avx,fma3",
+            "--target=x86-64-v2",
+            "--format=json",
+        ],
+    ] {
+        let out = Command::new(bin)
+            .args(&args)
+            .output()
+            .expect("run check precedence");
+        assert_eq!(out.status.code(), Some(1));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("\"total_violations\": 1"));
+        assert!(txt.contains("\"feature\": \"fma3\""));
+    }
+
+    // 3. --allow alone without --target or --forbid errors (exit 2)
+    let no_policy = Command::new(bin)
+        .args(["check", fpath, "--allow=avx"])
+        .output()
+        .expect("run check --allow without target");
+    assert_eq!(no_policy.status.code(), Some(2));
+
+    // 4. --allow on scan errors (exit 2)
+    let scan_allow = Command::new(bin)
+        .args(["scan", fpath, "--allow=avx"])
+        .output()
+        .expect("run scan --allow");
+    assert_eq!(scan_allow.status.code(), Some(2));
+
+    let _ = fs::remove_file(&fixture);
+}
+
+#[test]
+fn cli_rejects_unmatched_section_filter_with_available_sections() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let fixture = std::env::temp_dir().join(format!("isa_audit_sec_{pid}.elf"));
+    fs::write(&fixture, build_minimal_elf(&[0x90, 0xc3])).expect("write fixture");
+    let fpath = fixture.to_str().unwrap();
+
+    // Unmatched --section in scan, check, and diff must exit 2 and list available sections
+    for args in [
+        vec!["scan", fpath, "--section=.nonexistent"],
+        vec!["check", fpath, "--target=x86-64-v1", "--section=.missing"],
+        vec!["diff", fpath, fpath, "--section=.missing"],
+    ] {
+        let out = Command::new(bin)
+            .args(&args)
+            .output()
+            .expect("run unmatched --section");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for unmatched --section in {:?}",
+            args
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("not found") && stderr.contains(".text"),
+            "stderr should name missing section and list '.text': {stderr}"
+        );
+    }
+
+    // Matched --section=.text succeeds cleanly
+    let ok = Command::new(bin)
+        .args(["check", fpath, "--target=x86-64-v1", "--section=.text"])
+        .output()
+        .expect("run matched --section=.text");
+    assert_eq!(ok.status.code(), Some(0));
+
+    let _ = fs::remove_file(&fixture);
+}
+
+#[test]
+fn cli_profiles_subcommand_and_per_subcommand_help() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+
+    // 1. profiles text output
+    let p_text = Command::new(bin)
+        .arg("profiles")
+        .output()
+        .expect("run isa-audit profiles");
+    assert_eq!(p_text.status.code(), Some(0));
+    let txt = String::from_utf8_lossy(&p_text.stdout);
+    for expected in [
+        "x86-64-v1",
+        "x86-64",
+        "x86-64-v2",
+        "avx-no-fma",
+        "x86-64-v3",
+        "x86-64-v4",
+        "avxvnni",
+        "rdrand",
+    ] {
+        assert!(txt.contains(expected), "profiles text missing '{expected}'");
+    }
+
+    // 2. profiles JSON output
+    let p_json = Command::new(bin)
+        .args(["profiles", "--format=json"])
+        .output()
+        .expect("run isa-audit profiles --format=json");
+    assert_eq!(p_json.status.code(), Some(0));
+    let jtxt = String::from_utf8_lossy(&p_json.stdout);
+    assert!(jtxt.contains("\"profiles\": ["));
+    assert!(jtxt.contains("\"id\": \"x86-64-v1\""));
+    assert!(jtxt.contains("\"aliases\": [\"x86-64\", \"v1\", \"baseline\"]"));
+    assert!(jtxt.contains("\"id\": \"x86-64-v4\""));
+    assert!(jtxt.contains("\"extra_extensions\": ["));
+
+    // 3. profiles rejects unsupported format
+    let p_bad = Command::new(bin)
+        .args(["profiles", "--format=sarif"])
+        .output()
+        .expect("run isa-audit profiles --format=sarif");
+    assert_eq!(p_bad.status.code(), Some(2));
+
+    // 4. Per-subcommand --help and -h exit 0
+    for sub in ["scan", "check", "diff", "bench", "profiles"] {
+        for flag in ["--help", "-h"] {
+            let out = Command::new(bin)
+                .args([sub, flag])
+                .output()
+                .expect("run subcommand help");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{sub} {flag} should exit 0, stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains(&format!("isa-audit {sub}")),
+                "{sub} {flag} output missing usage header:\n{stdout}"
+            );
+        }
+    }
+
+    let help_check = Command::new(bin)
+        .args(["help", "check"])
+        .output()
+        .expect("run isa-audit help check");
+    assert_eq!(help_check.status.code(), Some(0));
+    let hc_out = String::from_utf8_lossy(&help_check.stdout);
+    assert!(hc_out.contains("--allow") && hc_out.contains("PRECEDENCE:"));
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn cli_self_scan_verifies_linux_x86_64_binary_is_baseline() {
