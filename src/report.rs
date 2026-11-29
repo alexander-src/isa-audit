@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::analyzer::{AuditReport, DiffReport};
@@ -154,6 +155,11 @@ pub fn render_json(report: &AuditReport) -> String {
     );
     let _ = writeln!(out, "  \"invalid_steps\": {},", report.invalid_steps);
     let _ = writeln!(out, "  \"total_violations\": {},", report.total_violations);
+    let _ = writeln!(
+        out,
+        "  \"violations_truncated\": {},",
+        report.violations_truncated
+    );
 
     out.push_str("  \"members_scanned\": [");
     for (idx, m) in report.members_scanned.iter().enumerate() {
@@ -163,6 +169,29 @@ pub fn render_json(report: &AuditReport) -> String {
         out.push_str(&json_escape(m));
     }
     out.push_str("],\n");
+
+    if report.sections_scanned.is_empty() {
+        out.push_str("  \"sections_scanned\": [],\n");
+    } else {
+        out.push_str("  \"sections_scanned\": [\n");
+        for (idx, sec) in report.sections_scanned.iter().enumerate() {
+            let comma = if idx + 1 < report.sections_scanned.len() {
+                ","
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "    {{\"name\": {}, \"vaddr\": {}, \"size\": {}, \"instructions\": {}, \"invalid_steps\": {}}}{comma}",
+                json_escape(&sec.name),
+                json_escape(&format!("0x{:x}", sec.vaddr)),
+                sec.size,
+                sec.instructions,
+                sec.invalid_steps
+            );
+        }
+        out.push_str("  ],\n");
+    }
 
     out.push_str("  \"forbidden_policy\": [");
     for (idx, f) in report.forbidden_policy.iter().enumerate() {
@@ -214,9 +243,54 @@ pub fn render_json(report: &AuditReport) -> String {
     out
 }
 
-/// Renders a SARIF 2.1.0 report compatible with GitHub Code Scanning.
-pub fn render_sarif(report: &AuditReport) -> String {
+struct SarifRule {
+    id: String,
+    name: String,
+    short_description: String,
+    full_description: String,
+    default_level: &'static str,
+}
+
+fn sarif_rule_pascal_suffix(feat: IsaFeature) -> String {
     let mut out = String::new();
+    let mut capitalize = true;
+    for ch in feat.id().chars() {
+        if ch.is_ascii_alphanumeric() {
+            if capitalize {
+                out.push(ch.to_ascii_uppercase());
+                capitalize = false;
+            } else {
+                out.push(ch);
+            }
+        } else {
+            capitalize = true;
+        }
+    }
+    out
+}
+
+/// Normalizes a filesystem path into a valid SARIF 2.1.0 `artifactLocation.uri` value.
+fn sarif_uri(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let mut trimmed = normalized.as_str();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() {
+        trimmed = ".";
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for b in trimmed.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn write_sarif_driver_header(out: &mut String, rules: &[SarifRule]) {
     out.push_str("{\n");
     out.push_str("  \"$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n");
     out.push_str("  \"version\": \"2.1.0\",\n");
@@ -228,17 +302,81 @@ pub fn render_sarif(report: &AuditReport) -> String {
         "          \"version\": {},",
         json_escape(env!("CARGO_PKG_VERSION"))
     );
-    out.push_str("          \"informationUri\": \"https://github.com/alexander-src/isa-audit\"\n");
+    out.push_str("          \"informationUri\": \"https://github.com/alexander-src/isa-audit\",\n");
+    if rules.is_empty() {
+        out.push_str("          \"rules\": []\n");
+    } else {
+        out.push_str("          \"rules\": [\n");
+        for (idx, rule) in rules.iter().enumerate() {
+            let comma = if idx + 1 < rules.len() { "," } else { "" };
+            let _ = writeln!(out, "            {{");
+            let _ = writeln!(out, "              \"id\": {},", json_escape(&rule.id));
+            let _ = writeln!(out, "              \"name\": {},", json_escape(&rule.name));
+            let _ = writeln!(
+                out,
+                "              \"shortDescription\": {{\"text\": {}}},",
+                json_escape(&rule.short_description)
+            );
+            let _ = writeln!(
+                out,
+                "              \"fullDescription\": {{\"text\": {}}},",
+                json_escape(&rule.full_description)
+            );
+            let _ = writeln!(
+                out,
+                "              \"defaultConfiguration\": {{\"level\": {}}},",
+                json_escape(rule.default_level)
+            );
+            let _ = writeln!(
+                out,
+                "              \"helpUri\": \"https://github.com/alexander-src/isa-audit\""
+            );
+            let _ = writeln!(out, "            }}{comma}");
+        }
+        out.push_str("          ]\n");
+    }
     out.push_str("        }\n      },\n");
-    out.push_str("      \"results\": [\n");
+}
 
+/// Renders a SARIF 2.1.0 report compatible with GitHub Code Scanning.
+pub fn render_sarif(report: &AuditReport) -> String {
+    let mut rule_indices: BTreeMap<IsaFeature, usize> = BTreeMap::new();
+    let mut rules: Vec<SarifRule> = Vec::new();
+    for f in &report.findings {
+        rule_indices.entry(f.feature).or_insert_with(|| {
+            let idx = rules.len();
+            rules.push(SarifRule {
+                id: format!("isa-audit/forbidden-{}", f.feature.id()),
+                name: format!("Forbidden{}", sarif_rule_pascal_suffix(f.feature)),
+                short_description: format!("Forbidden {} instruction", f.feature.label()),
+                full_description: format!(
+                    "Detects x86-64 {} instructions disallowed by the configured isa-audit policy.",
+                    f.feature.label()
+                ),
+                default_level: "error",
+            });
+            idx
+        });
+    }
+
+    let mut out = String::new();
+    write_sarif_driver_header(&mut out, &rules);
+
+    let uri = sarif_uri(&report.path);
+    if report.findings.is_empty() {
+        out.push_str("      \"results\": []\n    }\n  ]\n}\n");
+        return out;
+    }
+
+    out.push_str("      \"results\": [\n");
     for (idx, f) in report.findings.iter().enumerate() {
         let comma = if idx + 1 < report.findings.len() {
             ","
         } else {
             ""
         };
-        let rule_id = format!("isa-audit/forbidden-{}", f.feature.id());
+        let rule_index = rule_indices[&f.feature];
+        let rule_id = &rules[rule_index].id;
         let loc_part = match &f.member {
             Some(m) => format!("{m}:{}", f.section),
             None => f.section.clone(),
@@ -255,7 +393,8 @@ pub fn render_sarif(report: &AuditReport) -> String {
             hex_bytes(&f.bytes)
         );
         let _ = writeln!(out, "        {{");
-        let _ = writeln!(out, "          \"ruleId\": {},", json_escape(&rule_id));
+        let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
+        let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
         let _ = writeln!(out, "          \"level\": \"error\",");
         let _ = writeln!(
             out,
@@ -265,7 +404,77 @@ pub fn render_sarif(report: &AuditReport) -> String {
         let _ = writeln!(
             out,
             "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
-            json_escape(&report.path)
+            json_escape(&uri)
+        );
+        let _ = writeln!(out, "        }}{comma}");
+    }
+
+    out.push_str("      ]\n    }\n  ]\n}\n");
+    out
+}
+
+/// Renders a SARIF 2.1.0 diff report flagging newly introduced ISA extensions.
+pub fn render_diff_sarif(diff: &DiffReport) -> String {
+    let mut rules: Vec<SarifRule> = Vec::with_capacity(diff.added_features.len());
+    let mut added_list: Vec<IsaFeature> = Vec::with_capacity(diff.added_features.len());
+
+    for &feat in &diff.added_features {
+        added_list.push(feat);
+        rules.push(SarifRule {
+            id: format!("isa-audit/added-{}", feat.id()),
+            name: format!("Added{}", sarif_rule_pascal_suffix(feat)),
+            short_description: format!("Newly introduced {} instruction(s)", feat.label()),
+            full_description: format!(
+                "Reports when a binary diff introduces {} instructions absent from the baseline build.",
+                feat.label()
+            ),
+            default_level: "error",
+        });
+    }
+
+    let mut out = String::new();
+    write_sarif_driver_header(&mut out, &rules);
+
+    if added_list.is_empty() {
+        out.push_str("      \"results\": []\n    }\n  ]\n}\n");
+        return out;
+    }
+
+    let uri = sarif_uri(&diff.after_path);
+    out.push_str("      \"results\": [\n");
+    for (idx, feat) in added_list.iter().enumerate() {
+        let comma = if idx + 1 < added_list.len() { "," } else { "" };
+        let after_count = diff
+            .deltas
+            .iter()
+            .find(|d| d.feature == *feat)
+            .map(|d| d.after)
+            .unwrap_or(0);
+        let msg = format!(
+            "ISA regression: {} newly introduced ({after_count} instruction(s)) in {} compared to {} (profile: {} -> {})",
+            feat.label(),
+            diff.after_path,
+            diff.before_path,
+            diff.before_min_profile,
+            diff.after_min_profile
+        );
+        let _ = writeln!(out, "        {{");
+        let _ = writeln!(
+            out,
+            "          \"ruleId\": {},",
+            json_escape(&rules[idx].id)
+        );
+        let _ = writeln!(out, "          \"ruleIndex\": {idx},");
+        let _ = writeln!(out, "          \"level\": \"error\",");
+        let _ = writeln!(
+            out,
+            "          \"message\": {{\"text\": {}}},",
+            json_escape(&msg)
+        );
+        let _ = writeln!(
+            out,
+            "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
+            json_escape(&uri)
         );
         let _ = writeln!(out, "        }}{comma}");
     }
@@ -406,13 +615,45 @@ pub fn render_diff_json(diff: &DiffReport) -> String {
 }
 
 fn md_escape(s: &str) -> String {
-    s.replace('|', "\\|")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '|' => out.push_str("\\|"),
+            '`' => out.push_str("\\`"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn md_code_span(s: &str) -> String {
+    let escaped = md_escape(s);
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for ch in escaped.chars() {
+        if ch == '`' {
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    if escaped.starts_with('`') || escaped.ends_with('`') {
+        format!("{fence} {escaped} {fence}")
+    } else {
+        format!("{fence}{escaped}{fence}")
+    }
 }
 
 /// Renders a GitHub-flavored Markdown report suitable for PR comments or `$GITHUB_STEP_SUMMARY`.
 pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "### isa-audit: `{}`\n", md_escape(&report.path));
+    let _ = writeln!(out, "### isa-audit: {}\n", md_code_span(&report.path));
 
     let mut summary = format!(
         "- Minimum profile: `{}`\n- Scanned: {} section(s), {} bytes, {} instructions ({} recovery steps)\n",
@@ -481,11 +722,11 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
             };
             let _ = writeln!(
                 out,
-                "| `0x{:012x}` | {} | `{}` | `{}` | `{}` |",
+                "| `0x{:012x}` | {} | {} | {} | `{}` |",
                 f.vaddr,
                 f.feature.label(),
-                f.mnemonic,
-                md_escape(&loc),
+                md_code_span(f.mnemonic),
+                md_code_span(&loc),
                 hex_bytes(&f.bytes)
             );
         }
@@ -507,15 +748,15 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
     let _ = writeln!(out, "### isa-audit diff\n");
     let _ = writeln!(
         out,
-        "- Before: `{}` (`{}`, {} instructions)",
-        md_escape(&diff.before_path),
+        "- Before: {} (`{}`, {} instructions)",
+        md_code_span(&diff.before_path),
         diff.before_min_profile,
         diff.before_instructions
     );
     let _ = writeln!(
         out,
-        "- After: `{}` (`{}`, {} instructions)",
-        md_escape(&diff.after_path),
+        "- After: {} (`{}`, {} instructions)",
+        md_code_span(&diff.after_path),
         diff.after_min_profile,
         diff.after_instructions
     );
@@ -557,4 +798,267 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+    use crate::analyzer::{FeatureDelta, Finding, SectionSummary};
+
+    #[test]
+    fn sarif_uri_normalizes_slashes_dot_prefix_and_percent_encodes() {
+        assert_eq!(sarif_uri("./build/app.elf"), "build/app.elf");
+        assert_eq!(sarif_uri("././nested/bin.o"), "nested/bin.o");
+        assert_eq!(sarif_uri("./"), ".");
+        assert_eq!(
+            sarif_uri(".\\build\\my app\\app [1]#2.elf"),
+            "build/my%20app/app%20%5B1%5D%232.elf"
+        );
+        assert_eq!(
+            sarif_uri("C:\\Users\\Jane Doe\\bin\\lib%test.a"),
+            "C:/Users/Jane%20Doe/bin/lib%25test.a"
+        );
+    }
+
+    #[test]
+    fn render_sarif_emits_driver_rules_rule_index_and_normalized_uri() {
+        let mut forbidden_policy = BTreeSet::new();
+        forbidden_policy.insert(IsaFeature::Fma3);
+        forbidden_policy.insert(IsaFeature::Avx2);
+
+        let report = AuditReport {
+            path: ".\\build\\my app\\kernel [1].o".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: vec![SectionSummary {
+                name: ".text".to_string(),
+                vaddr: 0x401000,
+                size: 16,
+                instructions: 3,
+                invalid_steps: 0,
+            }],
+            total_bytes_scanned: 16,
+            total_instructions: 3,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Fma3, 2), (IsaFeature::Avx2, 1)]),
+            min_profile: "x86-64-v3",
+            forbidden_policy,
+            total_violations: 3,
+            violations_truncated: false,
+            findings: vec![
+                Finding {
+                    member: None,
+                    feature: IsaFeature::Fma3,
+                    mnemonic: "vfmadd",
+                    section: ".text".to_string(),
+                    vaddr: 0x401000,
+                    symbol: Some("kernel_fn".to_string()),
+                    symbol_offset: 0,
+                    bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
+                },
+                Finding {
+                    member: None,
+                    feature: IsaFeature::Avx2,
+                    mnemonic: "vpermq",
+                    section: ".text".to_string(),
+                    vaddr: 0x401005,
+                    symbol: Some("kernel_fn".to_string()),
+                    symbol_offset: 5,
+                    bytes: vec![0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b],
+                },
+                Finding {
+                    member: None,
+                    feature: IsaFeature::Fma3,
+                    mnemonic: "vfmadd",
+                    section: ".text".to_string(),
+                    vaddr: 0x40100b,
+                    symbol: Some("kernel_fn".to_string()),
+                    symbol_offset: 11,
+                    bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
+                },
+            ],
+        };
+
+        let sarif = render_sarif(&report);
+        assert!(sarif.contains("\"rules\": ["));
+        assert!(sarif.contains("\"id\": \"isa-audit/forbidden-fma3\""));
+        assert!(sarif.contains("\"name\": \"ForbiddenFma3\""));
+        assert!(sarif.contains("\"id\": \"isa-audit/forbidden-avx2\""));
+        assert!(sarif.contains("\"name\": \"ForbiddenAvx2\""));
+        assert!(sarif.contains("\"defaultConfiguration\": {\"level\": \"error\"}"));
+        assert!(sarif.contains("\"uri\": \"build/my%20app/kernel%20%5B1%5D.o\""));
+        // Two occurrences of ruleIndex 0 (FMA3) and one of ruleIndex 1 (AVX2)
+        assert_eq!(sarif.matches("\"ruleIndex\": 0").count(), 2);
+        assert_eq!(sarif.matches("\"ruleIndex\": 1").count(), 1);
+        // Each rule appears once in driver.rules
+        assert_eq!(
+            sarif
+                .matches("\"id\": \"isa-audit/forbidden-fma3\"")
+                .count(),
+            1
+        );
+        assert_eq!(
+            sarif
+                .matches("\"id\": \"isa-audit/forbidden-avx2\"")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn render_diff_sarif_emits_rules_and_results_for_added_features() {
+        let mut added = BTreeSet::new();
+        added.insert(IsaFeature::Avx2);
+        added.insert(IsaFeature::Fma3);
+
+        let diff = DiffReport {
+            before_path: "./before/app.elf".to_string(),
+            after_path: "C:\\out\\my app\\after.elf".to_string(),
+            before_min_profile: "avx-no-fma",
+            after_min_profile: "x86-64-v3",
+            before_instructions: 100,
+            after_instructions: 110,
+            deltas: vec![
+                FeatureDelta {
+                    feature: IsaFeature::Avx2,
+                    before: 0,
+                    after: 4,
+                    delta: 4,
+                },
+                FeatureDelta {
+                    feature: IsaFeature::Fma3,
+                    before: 0,
+                    after: 2,
+                    delta: 2,
+                },
+            ],
+            added_features: added,
+            removed_features: BTreeSet::new(),
+        };
+
+        let sarif = render_diff_sarif(&diff);
+        assert!(sarif.contains("\"version\": \"2.1.0\""));
+        assert!(sarif.contains("\"id\": \"isa-audit/added-avx2\""));
+        assert!(sarif.contains("\"name\": \"AddedAvx2\""));
+        assert!(sarif.contains("\"id\": \"isa-audit/added-fma3\""));
+        assert!(sarif.contains("\"name\": \"AddedFma3\""));
+        assert!(sarif.contains("\"ruleIndex\": 0"));
+        assert!(sarif.contains("\"ruleIndex\": 1"));
+        assert!(sarif.contains("\"uri\": \"C:/out/my%20app/after.elf\""));
+        assert!(sarif.contains("4 instruction(s)"));
+        assert!(sarif.contains("2 instruction(s)"));
+
+        let clean_diff = DiffReport {
+            added_features: BTreeSet::new(),
+            ..diff
+        };
+        let clean_sarif = render_diff_sarif(&clean_diff);
+        assert!(clean_sarif.contains("\"rules\": []"));
+        assert!(clean_sarif.contains("\"results\": []"));
+    }
+
+    #[test]
+    fn render_json_includes_sections_scanned_and_violations_truncated() {
+        let report = AuditReport {
+            path: "app.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: vec![
+                SectionSummary {
+                    name: ".init".to_string(),
+                    vaddr: 0x401000,
+                    size: 16,
+                    instructions: 4,
+                    invalid_steps: 0,
+                },
+                SectionSummary {
+                    name: ".text".to_string(),
+                    vaddr: 0x402000,
+                    size: 64,
+                    instructions: 12,
+                    invalid_steps: 1,
+                },
+            ],
+            total_bytes_scanned: 80,
+            total_instructions: 16,
+            invalid_steps: 1,
+            feature_counts: BTreeMap::from([(IsaFeature::Fma3, 5)]),
+            min_profile: "x86-64-v3",
+            forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
+            total_violations: 5,
+            violations_truncated: true,
+            findings: vec![Finding {
+                member: None,
+                feature: IsaFeature::Fma3,
+                mnemonic: "vfmadd",
+                section: ".text".to_string(),
+                vaddr: 0x402000,
+                symbol: None,
+                symbol_offset: 0,
+                bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
+            }],
+        };
+
+        let json = render_json(&report);
+        assert!(json.contains("\"violations_truncated\": true"));
+        assert!(json.contains("\"sections_scanned\": ["));
+        assert!(json.contains(
+            "{\"name\": \".init\", \"vaddr\": \"0x401000\", \"size\": 16, \"instructions\": 4, \"invalid_steps\": 0},"
+        ));
+        assert!(json.contains(
+            "{\"name\": \".text\", \"vaddr\": \"0x402000\", \"size\": 64, \"instructions\": 12, \"invalid_steps\": 1}"
+        ));
+    }
+
+    #[test]
+    fn render_markdown_escapes_pipes_backticks_and_newlines() {
+        assert_eq!(md_escape("a|b`c\rd\ne"), "a\\|b\\`c\\rd\\ne");
+        assert_eq!(md_code_span("plain.o"), "`plain.o`");
+        assert_eq!(md_code_span("a|b`c\nd"), "``a\\|b\\`c\\nd``");
+        assert_eq!(md_code_span("`edge`"), "`` \\`edge\\` ``");
+
+        let report = AuditReport {
+            path: "dir|1/bin`x\ny\rz.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: vec![SectionSummary {
+                name: ".text".to_string(),
+                vaddr: 0x401000,
+                size: 5,
+                instructions: 1,
+                invalid_steps: 0,
+            }],
+            total_bytes_scanned: 5,
+            total_instructions: 1,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Fma3, 1)]),
+            min_profile: "x86-64-v3",
+            forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
+            total_violations: 1,
+            violations_truncated: false,
+            findings: vec![Finding {
+                member: Some("mem|a`b.o".to_string()),
+                feature: IsaFeature::Fma3,
+                mnemonic: "vfmadd",
+                section: ".text".to_string(),
+                vaddr: 0x401000,
+                symbol: Some("fn|pipe`tick\nrow".to_string()),
+                symbol_offset: 0,
+                bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
+            }],
+        };
+
+        let md = render_markdown(&report, 10);
+        assert!(!md.contains('\r'));
+        let heading = md.lines().next().unwrap();
+        assert_eq!(heading, "### isa-audit: ``dir\\|1/bin\\`x\\ny\\rz.elf``");
+
+        let finding_row = md
+            .lines()
+            .find(|l| l.starts_with("| `0x000000401000`"))
+            .expect("finding row present");
+        assert!(finding_row.contains("``mem\\|a\\`b.o:fn\\|pipe\\`tick\\nrow+0x0``"));
+        // Unescaped column separator count must remain exactly 6 (5 columns)
+        let unescaped_pipes = finding_row.replace("\\|", "").matches('|').count();
+        assert_eq!(unescaped_pipes, 6);
+    }
 }

@@ -12,8 +12,8 @@ use isa_audit::analyzer::{audit_archive, audit_input, audit_path, diff_reports, 
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetProfile};
 use isa_audit::report::{
-    render_diff_json, render_diff_markdown, render_diff_text, render_json, render_markdown,
-    render_sarif, render_text, ReportFormat,
+    render_diff_json, render_diff_markdown, render_diff_sarif, render_diff_text, render_json,
+    render_markdown, render_sarif, render_text, ReportFormat,
 };
 
 fn usage() -> &'static str {
@@ -26,7 +26,7 @@ USAGE:
   isa-audit check <binary|archive.a> [--target PROFILE] [--forbid FEAT,...]
                                      [--format text|json|sarif|markdown] [--out FILE]
                                      [--section NAME] [--max-findings N] [--top N]
-  isa-audit diff  <before> <after> [--format text|json|markdown] [--out FILE]
+  isa-audit diff  <before> <after> [--format text|json|sarif|markdown] [--out FILE]
                                    [--section NAME] [--fail-on-regression]
   isa-audit bench <binary|archive.a> [--iterations N]
 
@@ -210,11 +210,6 @@ fn run() -> Result<ExitCode, String> {
             if paths.len() != 2 {
                 return Err("diff requires two arguments: <before> <after>".to_string());
             }
-            if format == ReportFormat::Sarif {
-                return Err(
-                    "diff supports --format text, json, or markdown (not sarif)".to_string()
-                );
-            }
 
             let before_path = &paths[0];
             let after_path = &paths[1];
@@ -230,8 +225,8 @@ fn run() -> Result<ExitCode, String> {
             let rendered = match format {
                 ReportFormat::Text => render_diff_text(&diff),
                 ReportFormat::Json => render_diff_json(&diff),
+                ReportFormat::Sarif => render_diff_sarif(&diff),
                 ReportFormat::Markdown => render_diff_markdown(&diff),
-                ReportFormat::Sarif => unreachable!(),
             };
             write_output(out_path.as_deref(), &rendered)?;
 
