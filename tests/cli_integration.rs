@@ -167,7 +167,7 @@ fn cli_diff_detects_isa_lowering_and_regressions() {
     assert!(reg_out.contains("\"regressed\": true"));
     assert!(reg_out.contains("\"added_features\": [\"fma3\"]"));
 
-    // 3. Text diff format and unsupported sarif format
+    // 3. Text diff format, SARIF diff format, and unsupported format rejection
     let text = Command::new(bin)
         .args([
             "diff",
@@ -181,13 +181,46 @@ fn cli_diff_detects_isa_lowering_and_regressions() {
     assert!(text_out.contains("avx-no-fma -> x86-64-v3"));
     assert!(text_out.contains("ADDED"));
 
-    let bad_fmt = Command::new(bin)
+    let diff_sarif = Command::new(bin)
         .args([
             "diff",
             avx_only.to_str().unwrap(),
             avx_fma.to_str().unwrap(),
             "--format",
             "sarif",
+            "--fail-on-regression",
+        ])
+        .output()
+        .expect("run isa-audit diff sarif regression");
+    assert_eq!(diff_sarif.status.code(), Some(1));
+    let diff_sarif_out = String::from_utf8_lossy(&diff_sarif.stdout);
+    assert!(diff_sarif_out.contains("\"version\": \"2.1.0\""));
+    assert!(diff_sarif_out.contains("\"id\": \"isa-audit/added-fma3\""));
+    assert!(diff_sarif_out.contains("\"ruleIndex\": 0"));
+
+    let clean_diff_sarif = Command::new(bin)
+        .args([
+            "diff",
+            avx_fma.to_str().unwrap(),
+            avx_only.to_str().unwrap(),
+            "--format",
+            "sarif",
+            "--fail-on-regression",
+        ])
+        .output()
+        .expect("run isa-audit diff sarif lowering");
+    assert_eq!(clean_diff_sarif.status.code(), Some(0));
+    let clean_sarif_out = String::from_utf8_lossy(&clean_diff_sarif.stdout);
+    assert!(clean_sarif_out.contains("\"rules\": []"));
+    assert!(clean_sarif_out.contains("\"results\": []"));
+
+    let bad_fmt = Command::new(bin)
+        .args([
+            "diff",
+            avx_only.to_str().unwrap(),
+            avx_fma.to_str().unwrap(),
+            "--format",
+            "xml",
         ])
         .output()
         .expect("run isa-audit diff bad format");
@@ -277,6 +310,90 @@ fn cli_markdown_format_and_out_flag_work_for_scan_check_and_diff() {
     let _ = fs::remove_file(&avx_fma);
     let _ = fs::remove_file(&check_md);
     let _ = fs::remove_file(&diff_md);
+}
+
+#[test]
+fn cli_json_reports_sections_and_truncation_and_sarif_encodes_uri_and_rules() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa audit sarif {pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir with spaces");
+    let fixture = dir.join("multi fma.elf");
+
+    // Three FMA3 instructions followed by ret
+    let code = [
+        0xc4, 0xe2, 0x71, 0xa8, 0xc2, // vfmadd213ps xmm0, xmm1, xmm2
+        0xc4, 0xe2, 0x71, 0xa8, 0xc2, // vfmadd213ps xmm0, xmm1, xmm2
+        0xc4, 0xe2, 0x71, 0xa8, 0xc2, // vfmadd213ps xmm0, xmm1, xmm2
+        0xc3, // ret
+    ];
+    fs::write(&fixture, build_minimal_elf(&code)).expect("write multi-fma ELF");
+
+    // 1. JSON capped by --max-findings 1 sets violations_truncated: true and includes sections_scanned
+    let capped = Command::new(bin)
+        .args([
+            "check",
+            fixture.to_str().unwrap(),
+            "--target",
+            "avx-no-fma",
+            "--max-findings",
+            "1",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run isa-audit check capped json");
+    assert_eq!(capped.status.code(), Some(1));
+    let capped_out = String::from_utf8_lossy(&capped.stdout);
+    assert!(capped_out.contains("\"total_violations\": 3"));
+    assert!(capped_out.contains("\"violations_truncated\": true"));
+    assert!(capped_out.contains("\"sections_scanned\": ["));
+    assert!(capped_out.contains("\"name\": \".text\""));
+    assert!(capped_out.contains("\"vaddr\": \"0x401000\""));
+
+    // 2. JSON uncapped sets violations_truncated: false
+    let full = Command::new(bin)
+        .args([
+            "check",
+            fixture.to_str().unwrap(),
+            "--target",
+            "avx-no-fma",
+            "--max-findings",
+            "10",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run isa-audit check full json");
+    assert_eq!(full.status.code(), Some(1));
+    let full_out = String::from_utf8_lossy(&full.stdout);
+    assert!(full_out.contains("\"violations_truncated\": false"));
+
+    // 3. SARIF output populates driver.rules, ruleIndex, and percent-encodes spaces in uri
+    let sarif = Command::new(bin)
+        .args([
+            "check",
+            fixture.to_str().unwrap(),
+            "--target",
+            "avx-no-fma",
+            "--format",
+            "sarif",
+        ])
+        .output()
+        .expect("run isa-audit check sarif");
+    assert_eq!(sarif.status.code(), Some(1));
+    let sarif_out = String::from_utf8_lossy(&sarif.stdout);
+    assert!(sarif_out.contains("\"rules\": ["));
+    assert!(sarif_out.contains("\"id\": \"isa-audit/forbidden-fma3\""));
+    assert!(sarif_out.contains("\"ruleIndex\": 0"));
+    assert!(sarif_out.contains("multi%20fma.elf"));
+    assert!(
+        !sarif_out.contains("multi fma.elf\""),
+        "raw space must not appear in SARIF artifactLocation.uri"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
