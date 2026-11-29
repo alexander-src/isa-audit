@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::analyzer::{AuditReport, DiffReport};
-use crate::isa::IsaFeature;
+use crate::isa::{IsaFeature, TargetProfile};
 
 /// Output report format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -797,6 +797,97 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
         );
     }
 
+    out
+}
+
+/// Renders all built-in microarchitecture target profiles in human-readable text.
+pub fn render_profiles_text() -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "isa-audit target profiles:\n");
+    for &profile in TargetProfile::ALL {
+        let aliases = profile.aliases().join(", ");
+        let allowed = profile.allowed_features();
+        let feat_ids: Vec<&str> = allowed.iter().map(|f| f.id()).collect();
+        let _ = writeln!(
+            out,
+            "  {:<12} (aliases: {aliases})\n    description : {}\n    features    : {}\n",
+            profile.id(),
+            profile.description(),
+            feat_ids.join(", ")
+        );
+    }
+
+    let v4_allowed = TargetProfile::X86_64V4.allowed_features();
+    let extra: Vec<&str> = IsaFeature::ALL_EXTENSIONS
+        .iter()
+        .copied()
+        .filter(|f| !v4_allowed.contains(f))
+        .map(IsaFeature::id)
+        .collect();
+    let _ = writeln!(
+        out,
+        "Standalone extensions (outside x86-64-v1..v4; use --allow/--forbid):\n  {}",
+        extra.join(", ")
+    );
+    out
+}
+
+/// Renders all built-in microarchitecture target profiles as strict RFC 8259 JSON.
+pub fn render_profiles_json() -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
+    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
+    out.push_str("  \"profiles\": [\n");
+
+    for (idx, &profile) in TargetProfile::ALL.iter().enumerate() {
+        let comma = if idx + 1 < TargetProfile::ALL.len() {
+            ","
+        } else {
+            ""
+        };
+        let allowed = profile.allowed_features();
+        let _ = writeln!(out, "    {{");
+        let _ = writeln!(out, "      \"id\": {},", json_escape(profile.id()));
+        out.push_str("      \"aliases\": [");
+        for (a_idx, alias) in profile.aliases().iter().enumerate() {
+            if a_idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&json_escape(alias));
+        }
+        out.push_str("],\n");
+        let _ = writeln!(
+            out,
+            "      \"description\": {},",
+            json_escape(profile.description())
+        );
+        out.push_str("      \"features\": [");
+        for (f_idx, feat) in allowed.iter().enumerate() {
+            if f_idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&json_escape(feat.id()));
+        }
+        out.push_str("]\n");
+        let _ = writeln!(out, "    }}{comma}");
+    }
+    out.push_str("  ],\n");
+
+    let v4_allowed = TargetProfile::X86_64V4.allowed_features();
+    let extra: Vec<IsaFeature> = IsaFeature::ALL_EXTENSIONS
+        .iter()
+        .copied()
+        .filter(|f| !v4_allowed.contains(f))
+        .collect();
+    out.push_str("  \"extra_extensions\": [");
+    for (idx, feat) in extra.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(feat.id()));
+    }
+    out.push_str("]\n}\n");
     out
 }
 

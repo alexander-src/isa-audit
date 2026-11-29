@@ -194,6 +194,29 @@ pub fn audit_binary(
     }
 }
 
+fn ensure_section_filter_matched(
+    path: &str,
+    opts: &AuditOptions,
+    sections_scanned: &[SectionSummary],
+    available_sections: &BTreeSet<String>,
+) -> Result<(), String> {
+    if let Some(ref requested) = opts.section_filter {
+        if sections_scanned.is_empty() {
+            if available_sections.is_empty() {
+                return Err(format!(
+                    "section '{requested}' not found in '{path}' (no executable sections available)"
+                ));
+            }
+            let available: Vec<&str> = available_sections.iter().map(String::as_str).collect();
+            return Err(format!(
+                "section '{requested}' not found in '{path}' (available executable sections: {})",
+                available.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Runs a full ISA audit across all ELF64 x86-64 object members in a Unix `.a` archive.
 pub fn audit_archive(
     path: impl Into<String>,
@@ -203,6 +226,7 @@ pub fn audit_archive(
     let path_str = path.into();
     let mut members_scanned = Vec::new();
     let mut sections_scanned = Vec::new();
+    let mut available_sections = BTreeSet::new();
     let mut total_bytes_scanned = 0usize;
     let mut total_instructions = 0u64;
     let mut invalid_steps = 0u64;
@@ -220,6 +244,9 @@ pub fn audit_archive(
                 member.name
             )
         })?;
+        for sec in &elf.exec_sections {
+            available_sections.insert(sec.name.clone());
+        }
         members_scanned.push(member.name.clone());
         scan_elf_into(
             Some(member.name.as_str()),
@@ -234,6 +261,8 @@ pub fn audit_archive(
             &mut findings,
         );
     }
+
+    ensure_section_filter_matched(&path_str, opts, &sections_scanned, &available_sections)?;
 
     let observed: BTreeSet<IsaFeature> = feature_counts.keys().copied().collect();
     let min_profile = infer_min_profile(&observed);
@@ -269,7 +298,16 @@ pub fn audit_input(
     } else {
         let elf =
             ElfBinary::parse(raw).map_err(|e| format!("failed to parse ELF '{path_str}': {e}"))?;
-        Ok(audit_binary(path_str, &elf, opts))
+        let report = audit_binary(path_str.clone(), &elf, opts);
+        let available_sections: BTreeSet<String> =
+            elf.exec_sections.iter().map(|s| s.name.clone()).collect();
+        ensure_section_filter_matched(
+            &path_str,
+            opts,
+            &report.sections_scanned,
+            &available_sections,
+        )?;
+        Ok(report)
     }
 }
 
