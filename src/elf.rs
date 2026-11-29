@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
@@ -9,15 +10,24 @@ const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
 const SHT_DYNSYM: u32 = 11;
+const SHT_SYMTAB_SHNDX: u32 = 18;
 const SHF_EXECINSTR: u64 = 0x4;
 
 const STT_FUNC: u8 = 2;
+const STT_GNU_IFUNC: u8 = 10;
 const SHN_UNDEF: u16 = 0;
+const SHN_LORESERVE: u16 = 0xFF00;
+const SHN_XINDEX: u16 = 0xFFFF;
 const ET_REL: u16 = 1;
 
+const PT_LOAD: u32 = 1;
+const PF_X: u32 = 1;
+
 const ELF64_EHDR_SIZE: usize = 64;
+const ELF64_PHDR_SIZE: usize = 56;
 const ELF64_SHDR_SIZE: usize = 64;
 const ELF64_SYM_SIZE: usize = 24;
+const ELF64_SHNDX_SIZE: usize = 4;
 
 /// Typed errors returned while parsing an ELF64 binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +77,10 @@ impl fmt::Display for ElfError {
 
 impl std::error::Error for ElfError {}
 
-/// An executable `SHT_PROGBITS` section extracted from an ELF64 file.
+/// An executable `SHT_PROGBITS` section (or `PT_LOAD` `PF_X` segment fallback) extracted from an ELF64 file.
 #[derive(Debug, Clone)]
 pub struct ExecSection<'a> {
-    pub index: u16,
+    pub index: u32,
     pub name: String,
     pub vaddr: u64,
     pub offset: u64,
@@ -81,7 +91,7 @@ pub struct ExecSection<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolSpan {
     pub name: String,
-    pub section_index: u16,
+    pub section_index: u32,
     pub addr: u64,
     pub size: u64,
 }
@@ -149,6 +159,58 @@ fn read_cstr(strtab: &[u8], offset: u32) -> String {
     String::from_utf8_lossy(&tail[..nul]).into_owned()
 }
 
+fn parse_pt_load_exec_segments<'a>(
+    data: &'a [u8],
+    e_phoff: u64,
+    e_phentsize: usize,
+    e_phnum: usize,
+) -> Result<Vec<ExecSection<'a>>, ElfError> {
+    if e_phoff == 0 || e_phnum == 0 {
+        return Err(ElfError::InvalidSectionTable(
+            "binary has no section headers or program headers".to_string(),
+        ));
+    }
+    if e_phentsize < ELF64_PHDR_SIZE {
+        return Err(ElfError::InvalidSectionTable(format!(
+            "e_phentsize ({e_phentsize}) smaller than ELF64 program header ({ELF64_PHDR_SIZE})"
+        )));
+    }
+
+    let phoff_usize = usize::try_from(e_phoff).map_err(|_| ElfError::OutOfBounds("e_phoff"))?;
+    let total_ph_bytes = e_phentsize
+        .checked_mul(e_phnum)
+        .ok_or(ElfError::OutOfBounds("program header table size"))?;
+    let ph_end = phoff_usize
+        .checked_add(total_ph_bytes)
+        .ok_or(ElfError::OutOfBounds("program header table end"))?;
+    if ph_end > data.len() {
+        return Err(ElfError::OutOfBounds("program header table"));
+    }
+
+    let mut exec_sections = Vec::new();
+    for idx in 0..e_phnum {
+        let base = phoff_usize + idx * e_phentsize;
+        let p_type = read_u32_le(data, base, "p_type")?;
+        let p_flags = read_u32_le(data, base + 4, "p_flags")?;
+        let p_offset = read_u64_le(data, base + 8, "p_offset")?;
+        let p_vaddr = read_u64_le(data, base + 16, "p_vaddr")?;
+        let p_filesz = read_u64_le(data, base + 32, "p_filesz")?;
+
+        if p_type == PT_LOAD && (p_flags & PF_X) != 0 && p_filesz > 0 {
+            let bytes = slice_range(data, p_offset, p_filesz, "executable PT_LOAD segment")?;
+            exec_sections.push(ExecSection {
+                index: idx as u32,
+                name: format!("<pt_load@0x{p_vaddr:x}>"),
+                vaddr: p_vaddr,
+                offset: p_offset,
+                bytes,
+            });
+        }
+    }
+
+    Ok(exec_sections)
+}
+
 impl<'a> ElfBinary<'a> {
     /// Parses an x86-64 ELF64 binary completely in memory with zero `unsafe` code.
     pub fn parse(data: &'a [u8]) -> Result<Self, ElfError> {
@@ -175,16 +237,25 @@ impl<'a> ElfBinary<'a> {
         }
 
         let entry_point = read_u64_le(data, 24, "e_entry")?;
+        let e_phoff = read_u64_le(data, 32, "e_phoff")?;
         let e_shoff = read_u64_le(data, 40, "e_shoff")?;
+        let e_phentsize = read_u16_le(data, 54, "e_phentsize")? as usize;
+        let e_phnum = read_u16_le(data, 56, "e_phnum")? as usize;
         let e_shentsize = read_u16_le(data, 58, "e_shentsize")? as usize;
-        let e_shnum = read_u16_le(data, 60, "e_shnum")? as usize;
-        let e_shstrndx = read_u16_le(data, 62, "e_shstrndx")? as usize;
+        let e_shnum_raw = read_u16_le(data, 60, "e_shnum")?;
+        let e_shstrndx_raw = read_u16_le(data, 62, "e_shstrndx")?;
 
-        if e_shoff == 0 || e_shnum == 0 {
-            return Err(ElfError::InvalidSectionTable(
-                "binary has no section headers".to_string(),
-            ));
+        // Fallback for section-header-stripped ELF64 binaries: scan executable PT_LOAD segments.
+        if e_shoff == 0 {
+            let exec_sections = parse_pt_load_exec_segments(data, e_phoff, e_phentsize, e_phnum)?;
+            return Ok(ElfBinary {
+                elf_type,
+                entry_point,
+                exec_sections,
+                symbols: Vec::new(),
+            });
         }
+
         if e_shentsize < ELF64_SHDR_SIZE {
             return Err(ElfError::InvalidSectionTable(format!(
                 "e_shentsize ({e_shentsize}) smaller than ELF64 section header ({ELF64_SHDR_SIZE})"
@@ -192,6 +263,44 @@ impl<'a> ElfBinary<'a> {
         }
 
         let shoff_usize = usize::try_from(e_shoff).map_err(|_| ElfError::OutOfBounds("e_shoff"))?;
+
+        // Support ELF64 extended section numbering:
+        // - e_shnum == 0 -> real count lives in section 0 sh_size
+        // - e_shstrndx == SHN_XINDEX (0xFFFF) -> real index lives in section 0 sh_link
+        let (e_shnum, e_shstrndx) = if e_shnum_raw == 0 || e_shstrndx_raw == SHN_XINDEX {
+            let sh0_end = shoff_usize
+                .checked_add(e_shentsize)
+                .ok_or(ElfError::OutOfBounds("section header 0"))?;
+            if sh0_end > data.len() {
+                return Err(ElfError::OutOfBounds("section header 0"));
+            }
+            let sh0_size = read_u64_le(data, shoff_usize + 32, "sh0.sh_size")?;
+            let sh0_link = read_u32_le(data, shoff_usize + 40, "sh0.sh_link")?;
+
+            let shnum = if e_shnum_raw == 0 {
+                if sh0_size == 0 {
+                    return Err(ElfError::InvalidSectionTable(
+                        "binary has no section headers".to_string(),
+                    ));
+                }
+                usize::try_from(sh0_size).map_err(|_| ElfError::OutOfBounds("sh0.sh_size"))?
+            } else {
+                e_shnum_raw as usize
+            };
+            let shstrndx = if e_shstrndx_raw == SHN_XINDEX {
+                sh0_link as usize
+            } else {
+                e_shstrndx_raw as usize
+            };
+            (shnum, shstrndx)
+        } else {
+            (e_shnum_raw as usize, e_shstrndx_raw as usize)
+        };
+
+        if u32::try_from(e_shnum).is_err() {
+            return Err(ElfError::OutOfBounds("section count exceeds u32"));
+        }
+
         let total_sh_bytes = e_shentsize
             .checked_mul(e_shnum)
             .ok_or(ElfError::OutOfBounds("section header table size"))?;
@@ -228,10 +337,25 @@ impl<'a> ElfBinary<'a> {
             &[]
         };
 
+        // Index optional SHT_SYMTAB_SHNDX tables by their linked symbol table section index.
+        let mut symtab_shndx_map: BTreeMap<u32, &'a [u8]> = BTreeMap::new();
+        for sh in &raw_sections {
+            if sh.sh_type == SHT_SYMTAB_SHNDX
+                && sh.sh_size > 0
+                && (sh.sh_entsize == 0 || sh.sh_entsize >= ELF64_SHNDX_SIZE as u64)
+            {
+                if let Ok(shndx_bytes) = slice_range(data, sh.sh_offset, sh.sh_size, "symtab_shndx")
+                {
+                    symtab_shndx_map.insert(sh.sh_link, shndx_bytes);
+                }
+            }
+        }
+
         let mut exec_sections = Vec::new();
         let mut symbols = Vec::new();
 
         for (sec_idx, sh) in raw_sections.iter().enumerate() {
+            let sec_idx_u32 = sec_idx as u32;
             if sh.sh_type == SHT_PROGBITS && (sh.sh_flags & SHF_EXECINSTR) != 0 && sh.sh_size > 0 {
                 let bytes = slice_range(data, sh.sh_offset, sh.sh_size, "executable section")?;
                 let mut name = read_cstr(shstrtab, sh.sh_name);
@@ -239,7 +363,7 @@ impl<'a> ElfBinary<'a> {
                     name = format!("<exec@0x{:x}>", sh.sh_addr);
                 }
                 exec_sections.push(ExecSection {
-                    index: sec_idx as u16,
+                    index: sec_idx_u32,
                     name,
                     vaddr: sh.sh_addr,
                     offset: sh.sh_offset,
@@ -262,9 +386,11 @@ impl<'a> ElfBinary<'a> {
                     }
                     _ => &[],
                 };
+                let symtab_shndx = symtab_shndx_map.get(&sec_idx_u32).copied();
                 if let Ok(sym_bytes) = slice_range(data, sh.sh_offset, sh.sh_size, "symtab") {
                     let step = entsize as usize;
                     let mut pos = 0usize;
+                    let mut sym_idx = 0usize;
                     while pos + ELF64_SYM_SIZE <= sym_bytes.len() {
                         let st_name = u32::from_le_bytes([
                             sym_bytes[pos],
@@ -296,21 +422,39 @@ impl<'a> ElfBinary<'a> {
                             sym_bytes[pos + 23],
                         ]);
 
+                        let resolved_shndx = if st_shndx == SHN_XINDEX {
+                            symtab_shndx.and_then(|table| {
+                                let off = sym_idx.checked_mul(ELF64_SHNDX_SIZE)?;
+                                let end = off.checked_add(ELF64_SHNDX_SIZE)?;
+                                let slice = table.get(off..end)?;
+                                let idx =
+                                    u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
+                                (idx != u32::from(SHN_UNDEF)).then_some(idx)
+                            })
+                        } else if st_shndx == SHN_UNDEF || st_shndx >= SHN_LORESERVE {
+                            None
+                        } else {
+                            Some(u32::from(st_shndx))
+                        };
+
                         // In ET_REL object files, the first function in a section legitimately
                         // lives at st_value == 0, so we filter undefined imports via st_shndx.
-                        let is_defined =
-                            st_shndx != SHN_UNDEF && (elf_type == ET_REL || st_value != 0);
-                        if st_type == STT_FUNC && is_defined {
-                            let name = read_cstr(strtab, st_name);
-                            if !name.is_empty() {
-                                symbols.push(SymbolSpan {
-                                    name,
-                                    section_index: st_shndx,
-                                    addr: st_value,
-                                    size: st_size,
-                                });
+                        if matches!(st_type, STT_FUNC | STT_GNU_IFUNC) {
+                            if let Some(section_index) = resolved_shndx {
+                                if elf_type == ET_REL || st_value != 0 {
+                                    let name = read_cstr(strtab, st_name);
+                                    if !name.is_empty() {
+                                        symbols.push(SymbolSpan {
+                                            name,
+                                            section_index,
+                                            addr: st_value,
+                                            size: st_size,
+                                        });
+                                    }
+                                }
                             }
                         }
+                        sym_idx += 1;
                         pos = match pos.checked_add(step) {
                             Some(next) => next,
                             None => break,
@@ -339,7 +483,7 @@ impl<'a> ElfBinary<'a> {
     }
 
     /// Resolves a virtual address inside a specific executable section to its function symbol.
-    pub fn resolve_symbol(&self, section_index: u16, vaddr: u64) -> Option<(&str, u64)> {
+    pub fn resolve_symbol(&self, section_index: u32, vaddr: u64) -> Option<(&str, u64)> {
         if self.symbols.is_empty() {
             return None;
         }
