@@ -57,7 +57,7 @@ Single-threaded release build on Linux x86-64 (100 iterations, 0 recovery steps)
 
 - Static scan only: cannot inspect JITed, encrypted, or self-modifying code.
 - Inline data tables placed inside `.text` without symbol markers can trigger byte-step resynchronization.
-- x86-64 ELF64 and standard Unix `ar` (`.a`) archives only (no PE, Mach-O, ARM64, or GNU thin `!<thin>` archives yet).
+- x86-64 ELF64 and Unix `ar` (`.a`, including GNU thin `!<thin>`) archives only (no PE, Mach-O, or ARM64 yet).
 
 ## License
 

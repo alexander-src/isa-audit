@@ -3,11 +3,13 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
-use isa_audit::analyzer::{audit_input, diff_reports, AuditOptions};
+use isa_audit::analyzer::{audit_archive, audit_input, audit_path, diff_reports, AuditOptions};
+use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetProfile};
 use isa_audit::report::{
     render_diff_json, render_diff_markdown, render_diff_text, render_json, render_markdown,
@@ -148,15 +150,12 @@ fn run() -> Result<ExitCode, String> {
                 );
             }
 
-            let raw = fs::read(&binary_path)
-                .map_err(|e| format!("failed to read '{binary_path}': {e}"))?;
-
             let opts = AuditOptions {
                 section_filter,
                 forbidden,
                 max_findings,
             };
-            let report = audit_input(&binary_path, &raw, &opts)?;
+            let report = audit_path(&binary_path, &opts)?;
 
             let rendered = match format {
                 ReportFormat::Text => render_text(&report, top_n),
@@ -219,17 +218,13 @@ fn run() -> Result<ExitCode, String> {
 
             let before_path = &paths[0];
             let after_path = &paths[1];
-            let before_raw = fs::read(before_path)
-                .map_err(|e| format!("failed to read '{before_path}': {e}"))?;
-            let after_raw =
-                fs::read(after_path).map_err(|e| format!("failed to read '{after_path}': {e}"))?;
 
             let opts = AuditOptions {
                 section_filter,
                 ..AuditOptions::default()
             };
-            let before_rep = audit_input(before_path, &before_raw, &opts)?;
-            let after_rep = audit_input(after_path, &after_raw, &opts)?;
+            let before_rep = audit_path(before_path, &opts)?;
+            let after_rep = audit_path(after_path, &opts)?;
             let diff = diff_reports(&before_rep, &after_rep);
 
             let rendered = match format {
@@ -279,14 +274,36 @@ fn run() -> Result<ExitCode, String> {
                 .map_err(|e| format!("failed to read '{binary_path}': {e}"))?;
 
             let opts = AuditOptions::default();
+            let owned_thin =
+                if is_thin_archive(&raw) {
+                    let p = Path::new(&binary_path);
+                    let base_dir = p
+                        .parent()
+                        .filter(|d| !d.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    Some(OwnedArchive::from_thin_bytes(&raw, base_dir).map_err(|e| {
+                        format!("failed to parse thin archive '{binary_path}': {e}")
+                    })?)
+                } else {
+                    None
+                };
+            let run_pass = || -> Result<_, String> {
+                if let Some(ref owned) = owned_thin {
+                    let borrowed = owned.as_archive();
+                    audit_archive(&binary_path, &borrowed, &opts)
+                } else {
+                    audit_input(&binary_path, &raw, &opts)
+                }
+            };
+
             // Warmup pass
-            let warmup = audit_input(&binary_path, &raw, &opts)?;
+            let warmup = run_pass()?;
 
             let start = Instant::now();
             let mut total_insns = 0u64;
             let mut total_bytes = 0usize;
             for _ in 0..iterations {
-                let r = audit_input(&binary_path, &raw, &opts)?;
+                let r = run_pass()?;
                 total_insns += r.total_instructions;
                 total_bytes += r.total_bytes_scanned;
             }

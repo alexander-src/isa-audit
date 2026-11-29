@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
 
-use crate::archive::{is_archive, Archive};
+use crate::archive::{is_archive, is_thin_archive, Archive, OwnedArchive};
 use crate::decoder::decode_one;
 use crate::elf::{ElfBinary, ExecSection};
 use crate::isa::{infer_min_profile, IsaFeature};
@@ -268,6 +270,25 @@ pub fn audit_input(
         let elf =
             ElfBinary::parse(raw).map_err(|e| format!("failed to parse ELF '{path_str}': {e}"))?;
         Ok(audit_binary(path_str, &elf, opts))
+    }
+}
+
+/// Reads an ELF64 binary, standard `.a` archive, or GNU thin `.a` archive from disk and audits it.
+pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditReport, String> {
+    let path_ref = path.as_ref();
+    let path_str = path_ref.to_string_lossy().into_owned();
+    let raw = fs::read(path_ref).map_err(|e| format!("failed to read '{path_str}': {e}"))?;
+    if is_thin_archive(&raw) {
+        let base_dir = path_ref
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let owned = OwnedArchive::from_thin_bytes(&raw, base_dir)
+            .map_err(|e| format!("failed to parse thin archive '{path_str}': {e}"))?;
+        let borrowed = owned.as_archive();
+        audit_archive(path_str, &borrowed, opts)
+    } else {
+        audit_input(path_str, &raw, opts)
     }
 }
 
