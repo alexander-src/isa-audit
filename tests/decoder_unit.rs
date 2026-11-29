@@ -267,3 +267,400 @@ fn decodes_sha_ni_vaes_and_vpclmulqdq() {
     assert_eq!(d.feature, IsaFeature::Vpclmulqdq);
     assert_eq!(d.mnemonic, "vpclmulqdq-evex");
 }
+
+#[test]
+fn decodes_vex_avx512_opmask_instructions() {
+    let cases: &[(&str, &[u8], IsaFeature)] = &[
+        // Map 1 kmov* (0x90..=0x93)
+        (
+            "kmovw k1, k2",
+            &[0xc5, 0xf8, 0x90, 0xca],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "kmovw [rax], k1",
+            &[0xc5, 0xf8, 0x91, 0x08],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "kmovw k1, eax",
+            &[0xc5, 0xf8, 0x92, 0xc8],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "kmovw eax, k1",
+            &[0xc5, 0xf8, 0x93, 0xc1],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "kmovb k1, k2",
+            &[0xc5, 0xf9, 0x90, 0xca],
+            IsaFeature::Avx512Dq,
+        ),
+        (
+            "kmovb k1, eax",
+            &[0xc5, 0xf9, 0x92, 0xc8],
+            IsaFeature::Avx512Dq,
+        ),
+        (
+            "kmovd k1, k2",
+            &[0xc4, 0xe1, 0xf9, 0x90, 0xca],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kmovd k1, eax",
+            &[0xc5, 0xfb, 0x92, 0xc8],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kmovd eax, k1",
+            &[0xc5, 0xfb, 0x93, 0xc1],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kmovq k1, k2",
+            &[0xc4, 0xe1, 0xf8, 0x90, 0xca],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kmovq k1, rax",
+            &[0xc4, 0xe1, 0xfb, 0x92, 0xc8],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kmovq rax, k1",
+            &[0xc4, 0xe1, 0xfb, 0x93, 0xc1],
+            IsaFeature::Avx512Bw,
+        ),
+        // Map 1 bitwise / unpack / add / test (0x41..=0x4B, 0x98, 0x99)
+        ("kandw", &[0xc5, 0xec, 0x41, 0xcb], IsaFeature::Avx512F),
+        ("kandb", &[0xc5, 0xed, 0x41, 0xcb], IsaFeature::Avx512Dq),
+        (
+            "kandd",
+            &[0xc4, 0xe1, 0xed, 0x41, 0xcb],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kandq",
+            &[0xc4, 0xe1, 0xec, 0x41, 0xcb],
+            IsaFeature::Avx512Bw,
+        ),
+        ("kandnw", &[0xc5, 0xec, 0x42, 0xcb], IsaFeature::Avx512F),
+        ("knotw", &[0xc5, 0xf8, 0x44, 0xca], IsaFeature::Avx512F),
+        ("knotb", &[0xc5, 0xf9, 0x44, 0xca], IsaFeature::Avx512Dq),
+        (
+            "knotq",
+            &[0xc4, 0xe1, 0xf8, 0x44, 0xca],
+            IsaFeature::Avx512Bw,
+        ),
+        ("korw", &[0xc5, 0xec, 0x45, 0xcb], IsaFeature::Avx512F),
+        ("kxnorb", &[0xc5, 0xed, 0x46, 0xcb], IsaFeature::Avx512Dq),
+        (
+            "kxorq",
+            &[0xc4, 0xe1, 0xec, 0x47, 0xcb],
+            IsaFeature::Avx512Bw,
+        ),
+        ("kaddw", &[0xc5, 0xec, 0x4a, 0xcb], IsaFeature::Avx512Dq),
+        ("kaddb", &[0xc5, 0xed, 0x4a, 0xcb], IsaFeature::Avx512Dq),
+        (
+            "kaddd",
+            &[0xc4, 0xe1, 0xed, 0x4a, 0xcb],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kaddq",
+            &[0xc4, 0xe1, 0xec, 0x4a, 0xcb],
+            IsaFeature::Avx512Bw,
+        ),
+        ("kunpckbw", &[0xc5, 0xed, 0x4b, 0xcb], IsaFeature::Avx512F),
+        ("kunpckwd", &[0xc5, 0xec, 0x4b, 0xcb], IsaFeature::Avx512Bw),
+        (
+            "kunpckdq",
+            &[0xc4, 0xe1, 0xec, 0x4b, 0xcb],
+            IsaFeature::Avx512Bw,
+        ),
+        ("kortestw", &[0xc5, 0xf8, 0x98, 0xca], IsaFeature::Avx512F),
+        ("kortestb", &[0xc5, 0xf9, 0x98, 0xca], IsaFeature::Avx512Dq),
+        (
+            "kortestq",
+            &[0xc4, 0xe1, 0xf8, 0x98, 0xca],
+            IsaFeature::Avx512Bw,
+        ),
+        ("ktestw", &[0xc5, 0xf8, 0x99, 0xca], IsaFeature::Avx512Dq),
+        ("ktestb", &[0xc5, 0xf9, 0x99, 0xca], IsaFeature::Avx512Dq),
+        (
+            "ktestd",
+            &[0xc4, 0xe1, 0xf9, 0x99, 0xca],
+            IsaFeature::Avx512Bw,
+        ),
+        // Map 3 kshiftr*/kshiftl* (0x30..=0x33, imm8 = 1 byte)
+        (
+            "kshiftrw",
+            &[0xc4, 0xe3, 0xf9, 0x30, 0xca, 0x03],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "kshiftrb",
+            &[0xc4, 0xe3, 0x79, 0x30, 0xca, 0x03],
+            IsaFeature::Avx512Dq,
+        ),
+        (
+            "kshiftrd",
+            &[0xc4, 0xe3, 0x79, 0x31, 0xca, 0x03],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kshiftrq",
+            &[0xc4, 0xe3, 0xf9, 0x31, 0xca, 0x03],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kshiftlw",
+            &[0xc4, 0xe3, 0xf9, 0x32, 0xca, 0x03],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "kshiftlb",
+            &[0xc4, 0xe3, 0x79, 0x32, 0xca, 0x03],
+            IsaFeature::Avx512Dq,
+        ),
+        (
+            "kshiftld",
+            &[0xc4, 0xe3, 0x79, 0x33, 0xca, 0x03],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "kshiftlq",
+            &[0xc4, 0xe3, 0xf9, 0x33, 0xca, 0x03],
+            IsaFeature::Avx512Bw,
+        ),
+    ];
+
+    for (name, raw, expected_feature) in cases {
+        let mut buf = raw.to_vec();
+        buf.push(0xc3); // trailing ret ensures exact decoded length
+        let d = decode_one(&buf);
+        assert!(!d.invalid, "{name} decoded as invalid");
+        assert_eq!(d.len as usize, raw.len(), "{name} wrong length");
+        assert_eq!(d.feature, *expected_feature, "{name} wrong feature");
+        let next = decode_one(&buf[d.len as usize..]);
+        assert!(!next.invalid && next.len == 1, "{name} corrupted next insn");
+    }
+}
+
+#[test]
+fn decodes_256bit_avx2_shuffles_and_blendvb() {
+    // 256-bit vpshufhw / vpshuflw / vpblendvb require AVX2; 128-bit forms are AVX.
+    let d = decode_one(&[0xc5, 0xfe, 0x70, 0xc1, 0x1b]);
+    assert!(!d.invalid);
+    assert_eq!(d.len, 5);
+    assert_eq!(d.feature, IsaFeature::Avx2);
+    assert_eq!(d.mnemonic, "vpshufhw");
+
+    let d = decode_one(&[0xc5, 0xfa, 0x70, 0xc1, 0x1b]);
+    assert!(!d.invalid);
+    assert_eq!(d.len, 5);
+    assert_eq!(d.feature, IsaFeature::Avx);
+
+    let d = decode_one(&[0xc5, 0xff, 0x70, 0xc1, 0x1b]);
+    assert!(!d.invalid);
+    assert_eq!(d.len, 5);
+    assert_eq!(d.feature, IsaFeature::Avx2);
+    assert_eq!(d.mnemonic, "vpshuflw");
+
+    let d = decode_one(&[0xc5, 0xfb, 0x70, 0xc1, 0x1b]);
+    assert!(!d.invalid);
+    assert_eq!(d.len, 5);
+    assert_eq!(d.feature, IsaFeature::Avx);
+
+    let d = decode_one(&[0xc4, 0xe3, 0x75, 0x4c, 0xc2, 0x30]);
+    assert!(!d.invalid);
+    assert_eq!(d.len, 6);
+    assert_eq!(d.feature, IsaFeature::Avx2);
+    assert_eq!(d.mnemonic, "vpblendvb");
+
+    let d = decode_one(&[0xc4, 0xe3, 0x71, 0x4c, 0xc2, 0x30]);
+    assert!(!d.invalid);
+    assert_eq!(d.len, 6);
+    assert_eq!(d.feature, IsaFeature::Avx);
+}
+
+#[test]
+fn decodes_evex_scalar_fp_bw_and_map5_imm8() {
+    let cases: &[(&str, &[u8], IsaFeature)] = &[
+        // EVEX scalar FP ops must classify as Avx512F, not Avx512Vl
+        (
+            "vaddss xmm{k1}",
+            &[0x62, 0xf1, 0x76, 0x09, 0x58, 0xc2],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "vaddsd xmm{k1}",
+            &[0x62, 0xf1, 0xf7, 0x09, 0x58, 0xc2],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "vaddss {rd-sae}",
+            &[0x62, 0xf1, 0x76, 0x38, 0x58, 0xc2],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "vaddps zmm {rd-sae}",
+            &[0x62, 0xf1, 0x74, 0x38, 0x58, 0xc2],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "vcmpss k1, xmm",
+            &[0x62, 0xf1, 0x76, 0x08, 0xc2, 0xca, 0x00],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "vfmadd213ss xmm{k1}",
+            &[0x62, 0xf2, 0x75, 0x09, 0xa9, 0xc2],
+            IsaFeature::Avx512F,
+        ),
+        // 128-bit vector EVEX ops with pp=2/3 still require Avx512Vl
+        (
+            "vmovdqu32 xmm{k1}",
+            &[0x62, 0xf1, 0x7e, 0x09, 0x6f, 0xc1],
+            IsaFeature::Avx512Vl,
+        ),
+        // 512-bit byte/word EVEX map-1 and map-3 ops -> Avx512Bw
+        (
+            "vpaddb zmm",
+            &[0x62, 0xf1, 0x75, 0x48, 0xfc, 0xc2],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpaddw zmm",
+            &[0x62, 0xf1, 0x75, 0x48, 0xfd, 0xc2],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpsubb zmm",
+            &[0x62, 0xf1, 0x75, 0x48, 0xf8, 0xc2],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpsubw zmm",
+            &[0x62, 0xf1, 0x75, 0x48, 0xf9, 0xc2],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpcmpeqb zmm (map1)",
+            &[0x62, 0xf1, 0x75, 0x48, 0x74, 0xca],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpcmpeqw zmm (map1)",
+            &[0x62, 0xf1, 0x75, 0x48, 0x75, 0xca],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpcmpb zmm (map3)",
+            &[0x62, 0xf3, 0x7d, 0x48, 0x3f, 0xd9, 0x00],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vmovdqu8 zmm",
+            &[0x62, 0xf1, 0x7f, 0x48, 0x6f, 0xc1],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vmovdqu16 zmm",
+            &[0x62, 0xf1, 0xff, 0x48, 0x6f, 0xc1],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpshufhw zmm",
+            &[0x62, 0xf1, 0x7e, 0x48, 0x70, 0xc1, 0x03],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpshuflw zmm",
+            &[0x62, 0xf1, 0x7f, 0x48, 0x70, 0xc1, 0x03],
+            IsaFeature::Avx512Bw,
+        ),
+        (
+            "vpsrldq zmm",
+            &[0x62, 0xf1, 0x7d, 0x48, 0x73, 0xd9, 0x03],
+            IsaFeature::Avx512Bw,
+        ),
+        // 512-bit dword/qword EVEX ops stay Avx512F
+        (
+            "vpsrlq zmm",
+            &[0x62, 0xf1, 0xfd, 0x48, 0x73, 0xd1, 0x03],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "vmovdqu64 zmm",
+            &[0x62, 0xf1, 0xfe, 0x48, 0x6f, 0x0e],
+            IsaFeature::Avx512F,
+        ),
+        // FP16 compare (map 3 0xC2) and EVEX map 5 0xC2 both consume imm8
+        (
+            "vcmpph zmm (map3)",
+            &[0x62, 0xf3, 0x74, 0x48, 0xc2, 0xca, 0x00],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "vcmpsh xmm (map3)",
+            &[0x62, 0xf3, 0x76, 0x08, 0xc2, 0xca, 0x00],
+            IsaFeature::Avx512F,
+        ),
+        (
+            "evex map5 0xC2",
+            &[0x62, 0xf5, 0x74, 0x48, 0xc2, 0xca, 0x00],
+            IsaFeature::Avx512F,
+        ),
+    ];
+
+    for (name, raw, expected_feature) in cases {
+        let mut buf = raw.to_vec();
+        buf.push(0xc3);
+        let d = decode_one(&buf);
+        assert!(!d.invalid, "{name} decoded as invalid");
+        assert_eq!(d.len as usize, raw.len(), "{name} wrong length");
+        assert_eq!(d.feature, *expected_feature, "{name} wrong feature");
+        let next = decode_one(&buf[d.len as usize..]);
+        assert!(
+            !next.invalid && next.len == 1,
+            "{name} misaligned next insn"
+        );
+    }
+}
+
+#[test]
+fn tightens_movbe_crc32_and_adx_prefix_checks() {
+    // Valid movbe (memory operand, no F2/F3)
+    let d = decode_one(&[0x0f, 0x38, 0xf0, 0x07]);
+    assert!(!d.invalid && d.len == 4 && d.feature == IsaFeature::Movbe);
+
+    let d = decode_one(&[0x66, 0x0f, 0x38, 0xf1, 0x07]);
+    assert!(!d.invalid && d.len == 5 && d.feature == IsaFeature::Movbe);
+
+    // Invalid prefix (F3) or register-only ModRM must NOT classify as Movbe
+    let d = decode_one(&[0xf3, 0x0f, 0x38, 0xf0, 0x07]);
+    assert_ne!(d.feature, IsaFeature::Movbe);
+    let d = decode_one(&[0x0f, 0x38, 0xf0, 0xc1]);
+    assert_ne!(d.feature, IsaFeature::Movbe);
+
+    // Valid crc32 with F2 and 66 F2
+    let d = decode_one(&[0x66, 0xf2, 0x0f, 0x38, 0xf1, 0xc1]);
+    assert!(!d.invalid && d.len == 6 && d.feature == IsaFeature::Sse42);
+
+    // Valid adcx (66 only) and adox (F3 only)
+    let d = decode_one(&[0x66, 0x48, 0x0f, 0x38, 0xf6, 0xc1]);
+    assert!(!d.invalid && d.len == 6 && d.feature == IsaFeature::Adx && d.mnemonic == "adcx");
+
+    let d = decode_one(&[0xf3, 0x48, 0x0f, 0x38, 0xf6, 0xc1]);
+    assert!(!d.invalid && d.len == 6 && d.feature == IsaFeature::Adx && d.mnemonic == "adox");
+
+    // Conflicting prefixes or NP (wrssd) must NOT classify as Adx
+    let d = decode_one(&[0x66, 0xf2, 0x0f, 0x38, 0xf6, 0xc1]);
+    assert_ne!(d.feature, IsaFeature::Adx);
+    let d = decode_one(&[0x66, 0xf3, 0x0f, 0x38, 0xf6, 0xc1]);
+    assert_ne!(d.feature, IsaFeature::Adx);
+    let d = decode_one(&[0x0f, 0x38, 0xf6, 0x07]);
+    assert_ne!(d.feature, IsaFeature::Adx);
+}

@@ -258,9 +258,98 @@ fn decode_vex_body(
     finalize(total_len, feature, mnemonic, bytes.len())
 }
 
+fn classify_vex_opmask_map1(
+    w: bool,
+    l_256: bool,
+    pp: u8,
+    opcode: u8,
+) -> Option<(IsaFeature, &'static str)> {
+    match opcode {
+        // kand*/kandn*/kor*/kxnor*/kxor*: VEX.L1.{NP,66}.0F.W{0,1}
+        0x41 | 0x42 | 0x45 | 0x46 | 0x47 if l_256 && pp <= 1 => {
+            let feature = match (w, pp) {
+                (false, 0) => IsaFeature::Avx512F,
+                (false, 1) => IsaFeature::Avx512Dq,
+                (true, _) => IsaFeature::Avx512Bw,
+                _ => unreachable!(),
+            };
+            let name = match opcode {
+                0x41 => "kand",
+                0x42 => "kandn",
+                0x45 => "kor",
+                0x46 => "kxnor",
+                _ => "kxor",
+            };
+            Some((feature, name))
+        }
+        // knot*: VEX.L0.{NP,66}.0F.W{0,1} 44
+        0x44 if !l_256 && pp <= 1 => {
+            let feature = match (w, pp) {
+                (false, 0) => IsaFeature::Avx512F,
+                (false, 1) => IsaFeature::Avx512Dq,
+                (true, _) => IsaFeature::Avx512Bw,
+                _ => unreachable!(),
+            };
+            Some((feature, "knot"))
+        }
+        // kadd*: VEX.L1.{NP,66}.0F.W{0,1} 4A (kaddb/w -> DQ, kaddd/q -> BW)
+        0x4A if l_256 && pp <= 1 => {
+            let feature = if w {
+                IsaFeature::Avx512Bw
+            } else {
+                IsaFeature::Avx512Dq
+            };
+            Some((feature, "kadd"))
+        }
+        // kunpck*: VEX.L1.66.0F.W0 4B (kunpckbw -> F), VEX.L1.0F.W{0,1} 4B (wd/dq -> BW)
+        0x4B if l_256 => match (w, pp) {
+            (false, 1) => Some((IsaFeature::Avx512F, "kunpckbw")),
+            (_, 0) => Some((IsaFeature::Avx512Bw, "kunpckwd/dq")),
+            _ => None,
+        },
+        // kmov* (k/m forms): VEX.L0.{NP,66}.0F.W{0,1} 90/91
+        0x90 | 0x91 if !l_256 && pp <= 1 => {
+            let feature = match (w, pp) {
+                (false, 0) => IsaFeature::Avx512F,
+                (false, 1) => IsaFeature::Avx512Dq,
+                (true, _) => IsaFeature::Avx512Bw,
+                _ => unreachable!(),
+            };
+            Some((feature, "kmov"))
+        }
+        // kmov* (k/gpr forms): VEX.L0.0F.W0 (w->F), .66.W0 (b->DQ), .F2.W{0,1} (d/q->BW)
+        0x92 | 0x93 if !l_256 => match (w, pp) {
+            (false, 0) => Some((IsaFeature::Avx512F, "kmovw")),
+            (false, 1) => Some((IsaFeature::Avx512Dq, "kmovb")),
+            (_, 3) => Some((IsaFeature::Avx512Bw, "kmovd/q")),
+            _ => None,
+        },
+        // kortest*: VEX.L0.{NP,66}.0F.W{0,1} 98
+        0x98 if !l_256 && pp <= 1 => {
+            let feature = match (w, pp) {
+                (false, 0) => IsaFeature::Avx512F,
+                (false, 1) => IsaFeature::Avx512Dq,
+                (true, _) => IsaFeature::Avx512Bw,
+                _ => unreachable!(),
+            };
+            Some((feature, "kortest"))
+        }
+        // ktest*: VEX.L0.{NP,66}.0F.W{0,1} 99 (ktestb/w -> DQ, ktestd/q -> BW)
+        0x99 if !l_256 && pp <= 1 => {
+            let feature = if w {
+                IsaFeature::Avx512Bw
+            } else {
+                IsaFeature::Avx512Dq
+            };
+            Some((feature, "ktest"))
+        }
+        _ => None,
+    }
+}
+
 fn classify_vex(
     map: u8,
-    _w: bool,
+    w: bool,
     l_256: bool,
     pp: u8,
     opcode: u8,
@@ -270,6 +359,16 @@ fn classify_vex(
     match map {
         // Map 1: VEX.0F
         1 => {
+            if let Some(opmask) = classify_vex_opmask_map1(w, l_256, pp, opcode) {
+                return opmask;
+            }
+            if l_256 && opcode == 0x70 {
+                match pp {
+                    2 => return (IsaFeature::Avx2, "vpshufhw"),
+                    3 => return (IsaFeature::Avx2, "vpshuflw"),
+                    _ => {}
+                }
+            }
             if l_256 && pp == 1 {
                 let is_avx2_int = matches!(
                     opcode,
@@ -386,6 +485,27 @@ fn classify_vex(
         }
         // Map 3: VEX.0F3A
         3 => {
+            if !l_256 && pp == 1 {
+                match opcode {
+                    0x30 => {
+                        return if w {
+                            (IsaFeature::Avx512F, "kshiftrw")
+                        } else {
+                            (IsaFeature::Avx512Dq, "kshiftrb")
+                        };
+                    }
+                    0x31 => return (IsaFeature::Avx512Bw, "kshiftrd/q"),
+                    0x32 => {
+                        return if w {
+                            (IsaFeature::Avx512F, "kshiftlw")
+                        } else {
+                            (IsaFeature::Avx512Dq, "kshiftlb")
+                        };
+                    }
+                    0x33 => return (IsaFeature::Avx512Bw, "kshiftld/q"),
+                    _ => {}
+                }
+            }
             if pp == 3 && opcode == 0xF0 {
                 return (IsaFeature::Bmi2, "rorx");
             }
@@ -411,6 +531,7 @@ fn classify_vex(
                     0x39 => return (IsaFeature::Avx2, "vextracti128"),
                     0x46 => return (IsaFeature::Avx2, "vperm2i128"),
                     0x0E | 0x0F | 0x42 if l_256 => return (IsaFeature::Avx2, "avx2-0f3a-256"),
+                    0x4C if l_256 => return (IsaFeature::Avx2, "vpblendvb"),
                     _ => {}
                 }
             }
@@ -418,6 +539,214 @@ fn classify_vex(
         }
         _ => (IsaFeature::Avx, "avx"),
     }
+}
+
+fn is_evex_scalar_avx512f(map: u8, w: bool, pp: u8, ll: u8, opcode: u8) -> bool {
+    match map {
+        1 => {
+            if (pp == 2 || pp == 3)
+                && matches!(
+                    opcode,
+                    0x10 | 0x11
+                        | 0x2A
+                        | 0x2C
+                        | 0x2D
+                        | 0x51
+                        | 0x58..=0x5A
+                        | 0x5C..=0x5F
+                        | 0x78
+                        | 0x79
+                        | 0x7B
+                        | 0xC2
+                )
+            {
+                return true;
+            }
+            if (pp == 0 || pp == 1) && matches!(opcode, 0x2E | 0x2F) {
+                return true;
+            }
+            ll == 0
+                && ((pp == 0 && matches!(opcode, 0x12 | 0x16))
+                    || (pp == 1 && matches!(opcode, 0x6E | 0x7E | 0xD6))
+                    || (pp == 2 && w && opcode == 0x7E))
+        }
+        2 => {
+            pp == 1
+                && matches!(
+                    opcode,
+                    0x2D | 0x43
+                        | 0x4D
+                        | 0x4F
+                        | 0x99
+                        | 0x9B
+                        | 0x9D
+                        | 0x9F
+                        | 0xA9
+                        | 0xAB
+                        | 0xAD
+                        | 0xAF
+                        | 0xB9
+                        | 0xBB
+                        | 0xBD
+                        | 0xBF
+                )
+        }
+        3 => {
+            (pp == 1 && matches!(opcode, 0x0A | 0x0B | 0x27 | 0x55))
+                || (ll == 0 && pp == 2 && opcode == 0xC2)
+        }
+        5 => {
+            (pp == 2
+                && matches!(
+                    opcode,
+                    0x10 | 0x11
+                        | 0x2A
+                        | 0x51
+                        | 0x58..=0x5A
+                        | 0x5C..=0x5F
+                        | 0x7B
+                        | 0xC2
+                ))
+                || (pp == 3 && opcode == 0x5A)
+        }
+        _ => false,
+    }
+}
+
+fn is_evex_512_bw(map: u8, w: bool, pp: u8, opcode: u8, reg_field: u8) -> bool {
+    match map {
+        1 => match pp {
+            1 => {
+                matches!(
+                    opcode,
+                    0x60 | 0x61
+                        | 0x63..=0x65
+                        | 0x67..=0x69
+                        | 0x6B
+                        | 0x71
+                        | 0x74
+                        | 0x75
+                        | 0xD1
+                        | 0xD5
+                        | 0xD8..=0xDA
+                        | 0xDC..=0xDE
+                        | 0xE0
+                        | 0xE1
+                        | 0xE3..=0xE5
+                        | 0xE8..=0xEA
+                        | 0xEC..=0xEE
+                        | 0xF1
+                        | 0xF5
+                        | 0xF6
+                        | 0xF8
+                        | 0xF9
+                        | 0xFC
+                        | 0xFD
+                ) || (opcode == 0x73 && matches!(reg_field, 3 | 7))
+            }
+            2 => opcode == 0x70,
+            3 => matches!(opcode, 0x6F | 0x70 | 0x7F),
+            _ => false,
+        },
+        2 => match pp {
+            1 => {
+                matches!(
+                    opcode,
+                    0x00 | 0x04
+                        | 0x0B
+                        | 0x1C
+                        | 0x1D
+                        | 0x20
+                        | 0x26
+                        | 0x2B
+                        | 0x30
+                        | 0x38
+                        | 0x3A
+                        | 0x3C
+                        | 0x3E
+                        | 0x66
+                        | 0x78..=0x7B
+                ) || (w && matches!(opcode, 0x10..=0x12 | 0x75 | 0x7D | 0x8D))
+            }
+            2 => {
+                matches!(opcode, 0x26 | 0x28 | 0x29) || (!w && matches!(opcode, 0x10 | 0x20 | 0x30))
+            }
+            _ => false,
+        },
+        3 => pp == 1 && matches!(opcode, 0x0F | 0x3E | 0x3F | 0x42),
+        _ => false,
+    }
+}
+
+fn is_evex_512_dq(map: u8, w: bool, pp: u8, opcode: u8) -> bool {
+    match map {
+        1 => {
+            ((pp == 0 || pp == 1) && matches!(opcode, 0x54..=0x57))
+                || (pp == 0 && w && opcode == 0x5B)
+                || (pp == 1 && matches!(opcode, 0x78..=0x7B))
+                || ((pp == 2 || pp == 3) && w && opcode == 0x7A)
+                || (pp == 2 && w && opcode == 0xE6)
+        }
+        2 => match pp {
+            1 => (!w && matches!(opcode, 0x19 | 0x59)) || (w && opcode == 0x40),
+            2 => matches!(opcode, 0x38 | 0x39),
+            _ => false,
+        },
+        3 => {
+            pp == 1
+                && ((w && matches!(opcode, 0x18 | 0x19 | 0x38 | 0x39))
+                    || (!w && matches!(opcode, 0x1A | 0x1B | 0x3A | 0x3B))
+                    || matches!(opcode, 0x50 | 0x56 | 0x66))
+        }
+        _ => false,
+    }
+}
+
+fn classify_evex(p0: u8, p1: u8, p2: u8, opcode: u8, modrm: u8) -> (IsaFeature, &'static str) {
+    let map = p0 & 0x07;
+    let w = (p1 & 0x80) != 0;
+    let pp = p1 & 0x03;
+    let ll = (p2 >> 5) & 0x03;
+    let b = (p2 & 0x10) != 0;
+    let mod_bits = modrm >> 6;
+    let reg_field = (modrm >> 3) & 0x07;
+
+    if map == 2 && pp == 1 && matches!(opcode, 0xDC..=0xDF) {
+        return (IsaFeature::Vaes, "vaes-evex");
+    }
+    if map == 3 && pp == 1 && opcode == 0x44 {
+        return (IsaFeature::Vpclmulqdq, "vpclmulqdq-evex");
+    }
+
+    if map == 3 && pp == 1 && matches!(opcode, 0x51 | 0x57 | 0x67) {
+        return (IsaFeature::Avx512Dq, "avx512dq-scalar");
+    }
+    if ll == 0 {
+        if (map == 1 && pp == 1 && matches!(opcode, 0xC4 | 0xC5))
+            || (map == 3 && pp == 1 && matches!(opcode, 0x14 | 0x15 | 0x20))
+        {
+            return (IsaFeature::Avx512Bw, "avx512bw");
+        }
+        if map == 3 && pp == 1 && matches!(opcode, 0x16 | 0x22) {
+            return (IsaFeature::Avx512Dq, "avx512dq");
+        }
+    }
+    if is_evex_scalar_avx512f(map, w, pp, ll, opcode) {
+        return (IsaFeature::Avx512F, "avx512f-scalar");
+    }
+
+    let is_embedded_rounding = b && mod_bits == 3;
+    if (ll == 0 || ll == 1) && !is_embedded_rounding {
+        return (IsaFeature::Avx512Vl, "avx512vl");
+    }
+
+    if is_evex_512_bw(map, w, pp, opcode, reg_field) {
+        return (IsaFeature::Avx512Bw, "avx512bw");
+    }
+    if is_evex_512_dq(map, w, pp, opcode) {
+        return (IsaFeature::Avx512Dq, "avx512dq");
+    }
+    (IsaFeature::Avx512F, "avx512f")
 }
 
 fn decode_evex(bytes: &[u8], pos: usize) -> DecodedInsn {
@@ -447,24 +776,11 @@ fn decode_evex(bytes: &[u8], pos: usize) -> DecodedInsn {
             _ => 0,
         },
         3 => 1,
+        5 if opcode == 0xC2 => 1,
         _ => 0,
     };
 
-    let pp = p1 & 0x03;
-    let ll = (p2 >> 5) & 0x03;
-    let (feature, mnemonic) = if map == 2 && pp == 1 && matches!(opcode, 0xDC..=0xDF) {
-        (IsaFeature::Vaes, "vaes-evex")
-    } else if map == 3 && pp == 1 && opcode == 0x44 {
-        (IsaFeature::Vpclmulqdq, "vpclmulqdq-evex")
-    } else if ll == 0 || ll == 1 {
-        (IsaFeature::Avx512Vl, "avx512vl")
-    } else if map == 2 && matches!(opcode, 0x00 | 0x04 | 0x1C..=0x1E | 0x7A..=0x7D) {
-        (IsaFeature::Avx512Bw, "avx512bw")
-    } else if map == 3 && matches!(opcode, 0x08..=0x0B | 0x3E | 0x3F | 0x54..=0x57) {
-        (IsaFeature::Avx512Dq, "avx512dq")
-    } else {
-        (IsaFeature::Avx512F, "avx512f")
-    };
+    let (feature, mnemonic) = classify_evex(p0, p1, p2, opcode, bytes[modrm_pos]);
 
     finalize(modrm_pos + m_len + imm_len, feature, mnemonic, bytes.len())
 }
@@ -551,6 +867,7 @@ fn decode_0f38(bytes: &[u8], pos: usize, pref: LegacyPrefixes) -> DecodedInsn {
     let Some(m_len) = modrm_len(bytes, after_op3) else {
         return invalid_step();
     };
+    let mod_bits = bytes[after_op3] >> 6;
 
     let (feature, mnemonic) = match op3 {
         0x00..=0x0B | 0x1C..=0x1E => (IsaFeature::Ssse3, "ssse3"),
@@ -559,8 +876,11 @@ fn decode_0f38(bytes: &[u8], pos: usize, pref: LegacyPrefixes) -> DecodedInsn {
         }
         0x37 => (IsaFeature::Sse42, "pcmpgtq"),
         0xF0 | 0xF1 if pref.last_rep == 0xF2 => (IsaFeature::Sse42, "crc32"),
-        0xF0 | 0xF1 => (IsaFeature::Movbe, "movbe"),
-        0xF6 if pref.has_66 || pref.last_rep == 0xF3 => (IsaFeature::Adx, "adcx/adox"),
+        0xF0 | 0xF1 if !pref.has_f2 && !pref.has_f3 && mod_bits != 3 => {
+            (IsaFeature::Movbe, "movbe")
+        }
+        0xF6 if pref.has_66 && !pref.has_f2 && !pref.has_f3 => (IsaFeature::Adx, "adcx"),
+        0xF6 if pref.has_f3 && !pref.has_66 && !pref.has_f2 => (IsaFeature::Adx, "adox"),
         0xDB..=0xDF if pref.has_66 => (IsaFeature::Aes, "aes"),
         0xC8 if !pref.has_66 && pref.last_rep == 0 => (IsaFeature::Sha, "sha1nexte"),
         0xC9 if !pref.has_66 && pref.last_rep == 0 => (IsaFeature::Sha, "sha1msg1"),
