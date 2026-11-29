@@ -664,3 +664,231 @@ fn tightens_movbe_crc32_and_adx_prefix_checks() {
     let d = decode_one(&[0x0f, 0x38, 0xf6, 0x07]);
     assert_ne!(d.feature, IsaFeature::Adx);
 }
+
+#[test]
+fn decodes_rdrand_rdseed_rdpid_and_avx_vnni() {
+    use isa_audit::isa::TargetProfile;
+    use std::str::FromStr;
+
+    let cases: &[(&str, &[u8], IsaFeature, &str)] = &[
+        // RDRAND (0F C7 /6, mod == 3, no F2/F3)
+        (
+            "rdrand ax",
+            &[0x66, 0x0f, 0xc7, 0xf0],
+            IsaFeature::Rdrand,
+            "rdrand",
+        ),
+        (
+            "rdrand eax",
+            &[0x0f, 0xc7, 0xf0],
+            IsaFeature::Rdrand,
+            "rdrand",
+        ),
+        (
+            "rdrand rax",
+            &[0x48, 0x0f, 0xc7, 0xf0],
+            IsaFeature::Rdrand,
+            "rdrand",
+        ),
+        (
+            "rdrand r8",
+            &[0x49, 0x0f, 0xc7, 0xf0],
+            IsaFeature::Rdrand,
+            "rdrand",
+        ),
+        // RDSEED (0F C7 /7, mod == 3, no F2/F3)
+        (
+            "rdseed ax",
+            &[0x66, 0x0f, 0xc7, 0xf8],
+            IsaFeature::Rdseed,
+            "rdseed",
+        ),
+        (
+            "rdseed eax",
+            &[0x0f, 0xc7, 0xf8],
+            IsaFeature::Rdseed,
+            "rdseed",
+        ),
+        (
+            "rdseed rax",
+            &[0x48, 0x0f, 0xc7, 0xf8],
+            IsaFeature::Rdseed,
+            "rdseed",
+        ),
+        (
+            "rdseed r8",
+            &[0x49, 0x0f, 0xc7, 0xf8],
+            IsaFeature::Rdseed,
+            "rdseed",
+        ),
+        // RDPID (F3 0F C7 /7, mod == 3)
+        (
+            "rdpid rax",
+            &[0xf3, 0x0f, 0xc7, 0xf8],
+            IsaFeature::Rdpid,
+            "rdpid",
+        ),
+        (
+            "rdpid r8",
+            &[0xf3, 0x41, 0x0f, 0xc7, 0xf8],
+            IsaFeature::Rdpid,
+            "rdpid",
+        ),
+        // Negative controls on 0F C7: mod != 3 (cmpxchg8b/16b, VMX) and F3 /6 (senduipi)
+        (
+            "cmpxchg8b [rdi]",
+            &[0x0f, 0xc7, 0x0f],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "cmpxchg16b [rdi]",
+            &[0x48, 0x0f, 0xc7, 0x0f],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "vmptrld [rdi]",
+            &[0x0f, 0xc7, 0x37],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "vmclear [rdi]",
+            &[0x66, 0x0f, 0xc7, 0x37],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "vmxon [rdi]",
+            &[0xf3, 0x0f, 0xc7, 0x37],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "vmptrst [rdi]",
+            &[0x0f, 0xc7, 0x3f],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "senduipi rax",
+            &[0xf3, 0x0f, 0xc7, 0xf0],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "invalid f2 0f c7 /6",
+            &[0xf2, 0x0f, 0xc7, 0xf0],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "invalid f2 0f c7 /7",
+            &[0xf2, 0x0f, 0xc7, 0xf8],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        // AVX-VNNI: VEX.66.0F38.W0 50..=53 (128-bit and 256-bit)
+        (
+            "vpdpbusd xmm",
+            &[0xc4, 0xe2, 0x71, 0x50, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpbusd",
+        ),
+        (
+            "vpdpbusd ymm",
+            &[0xc4, 0xe2, 0x75, 0x50, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpbusd",
+        ),
+        (
+            "vpdpbusd ymm mem",
+            &[0xc4, 0xe2, 0x75, 0x50, 0x07],
+            IsaFeature::AvxVnni,
+            "vpdpbusd",
+        ),
+        (
+            "vpdpbusds xmm",
+            &[0xc4, 0xe2, 0x71, 0x51, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpbusds",
+        ),
+        (
+            "vpdpbusds ymm",
+            &[0xc4, 0xe2, 0x75, 0x51, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpbusds",
+        ),
+        (
+            "vpdpwssd xmm",
+            &[0xc4, 0xe2, 0x71, 0x52, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpwssd",
+        ),
+        (
+            "vpdpwssd ymm",
+            &[0xc4, 0xe2, 0x75, 0x52, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpwssd",
+        ),
+        (
+            "vpdpwssds xmm",
+            &[0xc4, 0xe2, 0x71, 0x53, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpwssds",
+        ),
+        (
+            "vpdpwssds ymm",
+            &[0xc4, 0xe2, 0x75, 0x53, 0xc2],
+            IsaFeature::AvxVnni,
+            "vpdpwssds",
+        ),
+    ];
+
+    for (name, raw, expected_feature, expected_mnemonic) in cases {
+        let mut buf = raw.to_vec();
+        buf.push(0xc3);
+        let d = decode_one(&buf);
+        assert!(!d.invalid, "{name} decoded as invalid");
+        assert_eq!(d.len as usize, raw.len(), "{name} wrong length");
+        assert_eq!(d.feature, *expected_feature, "{name} wrong feature");
+        assert_eq!(d.mnemonic, *expected_mnemonic, "{name} wrong mnemonic");
+        let next = decode_one(&buf[d.len as usize..]);
+        assert!(
+            !next.invalid && next.len == 1,
+            "{name} misaligned next insn"
+        );
+    }
+
+    // Verify FromStr aliases and psABI profile boundaries (outside x86-64-v1..v4)
+    assert_eq!(IsaFeature::from_str("rdrand").unwrap(), IsaFeature::Rdrand);
+    assert_eq!(IsaFeature::from_str("rdrnd").unwrap(), IsaFeature::Rdrand);
+    assert_eq!(IsaFeature::from_str("rdseed").unwrap(), IsaFeature::Rdseed);
+    assert_eq!(IsaFeature::from_str("rdpid").unwrap(), IsaFeature::Rdpid);
+    assert_eq!(
+        IsaFeature::from_str("avxvnni").unwrap(),
+        IsaFeature::AvxVnni
+    );
+    assert_eq!(
+        IsaFeature::from_str("avx-vnni").unwrap(),
+        IsaFeature::AvxVnni
+    );
+    assert_eq!(
+        IsaFeature::from_str("avx_vnni").unwrap(),
+        IsaFeature::AvxVnni
+    );
+
+    let v4_forbidden = TargetProfile::X86_64V4.forbidden_features();
+    for feat in [
+        IsaFeature::Rdrand,
+        IsaFeature::Rdseed,
+        IsaFeature::Rdpid,
+        IsaFeature::AvxVnni,
+    ] {
+        assert!(
+            v4_forbidden.contains(&feat),
+            "{feat} should be outside x86-64-v4"
+        );
+    }
+}
