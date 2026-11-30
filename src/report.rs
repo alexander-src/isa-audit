@@ -5,6 +5,8 @@ use crate::analyzer::{AuditReport, Finding, SymbolSummary};
 use crate::diff::{DiffReport, DirDiffEntry, DirDiffReport, SymbolFeatureAttribution};
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
 
+pub use crate::html::{render_batch_html, render_diff_html, render_dir_diff_html, render_html};
+
 /// Output report format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportFormat {
@@ -13,6 +15,7 @@ pub enum ReportFormat {
     Sarif,
     Markdown,
     Github,
+    Html,
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {
@@ -54,7 +57,7 @@ fn write_json_str(out: &mut String, s: &str) {
     out.push('"');
 }
 
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     write_json_str(&mut out, s);
     out

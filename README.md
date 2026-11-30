@@ -33,12 +33,22 @@ isa-audit diff ./build/before.elf ./build/after.elf --by-symbol --fail-on-regres
 isa-audit diff -r ./release-old/ ./release-new/ --ignore avx2 --format markdown --out diff.md
 isa-audit diff ./build/before.elf ./build/after.elf --format sarif --out diff.sarif --fail-on-regression
 
-# Emit GitHub Code Scanning SARIF or benchmark decode throughput as JSON
+# Save a JSON ISA baseline in CI and diff later builds or directories without archiving old binaries
+isa-audit scan ./build/app --by-symbol --format json --out baseline.json
+isa-audit diff baseline.json ./build/app --by-symbol --format html --out diff.html --fail-on-regression
+isa-audit scan -r ./dist/ --format json --out dist-baseline.json
+isa-audit diff dist-baseline.json ./dist/ -r --fail-on-regression
+
+# Emit self-contained HTML reports, GitHub Code Scanning SARIF, or JSON benchmarks
+isa-audit scan ./build/app --by-symbol --format html --out isa-report.html
 isa-audit check ./build/app --forbid fma3,avx2,avx512 --format sarif --out isa.sarif
 isa-audit bench ./build/app --iterations 50 --section .text --format json
 
-# Inspect built-in profiles, generate shell completions, or emit the Unix manpage
+# Inspect built-in profiles, look up CPU generations and compiler flags, or emit completions/manpage
 isa-audit profiles --format markdown
+isa-audit explain avx512bf16
+isa-audit explain graviton3 --format json
+isa-audit explain --list
 isa-audit completions bash --out /etc/bash_completion.d/isa-audit
 isa-audit man --out /usr/local/share/man/man1/isa-audit.1
 ```

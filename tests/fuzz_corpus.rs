@@ -10,6 +10,7 @@ use isa_audit::isa::{IsaFeature, TargetArch};
 use isa_audit::macho::{
     parse_macho64, FatBinary, CPU_TYPE_ARM64, CPU_TYPE_X86_64, FAT_MAGIC, FAT_MAGIC_64, MH_MAGIC_64,
 };
+use isa_audit::snapshot::{looks_like_json_bytes, parse_json_snapshot};
 
 /// Deterministic zero-dependency Xorshift64 PRNG for repeatable fuzz corpora.
 struct Xorshift64 {
@@ -863,5 +864,175 @@ fn fuzz_macho64_and_fat_parsers_2400_mutated_inputs() {
     assert!(
         fat_ok > 0 && fat_err > 0,
         "Fat Mach-O fuzz must hit both Ok and Err"
+    );
+}
+
+#[test]
+fn fuzz_json_snapshot_parser_2400_mutated_inputs() {
+    let mut rng = Xorshift64::new(0x15A0_54A9_7504_0004);
+
+    let single_seed = r#"{
+  "tool": "isa-audit",
+  "version": "0.6.0",
+  "path": "./build/app.elf",
+  "arch": "x86-64",
+  "passed": true,
+  "min_profile": "x86-64-v3",
+  "total_bytes_scanned": 64,
+  "total_instructions": 12,
+  "invalid_steps": 0,
+  "members_scanned": ["a.o"],
+  "sections_scanned": [{"name": ".text", "vaddr": "0x401000", "size": 64, "instructions": 12, "invalid_steps": 0}],
+  "features": {"baseline": 9, "avx2": 2, "fma3": 1},
+  "by_symbol": [
+    {"member": null, "symbol": "hot_fn", "section": ".text", "min_profile": "x86-64-v3", "total_non_baseline": 3, "features": {"avx2": 2, "fma3": 1}}
+  ]
+}"#;
+
+    let batch_seed = r#"{
+  "tool": "isa-audit",
+  "version": "0.6.0",
+  "mode": "batch",
+  "arch": "mixed",
+  "reports": [
+    {"path": "v1/x86.elf", "arch": "x86-64", "total_instructions": 4, "features": {"baseline": 3, "avx": 1}},
+    {"path": "v1/arm.elf", "arch": "aarch64", "total_instructions": 3, "features": {"armv8-base": 2, "arm-lse": 1}, "by_symbol": [{"member": null, "symbol": "lock_fn", "section": ".text", "features": {"arm-lse": 1}}]}
+  ]
+}"#;
+
+    // Targeted edge cases: deep nesting, UTF-16 surrogates, control chars, huge numbers, empty/BOM
+    let edges = [
+        "",
+        "{}",
+        "\u{feff}{}",
+        &format!("{}{}", "{".repeat(120), "}".repeat(120)),
+        &format!("{}{}", "[".repeat(120), "]".repeat(120)),
+        "{\"path\":\"\\uD800\",\"arch\":\"x86-64\",\"features\":{}}",
+        "{\"path\":\"\\uD83D\\uDE00\",\"arch\":\"x86-64\",\"features\":{\"avx2\":18446744073709551615}}",
+        "{\"path\":\"a\",\"arch\":\"x86-64\",\"features\":{\"avx2\":18446744073709551616}}",
+        "{\"path\":\"a\",\"arch\":\"x86-64\",\"features\":{\"avx2\":-1}}",
+        "{\"path\":\"a\x01b\",\"arch\":\"x86-64\",\"features\":{}}",
+        "{\"tool\":\"isa-audit\",\"mode\":\"diff\",\"arch\":\"x86-64\"}",
+    ];
+    for edge in &edges {
+        let _ = looks_like_json_bytes(edge.as_bytes());
+        let _ = parse_json_snapshot(edge);
+    }
+
+    const TOKENS: &[&str] = &[
+        "{",
+        "}",
+        "[",
+        "]",
+        ":",
+        ",",
+        "\"",
+        "\\",
+        "\\u",
+        "\\u0041",
+        "\\uD800",
+        "\\uDC00",
+        "true",
+        "false",
+        "null",
+        "0",
+        "-1",
+        "1e999",
+        "99999999999999999999999",
+        "isa-audit",
+        "batch",
+        "diff",
+        "x86-64",
+        "aarch64",
+        "avx2",
+        "arm-sve",
+        "features",
+        "reports",
+        "by_symbol",
+        "path",
+        "arch",
+        "0x401000",
+        "€",
+        "🦀",
+        "\n",
+    ];
+
+    let single_chars: Vec<char> = single_seed.chars().collect();
+    let batch_chars: Vec<char> = batch_seed.chars().collect();
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+
+    for case in 0..2_400usize {
+        let candidate = if case == 0 {
+            single_seed.to_string()
+        } else if case == 1 {
+            batch_seed.to_string()
+        } else if case < 1_600 {
+            let mut chars = if (case & 1) == 0 {
+                single_chars.clone()
+            } else {
+                batch_chars.clone()
+            };
+            let edits = 1 + rng.next_usize(5);
+            for _ in 0..edits {
+                if chars.is_empty() {
+                    break;
+                }
+                let pos = rng.next_usize(chars.len());
+                match rng.next_u8() % 4 {
+                    0 => {
+                        chars.remove(pos);
+                    }
+                    1 => {
+                        let tok = TOKENS[rng.next_usize(TOKENS.len())];
+                        for (off, ch) in tok.chars().enumerate() {
+                            chars.insert(pos + off, ch);
+                        }
+                    }
+                    2 => {
+                        let ch = match rng.next_u8() % 8 {
+                            0 => '"',
+                            1 => '{',
+                            2 => '}',
+                            3 => '[',
+                            4 => ']',
+                            5 => ':',
+                            6 => '\\',
+                            _ => ',',
+                        };
+                        chars[pos] = ch;
+                    }
+                    _ => {
+                        let cut = rng.next_usize(chars.len());
+                        chars.truncate(cut);
+                    }
+                }
+            }
+            chars.into_iter().collect::<String>()
+        } else {
+            let count = 1 + rng.next_usize(28);
+            let mut s = String::new();
+            for _ in 0..count {
+                s.push_str(TOKENS[rng.next_usize(TOKENS.len())]);
+                if (rng.next_u8() & 1) == 0 {
+                    s.push(' ');
+                }
+            }
+            s
+        };
+
+        let _ = looks_like_json_bytes(candidate.as_bytes());
+        match parse_json_snapshot(&candidate) {
+            Ok(snap) => {
+                ok_count += 1;
+                let _ = snap.into_reports(None);
+            }
+            Err(_) => err_count += 1,
+        }
+    }
+
+    assert!(
+        ok_count > 0 && err_count > 0,
+        "JSON snapshot fuzz must hit both Ok and Err (ok={ok_count}, err={err_count})"
     );
 }

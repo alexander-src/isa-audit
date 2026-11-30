@@ -248,11 +248,307 @@ pub fn diff_reports_with_options(
 
 fn rel_path_key(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
-    let mut s = rel.to_string_lossy().replace('\\', "/");
+    normalize_rel_path(&rel.to_string_lossy())
+}
+
+fn normalize_rel_path(path: &str) -> String {
+    let mut s = path.replace('\\', "/");
     while let Some(rest) = s.strip_prefix("./") {
         s = rest.to_string();
     }
     s
+}
+
+/// Returns true if `reports` looks like the architecture slices of a single Universal/Fat binary
+/// (at least 2 reports, unique architectures, all sharing the same stem before `(x86_64)`/`(arm64)`).
+pub fn is_single_binary_fat_slices(reports: &[AuditReport]) -> bool {
+    if reports.len() < 2 {
+        return false;
+    }
+    let mut arches = BTreeSet::new();
+    let mut common_stem: Option<&str> = None;
+    for r in reports {
+        if !arches.insert(r.arch) {
+            return false;
+        }
+        let suffix = format!("({})", r.arch.slice_label());
+        let Some(stem) = r.path.strip_suffix(&suffix) else {
+            return false;
+        };
+        if let Some(prev) = common_stem {
+            if prev != stem {
+                return false;
+            }
+        } else {
+            common_stem = Some(stem);
+        }
+    }
+    true
+}
+
+/// Computes all directory-boundary ancestor prefixes (longest first, ending with `""`) shared by `paths`.
+fn candidate_dir_prefixes(paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        return vec![String::new()];
+    }
+    // Common directory prefix of all normalized paths (always ends with '/' or is empty).
+    let mut common: Vec<&str> = match paths[0].rfind('/') {
+        Some(idx) => paths[0][..idx].split('/').collect(),
+        None => Vec::new(),
+    };
+    for p in &paths[1..] {
+        let dir_parts: Vec<&str> = match p.rfind('/') {
+            Some(idx) => p[..idx].split('/').collect(),
+            None => Vec::new(),
+        };
+        let keep = common
+            .iter()
+            .zip(dir_parts.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        common.truncate(keep);
+    }
+
+    let mut prefixes = Vec::with_capacity(common.len() + 1);
+    for len in (1..=common.len()).rev() {
+        let mut pref = common[..len].join("/");
+        pref.push('/');
+        prefixes.push(pref);
+    }
+    prefixes.push(String::new());
+    prefixes
+}
+
+fn strip_prefix_key(path: &str, prefix: &str) -> String {
+    if prefix.is_empty() {
+        path.to_string()
+    } else {
+        path.strip_prefix(prefix).unwrap_or(path).to_string()
+    }
+}
+
+fn map_reports_with_prefix<'a>(
+    norm_paths: &[String],
+    reports: &'a [AuditReport],
+    prefix: &str,
+) -> BTreeMap<String, &'a AuditReport> {
+    let mut map = BTreeMap::new();
+    for (p, r) in norm_paths.iter().zip(reports.iter()) {
+        let key = strip_prefix_key(p, prefix);
+        map.insert(key, r);
+    }
+    map
+}
+
+fn diff_report_maps(
+    before_label: &str,
+    after_label: &str,
+    before_map: &BTreeMap<String, &AuditReport>,
+    after_map: &BTreeMap<String, &AuditReport>,
+    skipped_non_elf: usize,
+    excluded: usize,
+    diff_opts: &DiffOptions,
+) -> Result<DirDiffReport, String> {
+    let mut matched = Vec::new();
+    let mut added_files = Vec::new();
+    let mut removed_files = Vec::new();
+    let mut observed_arches: BTreeSet<TargetArch> = BTreeSet::new();
+
+    for (rel, before_rep) in before_map {
+        if let Some(after_rep) = after_map.get(rel) {
+            if before_rep.arch != after_rep.arch {
+                return Err(format!(
+                    "architecture mismatch for '{rel}': '{}' is {}, while '{}' is {}",
+                    before_rep.path, before_rep.arch, after_rep.path, after_rep.arch
+                ));
+            }
+            observed_arches.insert(before_rep.arch);
+            let diff = diff_reports_with_options(before_rep, after_rep, diff_opts);
+            matched.push(DirDiffEntry {
+                rel_path: rel.clone(),
+                diff,
+            });
+        } else {
+            removed_files.push(rel.clone());
+        }
+    }
+
+    for rel in after_map.keys() {
+        if !before_map.contains_key(rel) {
+            added_files.push(rel.clone());
+        }
+    }
+
+    if !observed_arches.is_empty() {
+        for &feat in &diff_opts.ignore_features {
+            if !observed_arches.contains(&feat.arch()) {
+                let arches: Vec<&str> = observed_arches.iter().map(|a| a.as_str()).collect();
+                return Err(format!(
+                    "architecture mismatch in --ignore: feature '{}' belongs to {}, but matched binaries are {}",
+                    feat.id(),
+                    feat.arch(),
+                    arches.join(", ")
+                ));
+            }
+        }
+    }
+
+    Ok(DirDiffReport {
+        before_dir: before_label.to_string(),
+        after_dir: after_label.to_string(),
+        matched,
+        added_files,
+        removed_files,
+        skipped_non_elf,
+        excluded,
+    })
+}
+
+/// Diffs two batch JSON report collections by aligning their common directory prefixes.
+pub fn diff_batch_reports(
+    before_label: &str,
+    after_label: &str,
+    before_reports: &[AuditReport],
+    after_reports: &[AuditReport],
+    diff_opts: &DiffOptions,
+) -> Result<DirDiffReport, String> {
+    let before_norms: Vec<String> = before_reports
+        .iter()
+        .map(|r| normalize_rel_path(&r.path))
+        .collect();
+    let after_norms: Vec<String> = after_reports
+        .iter()
+        .map(|r| normalize_rel_path(&r.path))
+        .collect();
+
+    let before_cands = candidate_dir_prefixes(&before_norms);
+    let after_cands = candidate_dir_prefixes(&after_norms);
+
+    let mut best_score: Option<(usize, usize)> = None;
+    let mut best_pair = (before_cands[0].as_str(), after_cands[0].as_str());
+
+    for bp in &before_cands {
+        let b_keys: BTreeSet<String> = before_norms
+            .iter()
+            .map(|p| strip_prefix_key(p, bp))
+            .collect();
+        for ap in &after_cands {
+            let matches = after_norms
+                .iter()
+                .filter(|p| b_keys.contains(&strip_prefix_key(p, ap)))
+                .count();
+            let score = (matches, bp.len() + ap.len());
+            if best_score.map_or(true, |prev| score > prev) {
+                best_score = Some(score);
+                best_pair = (bp.as_str(), ap.as_str());
+            }
+        }
+    }
+
+    let before_map = map_reports_with_prefix(&before_norms, before_reports, best_pair.0);
+    let after_map = map_reports_with_prefix(&after_norms, after_reports, best_pair.1);
+
+    diff_report_maps(
+        before_label,
+        after_label,
+        &before_map,
+        &after_map,
+        0,
+        0,
+        diff_opts,
+    )
+}
+
+/// Diffs a batch JSON snapshot against a live directory (in either direction).
+///
+/// When `snapshot_is_before` is `true`, compares `snapshot_reports` (`before`) against `dir` (`after`);
+/// when `false`, compares `dir` (`before`) against `snapshot_reports` (`after`).
+pub fn diff_snapshot_and_directory(
+    snapshot_label: &str,
+    snapshot_reports: &[AuditReport],
+    dir: &Path,
+    snapshot_is_before: bool,
+    discover_opts: &DiscoverOptions,
+    section_filter: Option<String>,
+    diff_opts: &DiffOptions,
+) -> Result<DirDiffReport, String> {
+    let disc = discover_targets(&[dir.to_path_buf()], discover_opts)?;
+    let audit_opts = AuditOptions {
+        section_filter,
+        by_symbol: diff_opts.by_symbol,
+        arch_filter: diff_opts.arch_filter,
+        ..AuditOptions::default()
+    };
+
+    let mut dir_entries: Vec<(String, AuditReport)> = Vec::new();
+    for file in &disc.files {
+        let rel = rel_path_key(dir, file);
+        let file_str = file.to_string_lossy();
+        let reps = audit_path_multi(file, &audit_opts)?;
+        if reps.len() == 1 {
+            let r = reps.into_iter().next().unwrap();
+            let suffix = format!("({})", r.arch.slice_label());
+            let key = if r.path.ends_with(&suffix) && !file_str.ends_with(&suffix) {
+                format!("{rel}{suffix}")
+            } else {
+                rel
+            };
+            dir_entries.push((key, r));
+        } else {
+            for r in reps {
+                let slice_rel = format!("{rel}({})", r.arch.slice_label());
+                dir_entries.push((slice_rel, r));
+            }
+        }
+    }
+
+    let dir_map: BTreeMap<String, &AuditReport> =
+        dir_entries.iter().map(|(k, r)| (k.clone(), r)).collect();
+
+    let snap_norms: Vec<String> = snapshot_reports
+        .iter()
+        .map(|r| normalize_rel_path(&r.path))
+        .collect();
+    let snap_cands = candidate_dir_prefixes(&snap_norms);
+
+    let mut best_score: Option<(usize, usize)> = None;
+    let mut best_prefix = snap_cands[0].as_str();
+    for sp in &snap_cands {
+        let matches = snap_norms
+            .iter()
+            .filter(|p| dir_map.contains_key(&strip_prefix_key(p, sp)))
+            .count();
+        let score = (matches, sp.len());
+        if best_score.map_or(true, |prev| score > prev) {
+            best_score = Some(score);
+            best_prefix = sp.as_str();
+        }
+    }
+
+    let snap_map = map_reports_with_prefix(&snap_norms, snapshot_reports, best_prefix);
+    let dir_label = dir.to_string_lossy().into_owned();
+
+    if snapshot_is_before {
+        diff_report_maps(
+            snapshot_label,
+            &dir_label,
+            &snap_map,
+            &dir_map,
+            disc.skipped_non_elf,
+            disc.excluded,
+            diff_opts,
+        )
+    } else {
+        diff_report_maps(
+            &dir_label,
+            snapshot_label,
+            &dir_map,
+            &snap_map,
+            disc.skipped_non_elf,
+            disc.excluded,
+            diff_opts,
+        )
+    }
 }
 
 /// Diffs two multi-slice audit report lists (such as Universal/Fat Mach-O binaries) by matching

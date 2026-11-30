@@ -9,25 +9,33 @@ use std::str::FromStr;
 use std::time::Instant;
 
 use isa_audit::analyzer::{
-    audit_archive, audit_input_multi, audit_path_multi, AuditOptions, SymbolAllowRule,
+    audit_archive, audit_input_multi, audit_path_multi, AuditOptions, AuditReport, SymbolAllowRule,
 };
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::completions::{render_completions, Shell};
 use isa_audit::config::PolicyConfig;
 use isa_audit::diff::{
-    diff_directories, diff_report_slices, diff_reports_with_options, validate_diff_arches,
-    DiffOptions,
+    diff_batch_reports, diff_directories, diff_report_slices, diff_reports_with_options,
+    diff_snapshot_and_directory, is_single_binary_fat_slices, validate_diff_arches, DiffOptions,
+    DiffReport, DirDiffReport,
+};
+use isa_audit::explain::{
+    render_explain_json, render_explain_list_json, render_explain_list_text, render_explain_text,
+    resolve_explain_target,
 };
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
 use isa_audit::report::{
-    render_batch_github, render_batch_json, render_batch_markdown, render_batch_sarif,
-    render_batch_text, render_bench_json, render_bench_text, render_diff_github, render_diff_json,
-    render_diff_markdown, render_diff_sarif, render_diff_text, render_dir_diff_github,
+    render_batch_github, render_batch_html, render_batch_json, render_batch_markdown,
+    render_batch_sarif, render_batch_text, render_bench_json, render_bench_text,
+    render_diff_github, render_diff_html, render_diff_json, render_diff_markdown,
+    render_diff_sarif, render_diff_text, render_dir_diff_github, render_dir_diff_html,
     render_dir_diff_json, render_dir_diff_markdown, render_dir_diff_sarif, render_dir_diff_text,
-    render_github, render_json, render_markdown, render_profiles_json, render_profiles_markdown,
-    render_profiles_text, render_sarif, render_text, BenchReport, ReportFormat,
+    render_github, render_html, render_json, render_markdown, render_profiles_json,
+    render_profiles_markdown, render_profiles_text, render_sarif, render_text, BenchReport,
+    ReportFormat,
 };
+use isa_audit::snapshot::{is_json_snapshot_path, load_json_snapshot, JsonSnapshot};
 use isa_audit::walk::{discover_targets, DiscoverOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +46,7 @@ enum HelpTopic {
     Diff,
     Bench,
     Profiles,
+    Explain,
     Completions,
     Man,
 }
@@ -87,6 +96,12 @@ enum Command {
         format: ReportFormat,
         out: Option<PathBuf>,
     },
+    Explain {
+        target: Option<String>,
+        list: bool,
+        format: ReportFormat,
+        out: Option<PathBuf>,
+    },
     Completions {
         shell: Shell,
         out: Option<PathBuf>,
@@ -104,21 +119,22 @@ isa-audit: x86-64/AArch64 ELF64, Mach-O 64-bit, Universal/Fat, and Unix .a ISA a
 
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64]
-                                           [--exclude GLOB]... [--format text|json|sarif|markdown|github]
+                                           [--exclude GLOB]... [--format text|json|sarif|markdown|github|html]
                                            [--out FILE] [--section NAME] [--by-symbol] [--top N]
   isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--fail-fast] [-q]
-                                           [--format text|json|sarif|markdown|github] [--out FILE]
+                                           [--format text|json|sarif|markdown|github|html] [--out FILE]
                                            [--section NAME] [--by-symbol] [--max-findings N] [--top N]
   isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
-                                           [--format text|json|sarif|markdown|github] [--out FILE]
+                                           [--format text|json|sarif|markdown|github|html] [--out FILE]
                                            [--section NAME] [--fail-on-regression]
   isa-audit bench       <binary|archive.a> [--iterations N] [--arch x86-64|aarch64]
                                            [--format text|json] [--section NAME] [--out FILE]
   isa-audit profiles    [--format text|json|markdown] [--out FILE]
+  isa-audit explain     <FEAT|PROFILE>|--list [--format text|json] [--out FILE]
   isa-audit completions <bash|zsh|fish>    [--out FILE]
   isa-audit man         [--out FILE]
 
@@ -162,7 +178,7 @@ OPTIONS:
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
   -q, --quiet                                     Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --allow-symbol <GLOB[=FEAT,...]>            Exempt matching symbols from violations (repeatable)
@@ -189,7 +205,7 @@ OPTIONS:
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
       --fail-fast                                 Stop batch checking after the first failing target file
   -q, --quiet                                     Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
@@ -207,18 +223,21 @@ PRECEDENCE:
 USAGE:
   isa-audit diff [OPTIONS] [--] <before> <after>
 
+  <before> and <after> may be binaries, .a archives, directories, or saved
+  'isa-audit scan --format json' baseline snapshots (single or batch).
+
 OPTIONS:
-  -r, --recursive                                 Recursively diff two directories by relative path
-      --arch <x86-64|aarch64>                     Select one architecture slice when diffing Universal/Fat binaries
-      --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
-      --ignore <FEAT,...>                         Exclude expected added ISA features from regression failure (repeatable)
-      --by-symbol                                 Attribute newly added and removed ISA features to ELF symbols
-  -q, --quiet                                     Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
-  -o, --out <FILE>                                Write output to FILE instead of stdout
-  -s, --section <NAME>                            Diff only executable section NAME (errors if unmatched)
-      --fail-on-regression                        Exit 1 if <after> introduces non-ignored ISA extensions
-  -h, --help                                      Show this help message
+  -r, --recursive                                      Recursively diff directories (or batch JSON vs directory)
+      --arch <x86-64|aarch64>                          Select one architecture slice when diffing Universal/Fat binaries
+      --exclude <GLOB>                                 Exclude matching directory entries (repeatable; *, ?, **)
+      --ignore <FEAT,...>                              Exclude expected added ISA features from regression failure (repeatable)
+      --by-symbol                                      Attribute newly added and removed ISA features to symbols
+  -q, --quiet                                          Suppress stdout when exit code is 0
+  -f, --format <text|json|sarif|markdown|github|html>  Output format (default: text)
+  -o, --out <FILE>                                     Write output to FILE instead of stdout
+  -s, --section <NAME>                                 Diff only executable section NAME (errors if unmatched)
+      --fail-on-regression                             Exit 1 if <after> introduces non-ignored ISA extensions
+  -h, --help                                           Show this help message
 "
         }
         HelpTopic::Bench => {
@@ -242,6 +261,19 @@ USAGE:
 
 OPTIONS:
   -f, --format <text|json|markdown>        Output format (default: text)
+  -o, --out <FILE>                         Write output to FILE instead of stdout
+  -h, --help                               Show this help message
+"
+        }
+        HelpTopic::Explain => {
+            "\
+USAGE:
+  isa-audit explain [OPTIONS] <FEATURE|PROFILE>
+  isa-audit explain --list [OPTIONS]
+
+OPTIONS:
+  -l, --list                               List all documented x86-64 and AArch64 features and profiles
+  -f, --format <text|json>                 Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
 "
@@ -276,6 +308,7 @@ fn parse_help_topic(sub: &str) -> Option<HelpTopic> {
         "diff" => Some(HelpTopic::Diff),
         "bench" => Some(HelpTopic::Bench),
         "profiles" => Some(HelpTopic::Profiles),
+        "explain" => Some(HelpTopic::Explain),
         "completions" => Some(HelpTopic::Completions),
         "man" => Some(HelpTopic::Man),
         _ => None,
@@ -289,8 +322,9 @@ fn parse_format(val: &str) -> Result<ReportFormat, String> {
         "sarif" => Ok(ReportFormat::Sarif),
         "markdown" | "md" => Ok(ReportFormat::Markdown),
         "github" => Ok(ReportFormat::Github),
+        "html" => Ok(ReportFormat::Html),
         other => Err(format!(
-            "unsupported --format '{other}' (expected text, json, sarif, markdown, or github)"
+            "unsupported --format '{other}' (expected text, json, sarif, markdown, github, or html)"
         )),
     }
 }
@@ -363,6 +397,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         "diff" => parse_diff(&args[1..]),
         "bench" => parse_bench(&args[1..]),
         "profiles" => parse_profiles(&args[1..]),
+        "explain" => parse_explain(&args[1..]),
         "completions" => parse_completions(&args[1..]),
         "man" => parse_man(&args[1..]),
         other => Err(format!(
@@ -871,6 +906,75 @@ fn parse_profiles(rest: &[String]) -> Result<Command, String> {
     Ok(Command::Profiles { format, out })
 }
 
+fn parse_explain(rest: &[String]) -> Result<Command, String> {
+    let mut target: Option<String> = None;
+    let mut list = false;
+    let mut format = ReportFormat::Text;
+    let mut out: Option<PathBuf> = None;
+    let mut end_of_opts = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || !raw_arg.starts_with('-') {
+            if target.is_some() {
+                return Err(format!("unexpected positional argument '{raw_arg}'"));
+            }
+            target = Some(raw_arg.to_string());
+            i += 1;
+            continue;
+        }
+
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Explain));
+            }
+            "-l" | "--list" => {
+                reject_inline_value(flag, inline)?;
+                list = true;
+            }
+            "--format" | "-f" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = match parse_format(&v)? {
+                    ReportFormat::Text => ReportFormat::Text,
+                    ReportFormat::Json => ReportFormat::Json,
+                    _ => return Err("explain supports --format text or json".to_string()),
+                };
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    if list && target.is_some() {
+        return Err("cannot combine --list with a positional argument in 'explain'".to_string());
+    }
+    if !list && target.is_none() {
+        return Err(
+            "missing <feature|profile> argument for 'explain' (or pass --list)".to_string(),
+        );
+    }
+
+    Ok(Command::Explain {
+        target,
+        list,
+        format,
+        out,
+    })
+}
+
 fn parse_completions(rest: &[String]) -> Result<Command, String> {
     let mut shell: Option<Shell> = None;
     let mut out: Option<PathBuf> = None;
@@ -943,6 +1047,88 @@ fn parse_man(rest: &[String]) -> Result<Command, String> {
     Ok(Command::Man { out })
 }
 
+fn render_single_audit(format: ReportFormat, report: &AuditReport, top_n: usize) -> String {
+    match format {
+        ReportFormat::Text => render_text(report, top_n),
+        ReportFormat::Json => render_json(report),
+        ReportFormat::Sarif => render_sarif(report),
+        ReportFormat::Markdown => render_markdown(report, top_n),
+        ReportFormat::Github => render_github(report),
+        ReportFormat::Html => render_html(report, top_n),
+    }
+}
+
+fn render_batch_audit(
+    format: ReportFormat,
+    reports: &[AuditReport],
+    skipped_non_elf: usize,
+    top_n: usize,
+) -> String {
+    match format {
+        ReportFormat::Text => render_batch_text(reports, skipped_non_elf, top_n),
+        ReportFormat::Json => render_batch_json(reports, skipped_non_elf),
+        ReportFormat::Sarif => render_batch_sarif(reports),
+        ReportFormat::Markdown => render_batch_markdown(reports, skipped_non_elf, top_n),
+        ReportFormat::Github => render_batch_github(reports),
+        ReportFormat::Html => render_batch_html(reports, skipped_non_elf, top_n),
+    }
+}
+
+fn render_single_diff(format: ReportFormat, diff: &DiffReport) -> String {
+    match format {
+        ReportFormat::Text => render_diff_text(diff),
+        ReportFormat::Json => render_diff_json(diff),
+        ReportFormat::Sarif => render_diff_sarif(diff),
+        ReportFormat::Markdown => render_diff_markdown(diff),
+        ReportFormat::Github => render_diff_github(diff),
+        ReportFormat::Html => render_diff_html(diff),
+    }
+}
+
+fn render_multi_diff(format: ReportFormat, diff: &DirDiffReport) -> String {
+    match format {
+        ReportFormat::Text => render_dir_diff_text(diff),
+        ReportFormat::Json => render_dir_diff_json(diff),
+        ReportFormat::Sarif => render_dir_diff_sarif(diff),
+        ReportFormat::Markdown => render_dir_diff_markdown(diff),
+        ReportFormat::Github => render_dir_diff_github(diff),
+        ReportFormat::Html => render_dir_diff_html(diff),
+    }
+}
+
+enum DiffFileInput {
+    Live(Vec<AuditReport>),
+    SnapshotSingle(Box<AuditReport>),
+    SnapshotBatch(Vec<AuditReport>),
+}
+
+impl DiffFileInput {
+    fn load(path: &Path, opts: &AuditOptions) -> Result<Self, String> {
+        if is_json_snapshot_path(path) {
+            let snap = load_json_snapshot(path)?;
+            let is_batch = snap.is_batch();
+            let reports = snap.into_reports(opts.arch_filter)?;
+            if is_batch {
+                Ok(DiffFileInput::SnapshotBatch(reports))
+            } else {
+                Ok(DiffFileInput::SnapshotSingle(Box::new(
+                    reports.into_iter().next().unwrap(),
+                )))
+            }
+        } else {
+            let reports = audit_path_multi(path, opts)?;
+            Ok(DiffFileInput::Live(reports))
+        }
+    }
+
+    fn as_slice(&self) -> &[AuditReport] {
+        match self {
+            DiffFileInput::Live(v) | DiffFileInput::SnapshotBatch(v) => v.as_slice(),
+            DiffFileInput::SnapshotSingle(r) => std::slice::from_ref(r.as_ref()),
+        }
+    }
+}
+
 fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     let out = args.out.as_deref();
     let any_input_is_dir = args
@@ -958,13 +1144,7 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
             let exit_fail = is_check && !report.passed();
 
             if out.is_some() || !args.quiet || exit_fail {
-                let rendered = match args.format {
-                    ReportFormat::Text => render_text(report, args.top_n),
-                    ReportFormat::Json => render_json(report),
-                    ReportFormat::Sarif => render_sarif(report),
-                    ReportFormat::Markdown => render_markdown(report, args.top_n),
-                    ReportFormat::Github => render_github(report),
-                };
+                let rendered = render_single_audit(args.format, report, args.top_n);
                 write_output(out, &rendered)?;
             }
 
@@ -977,13 +1157,7 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
 
         let exit_fail = is_check && reports.iter().any(|r| !r.passed());
         if out.is_some() || !args.quiet || exit_fail {
-            let rendered = match args.format {
-                ReportFormat::Text => render_batch_text(&reports, 0, args.top_n),
-                ReportFormat::Json => render_batch_json(&reports, 0),
-                ReportFormat::Sarif => render_batch_sarif(&reports),
-                ReportFormat::Markdown => render_batch_markdown(&reports, 0, args.top_n),
-                ReportFormat::Github => render_batch_github(&reports),
-            };
+            let rendered = render_batch_audit(args.format, &reports, 0, args.top_n);
             write_output(out, &rendered)?;
         }
 
@@ -1028,17 +1202,12 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
 
     let exit_fail = is_check && reports.iter().any(|r| !r.passed());
     if out.is_some() || !args.quiet || exit_fail {
-        let rendered = match args.format {
-            ReportFormat::Text => {
-                render_batch_text(&reports, discovered.skipped_non_elf, args.top_n)
-            }
-            ReportFormat::Json => render_batch_json(&reports, discovered.skipped_non_elf),
-            ReportFormat::Sarif => render_batch_sarif(&reports),
-            ReportFormat::Markdown => {
-                render_batch_markdown(&reports, discovered.skipped_non_elf, args.top_n)
-            }
-            ReportFormat::Github => render_batch_github(&reports),
-        };
+        let rendered = render_batch_audit(
+            args.format,
+            &reports,
+            discovered.skipped_non_elf,
+            args.top_n,
+        );
         write_output(out, &rendered)?;
     }
 
@@ -1079,13 +1248,6 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 .map_err(|e| format!("failed to access '{}': {e}", before.display()))?;
             let after_meta = fs::metadata(&after)
                 .map_err(|e| format!("failed to access '{}': {e}", after.display()))?;
-            if before_meta.is_dir() != after_meta.is_dir() {
-                return Err(format!(
-                    "cannot diff file against directory: '{}' vs '{}'",
-                    before.display(),
-                    after.display()
-                ));
-            }
 
             let diff_opts = DiffOptions {
                 ignore_features,
@@ -1093,7 +1255,10 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 arch_filter,
             };
 
-            if before_meta.is_dir() {
+            let before_is_dir = before_meta.is_dir();
+            let after_is_dir = after_meta.is_dir();
+
+            if before_is_dir && after_is_dir {
                 let dir_diff = diff_directories(
                     &before,
                     &after,
@@ -1106,13 +1271,55 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 )?;
                 let exit_fail = fail_on_regression && dir_diff.has_regression();
                 if out.is_some() || !quiet || exit_fail {
-                    let rendered = match format {
-                        ReportFormat::Text => render_dir_diff_text(&dir_diff),
-                        ReportFormat::Json => render_dir_diff_json(&dir_diff),
-                        ReportFormat::Sarif => render_dir_diff_sarif(&dir_diff),
-                        ReportFormat::Markdown => render_dir_diff_markdown(&dir_diff),
-                        ReportFormat::Github => render_dir_diff_github(&dir_diff),
-                    };
+                    let rendered = render_multi_diff(format, &dir_diff);
+                    write_output(out.as_deref(), &rendered)?;
+                }
+                return Ok(if exit_fail {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                });
+            }
+
+            if before_is_dir != after_is_dir {
+                let (file_path, dir_path, snapshot_is_before) = if before_is_dir {
+                    (&after, &before, false)
+                } else {
+                    (&before, &after, true)
+                };
+                if !is_json_snapshot_path(file_path) {
+                    return Err(format!(
+                        "cannot diff file against directory: '{}' vs '{}'",
+                        before.display(),
+                        after.display()
+                    ));
+                }
+                let snap = load_json_snapshot(file_path)?;
+                let snap_reports = match snap {
+                    JsonSnapshot::Batch { .. } => snap.into_reports(arch_filter)?,
+                    JsonSnapshot::Single(_) => {
+                        return Err(format!(
+                            "cannot diff single-binary JSON snapshot against directory: '{}' vs '{}' (scan the directory to save a batch JSON baseline)",
+                            before.display(),
+                            after.display()
+                        ));
+                    }
+                };
+                let dir_diff = diff_snapshot_and_directory(
+                    &file_path.to_string_lossy(),
+                    &snap_reports,
+                    dir_path,
+                    snapshot_is_before,
+                    &DiscoverOptions {
+                        recursive,
+                        excludes,
+                    },
+                    section_filter,
+                    &diff_opts,
+                )?;
+                let exit_fail = fail_on_regression && dir_diff.has_regression();
+                if out.is_some() || !quiet || exit_fail {
+                    let rendered = render_multi_diff(format, &dir_diff);
                     write_output(out.as_deref(), &rendered)?;
                 }
                 return Ok(if exit_fail {
@@ -1123,7 +1330,9 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             }
 
             if recursive {
-                return Err("--recursive requires two directory paths for 'diff'".to_string());
+                return Err(
+                    "--recursive requires at least one directory path for 'diff'".to_string(),
+                );
             }
 
             let opts = AuditOptions {
@@ -1132,9 +1341,20 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 arch_filter,
                 ..AuditOptions::default()
             };
-            let before_reps = audit_path_multi(&before, &opts)?;
-            let after_reps = audit_path_multi(&after, &opts)?;
-            if before_reps.len() == 1 && after_reps.len() == 1 {
+            let before_in = DiffFileInput::load(&before, &opts)?;
+            let after_in = DiffFileInput::load(&after, &opts)?;
+            let before_reps = before_in.as_slice();
+            let after_reps = after_in.as_slice();
+
+            let before_is_multi_batch = matches!(before_in, DiffFileInput::SnapshotBatch(_))
+                && !is_single_binary_fat_slices(before_reps);
+            let after_is_multi_batch = matches!(after_in, DiffFileInput::SnapshotBatch(_))
+                && !is_single_binary_fat_slices(after_reps);
+
+            if before_reps.len() == 1
+                && after_reps.len() == 1
+                && !(before_is_multi_batch && after_is_multi_batch)
+            {
                 let before_rep = &before_reps[0];
                 let after_rep = &after_reps[0];
                 validate_diff_arches(before_rep, after_rep, &diff_opts.ignore_features)?;
@@ -1142,13 +1362,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
 
                 let exit_fail = fail_on_regression && diff.has_regression();
                 if out.is_some() || !quiet || exit_fail {
-                    let rendered = match format {
-                        ReportFormat::Text => render_diff_text(&diff),
-                        ReportFormat::Json => render_diff_json(&diff),
-                        ReportFormat::Sarif => render_diff_sarif(&diff),
-                        ReportFormat::Markdown => render_diff_markdown(&diff),
-                        ReportFormat::Github => render_diff_github(&diff),
-                    };
+                    let rendered = render_single_diff(format, &diff);
                     write_output(out.as_deref(), &rendered)?;
                 }
 
@@ -1159,22 +1373,27 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 });
             }
 
-            let slice_diff = diff_report_slices(
-                &before.to_string_lossy(),
-                &after.to_string_lossy(),
-                &before_reps,
-                &after_reps,
-                &diff_opts,
-            )?;
-            let exit_fail = fail_on_regression && slice_diff.has_regression();
+            let multi_diff = if before_is_multi_batch || after_is_multi_batch {
+                diff_batch_reports(
+                    &before.to_string_lossy(),
+                    &after.to_string_lossy(),
+                    before_reps,
+                    after_reps,
+                    &diff_opts,
+                )?
+            } else {
+                diff_report_slices(
+                    &before.to_string_lossy(),
+                    &after.to_string_lossy(),
+                    before_reps,
+                    after_reps,
+                    &diff_opts,
+                )?
+            };
+
+            let exit_fail = fail_on_regression && multi_diff.has_regression();
             if out.is_some() || !quiet || exit_fail {
-                let rendered = match format {
-                    ReportFormat::Text => render_dir_diff_text(&slice_diff),
-                    ReportFormat::Json => render_dir_diff_json(&slice_diff),
-                    ReportFormat::Sarif => render_dir_diff_sarif(&slice_diff),
-                    ReportFormat::Markdown => render_dir_diff_markdown(&slice_diff),
-                    ReportFormat::Github => render_dir_diff_github(&slice_diff),
-                };
+                let rendered = render_multi_diff(format, &multi_diff);
                 write_output(out.as_deref(), &rendered)?;
             }
 
@@ -1269,6 +1488,29 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Explain {
+            target,
+            list,
+            format,
+            out,
+        } => {
+            let rendered = if list {
+                match format {
+                    ReportFormat::Text => render_explain_list_text(),
+                    ReportFormat::Json => render_explain_list_json(),
+                    _ => unreachable!(),
+                }
+            } else {
+                let resolved = resolve_explain_target(target.as_deref().unwrap_or(""))?;
+                match format {
+                    ReportFormat::Text => render_explain_text(resolved),
+                    ReportFormat::Json => render_explain_json(resolved),
+                    _ => unreachable!(),
+                }
+            };
+            write_output(out.as_deref(), &rendered)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Completions { shell, out } => {
             let rendered = render_completions(shell);
             write_output(out.as_deref(), &rendered)?;
@@ -1340,6 +1582,10 @@ mod tests {
         assert_eq!(
             parse_args(&sv(&["help", "profiles"])).unwrap(),
             Command::Help(HelpTopic::Profiles)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "explain"])).unwrap(),
+            Command::Help(HelpTopic::Explain)
         );
         assert_eq!(
             parse_args(&sv(&["help", "completions"])).unwrap(),
@@ -1605,6 +1851,62 @@ mod tests {
         );
         assert!(parse_args(&sv(&["man", "extra"])).is_err());
         assert!(parse_args(&sv(&["man", "--unknown"])).is_err());
+
+        assert_eq!(
+            parse_args(&sv(&["explain", "avx2"])).unwrap(),
+            Command::Explain {
+                target: Some("avx2".to_string()),
+                list: false,
+                format: ReportFormat::Text,
+                out: None,
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&[
+                "explain",
+                "--list",
+                "--format=json",
+                "--out=ref.json"
+            ]))
+            .unwrap(),
+            Command::Explain {
+                target: None,
+                list: true,
+                format: ReportFormat::Json,
+                out: Some(PathBuf::from("ref.json")),
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["explain", "--help"])).unwrap(),
+            Command::Help(HelpTopic::Explain)
+        );
+        assert!(parse_args(&sv(&["explain"])).is_err());
+        assert!(parse_args(&sv(&["explain", "--list", "avx2"])).is_err());
+        assert!(parse_args(&sv(&["explain", "avx2", "--format=html"])).is_err());
+        assert!(parse_args(&sv(&["explain", "avx2", "extra"])).is_err());
+
+        // --format html is accepted by scan, check, and diff
+        assert!(matches!(
+            parse_args(&sv(&["scan", "--format=html", "a.elf"])).unwrap(),
+            Command::Scan(AuditArgs {
+                format: ReportFormat::Html,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_args(&sv(&["check", "--target=v2", "--format=html", "a.elf"])).unwrap(),
+            Command::Check(AuditArgs {
+                format: ReportFormat::Html,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_args(&sv(&["diff", "--format=html", "a.elf", "b.elf"])).unwrap(),
+            Command::Diff {
+                format: ReportFormat::Html,
+                ..
+            }
+        ));
     }
 
     #[test]

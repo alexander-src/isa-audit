@@ -99,6 +99,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, "[\\fIOPTIONS\\fR]");
     let _ = writeln!(out, ".br");
     let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B explain");
+    let _ = writeln!(
+        out,
+        "[\\fIOPTIONS\\fR] \\fIFEATURE\\fR|\\fIPROFILE\\fR|\\fB\\-\\-list\\fR"
+    );
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(out, ".B completions");
     let _ = writeln!(
         out,
@@ -152,7 +159,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B diff");
     let _ = writeln!(
         out,
-        "Compare ISA feature usage between two binaries, two \\&.a archives, or two directories (with \\fB\\-r\\fR). Reports added and removed ISA extensions, optionally attributed by symbol (\\fB\\-\\-by\\-symbol\\fR) and filtered by expected additions (\\fB\\-\\-ignore\\fR). With \\fB\\-\\-fail\\-on\\-regression\\fR, exits 1 when non\\-ignored extensions are added."
+        "Compare ISA feature usage between two binaries, two \\&.a archives, two directories (with \\fB\\-r\\fR), or saved \\fBscan \\-\\-format json\\fR baseline snapshots (single or batch) against live binaries, directories, or other snapshots. Reports added and removed ISA extensions, optionally attributed by symbol (\\fB\\-\\-by\\-symbol\\fR) and filtered by expected additions (\\fB\\-\\-ignore\\fR). With \\fB\\-\\-fail\\-on\\-regression\\fR, exits 1 when non\\-ignored extensions are added."
     );
 
     let _ = writeln!(out, ".TP");
@@ -167,6 +174,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "List all built\\-in x86\\-64 and AArch64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, or markdown format."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B explain");
+    let _ = writeln!(
+        out,
+        "Display a concise systems reference for any tracked x86\\-64 or AArch64 ISA feature or target profile (minimum profile, example CPU generations, \\fBgcc\\fR/\\fBclang\\fR and \\fBrustc\\fR flags, and representative instructions). Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
     );
 
     let _ = writeln!(out, ".TP");
@@ -294,7 +308,14 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-f \", \" \\-\\-format \" \" \\fIFORMAT\\fR");
     let _ = writeln!(
         out,
-        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), and \\fBgithub\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR."
+        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, and \\fBhtml\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-l \", \" \\-\\-list");
+    let _ = writeln!(
+        out,
+        "List all documented x86\\-64 and AArch64 ISA features and target profiles in \\fBexplain\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -406,6 +427,12 @@ pub fn render_manpage() -> String {
         out,
         "GitHub Actions workflow command annotations (\\fB::error\\fR and \\fB::notice\\fR)."
     );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B html");
+    let _ = writeln!(
+        out,
+        "Self\\-contained, zero\\-JavaScript, dark/light HTML report with inline CSS (\\fBprefers\\-color\\-scheme\\fR), summary cards, feature breakdown tables, per\\-symbol attribution, and diff highlights."
+    );
 
     // CONFIGURATION FILE
     let _ = writeln!(out, ".SH CONFIGURATION FILE");
@@ -516,6 +543,34 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Save a JSON ISA baseline in CI and diff a new build against it as an HTML report:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit scan ./build/app \\-\\-by\\-symbol \\-\\-format json \\-\\-out baseline.json"
+    );
+    let _ = writeln!(
+        out,
+        "isa\\-audit diff baseline.json ./build/app \\-\\-by\\-symbol \\-\\-format html \\-\\-out diff.html \\-\\-fail\\-on\\-regression"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Look up CPU generations and compiler flags for an ISA feature or profile:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(out, "isa\\-audit explain avx512bf16");
+    let _ = writeln!(out, "isa\\-audit explain graviton3 \\-\\-format json");
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -565,6 +620,7 @@ mod tests {
             ".B diff",
             ".B bench",
             ".B profiles",
+            ".B explain",
             ".B completions",
             ".B man",
             ".B help",
@@ -602,10 +658,12 @@ mod tests {
             "\\-\\-fail\\-fast",
             "\\-\\-fail\\-on\\-regression",
             "\\-\\-format",
+            "\\-\\-list",
             "\\-\\-out",
             "sarif",
             "markdown",
             "github",
+            "html",
             "json",
             "text",
         ] {
