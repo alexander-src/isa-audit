@@ -140,13 +140,13 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            esac");
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
-    let _ = writeln!(out, "        -o|--out)");
+    let _ = writeln!(out, "        -o|--out|-c|--config)");
     let _ = writeln!(out, "            COMPREPLY=( $(compgen -f -- \"$cur\") )");
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(
         out,
-        "        -s|--section|--top|--max-findings|-n|--iterations)"
+        "        -s|--section|--allow-symbol|--exclude|--top|--max-findings|-n|--iterations)"
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -157,7 +157,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-r --recursive -q --quiet -f --format -o --out -s --section --forbid --target -t --by-symbol --top --max-findings -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --allow-symbol --ignore-ifunc --by-symbol --top --max-findings -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -170,7 +170,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-t --target --allow --forbid -r --recursive -q --quiet -f --format -o --out -s --section --by-symbol --max-findings --top -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --max-findings --top -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -298,7 +298,15 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            case \"$line[1]\" in");
     let _ = writeln!(out, "                scan)");
     let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-c --config)'{{-c,--config}}'[Load TOML policy config file]:file:_files' \\"
+    );
     let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively scan directories]' \\");
+    let _ = writeln!(
+        out,
+        "                        '*--exclude[Exclude matching directory entries]:glob:' \\"
+    );
     let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
     let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
     let _ = writeln!(
@@ -310,6 +318,14 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                        '--forbid[Forbid features]:features:({features})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '*--allow-symbol[Exempt matching symbol glob]:rule:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--ignore-ifunc[Suppress violations inside STT_GNU_IFUNC symbols]' \\"
     );
     let _ = writeln!(
         out,
@@ -331,13 +347,33 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                check)");
     let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-c --config)'{{-c,--config}}'[Load TOML policy config file]:file:_files' \\"
+    );
     let _ = writeln!(out, "                        '(-t --target)'{{-t,--target}}'[Enforce built-in profile]:profile:({profiles})' \\");
     let _ = writeln!(out, "                        '--allow[Allow specific features on top of target]:features:({features})' \\");
     let _ = writeln!(
         out,
         "                        '--forbid[Forbid specific features]:features:({features})' \\"
     );
+    let _ = writeln!(
+        out,
+        "                        '*--allow-symbol[Allow features inside matching symbol glob]:rule:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--ignore-ifunc[Suppress violations inside STT_GNU_IFUNC symbols]' \\"
+    );
     let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively scan directories]' \\");
+    let _ = writeln!(
+        out,
+        "                        '*--exclude[Exclude matching directory entries]:glob:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--fail-fast[Stop batch check after first failing target]' \\"
+    );
     let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
     let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
     let _ = writeln!(
@@ -478,7 +514,27 @@ fn render_fish(profiles: &str, features: &str) -> String {
     // scan & check shared flags
     let _ = writeln!(
         out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s c -l config -r -F -d 'Load TOML policy config file'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s r -l recursive -d 'Recursively scan directories'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l exclude -r -d 'Exclude matching directory entries'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l allow-symbol -r -d 'Allow features inside matching symbol glob'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l ignore-ifunc -d 'Suppress violations inside STT_GNU_IFUNC symbols'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from check' -l fail-fast -d 'Stop batch check after first failing target'"
     );
     let _ = writeln!(
         out,
@@ -570,9 +626,14 @@ mod tests {
     #[test]
     fn completions_include_all_subcommands_flags_formats_profiles_and_features() {
         let required_flags = [
+            "--config",
             "--target",
             "--allow",
             "--forbid",
+            "--allow-symbol",
+            "--ignore-ifunc",
+            "--exclude",
+            "--fail-fast",
             "--format",
             "--section",
             "--out",
@@ -641,39 +702,44 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn bash_completion_script_passes_bash_syntax_check() {
+    fn shell_completion_scripts_pass_installed_shell_syntax_checks() {
+        use std::io::Write;
         use std::process::{Command, Stdio};
-        let has_bash = Command::new("bash")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !has_bash {
-            return;
-        }
-        let script = render_completions(Shell::Bash);
-        let mut child = Command::new("bash")
-            .arg("-n")
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn bash -n");
-        {
-            use std::io::Write;
+
+        for (bin, shell) in [
+            ("bash", Shell::Bash),
+            ("zsh", Shell::Zsh),
+            ("fish", Shell::Fish),
+        ] {
+            let has_shell = Command::new(bin)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !has_shell {
+                continue;
+            }
+            let script = render_completions(shell);
+            let mut child = Command::new(bin)
+                .arg("-n")
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|e| panic!("spawn {bin} -n: {e}"));
             child
                 .stdin
                 .as_mut()
                 .expect("stdin")
                 .write_all(script.as_bytes())
                 .expect("write script");
+            let output = child.wait_with_output().expect("wait shell -n");
+            assert!(
+                output.status.success(),
+                "{bin} -n failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
-        let output = child.wait_with_output().expect("wait bash -n");
-        assert!(
-            output.status.success(),
-            "bash -n failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 }

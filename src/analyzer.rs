@@ -5,9 +5,131 @@ use std::path::Path;
 use crate::archive::{is_archive, is_thin_archive, Archive, OwnedArchive};
 use crate::decoder::decode_one;
 use crate::elf::{ElfBinary, ExecSection};
-use crate::isa::{infer_min_profile, profile_rank, IsaFeature};
+use crate::isa::{infer_min_profile, parse_feature_list, profile_rank, IsaFeature};
 
 const _: () = assert!(IsaFeature::COUNT <= 64);
+
+/// Matches `text` against a `*` (any sequence) and `?` (any single character) glob pattern.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    if pattern.is_ascii() && text.is_ascii() {
+        let p = pattern.as_bytes();
+        let t = text.as_bytes();
+        let (mut pi, mut ti) = (0usize, 0usize);
+        let mut star_pi: Option<usize> = None;
+        let mut star_ti = 0usize;
+        while ti < t.len() {
+            if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+                pi += 1;
+                ti += 1;
+            } else if pi < p.len() && p[pi] == b'*' {
+                star_pi = Some(pi);
+                star_ti = ti;
+                pi += 1;
+            } else if let Some(sp) = star_pi {
+                pi = sp + 1;
+                star_ti += 1;
+                ti = star_ti;
+            } else {
+                return false;
+            }
+        }
+        while pi < p.len() && p[pi] == b'*' {
+            pi += 1;
+        }
+        return pi == p.len();
+    }
+
+    let pc: Vec<char> = pattern.chars().collect();
+    let tc: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < tc.len() {
+        if pi < pc.len() && (pc[pi] == '?' || pc[pi] == tc[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pc.len() && pc[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pc.len() && pc[pi] == '*' {
+        pi += 1;
+    }
+    pi == pc.len()
+}
+
+/// Scoped per-symbol allowlist rule for runtime-dispatched kernels (e.g. `*_avx2=avx,avx2,fma3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolAllowRule {
+    /// Glob pattern (`*` and `?`) matched against the resolved function symbol name.
+    pub pattern: String,
+    /// Optional set of allowed ISA features inside matching symbols (`None` allows all features).
+    pub features: Option<BTreeSet<IsaFeature>>,
+}
+
+impl SymbolAllowRule {
+    /// Parses a CLI rule specification in `GLOB` (allow all features), `GLOB=*`, or `GLOB=FEAT,...` form.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Err("invalid --allow-symbol rule: empty pattern".to_string());
+        }
+        if let Some((raw_pat, raw_feats)) = trimmed.split_once('=') {
+            let pattern = raw_pat.trim();
+            if pattern.is_empty() {
+                return Err(format!(
+                    "invalid --allow-symbol rule '{spec}': empty symbol pattern before '='"
+                ));
+            }
+            let feats_trimmed = raw_feats.trim();
+            if feats_trimmed.is_empty() {
+                return Err(format!(
+                    "invalid --allow-symbol rule '{spec}': empty feature list after '='"
+                ));
+            }
+            if feats_trimmed == "*" {
+                return Ok(Self {
+                    pattern: pattern.to_string(),
+                    features: None,
+                });
+            }
+            let features = parse_feature_list(feats_trimmed)?;
+            Ok(Self {
+                pattern: pattern.to_string(),
+                features: Some(features),
+            })
+        } else {
+            Ok(Self {
+                pattern: trimmed.to_string(),
+                features: None,
+            })
+        }
+    }
+
+    /// Returns true if `symbol` matches this rule's glob pattern.
+    pub fn matches_symbol(&self, symbol: &str) -> bool {
+        glob_match(&self.pattern, symbol)
+    }
+
+    /// Returns true if this rule exempts `feature` inside `symbol`.
+    pub fn allows(&self, symbol: &str, feature: IsaFeature) -> bool {
+        if !self.matches_symbol(symbol) {
+            return false;
+        }
+        match &self.features {
+            None => true,
+            Some(allowed) => allowed.contains(&feature),
+        }
+    }
+}
 
 /// Configuration options controlling how an ELF binary is scanned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +142,10 @@ pub struct AuditOptions {
     pub max_findings: usize,
     /// When true, aggregate non-baseline ISA features by resolved function symbol.
     pub by_symbol: bool,
+    /// Scoped per-symbol allowlist rules exempting runtime-dispatched kernels from policy failures.
+    pub allow_symbols: Vec<SymbolAllowRule>,
+    /// When true, suppress policy violations inside `STT_GNU_IFUNC` symbols.
+    pub ignore_ifunc: bool,
 }
 
 impl Default for AuditOptions {
@@ -29,6 +155,8 @@ impl Default for AuditOptions {
             forbidden: BTreeSet::new(),
             max_findings: 50,
             by_symbol: false,
+            allow_symbols: Vec::new(),
+            ignore_ifunc: false,
         }
     }
 }
@@ -80,6 +208,7 @@ pub struct AuditReport {
     pub min_profile: &'static str,
     pub forbidden_policy: BTreeSet<IsaFeature>,
     pub total_violations: u64,
+    pub suppressed_violations: u64,
     pub violations_truncated: bool,
     pub findings: Vec<Finding>,
     pub by_symbol: Option<Vec<SymbolSummary>>,
@@ -173,6 +302,7 @@ struct ScanAccumulator {
     invalid_steps: u64,
     feature_counts: BTreeMap<IsaFeature, u64>,
     total_violations: u64,
+    suppressed_violations: u64,
     findings: Vec<Finding>,
     symbol_features: BTreeMap<SymbolKey, BTreeMap<IsaFeature, u64>>,
 }
@@ -186,6 +316,7 @@ impl ScanAccumulator {
             invalid_steps: 0,
             feature_counts: BTreeMap::new(),
             total_violations: 0,
+            suppressed_violations: 0,
             findings: Vec::new(),
             symbol_features: BTreeMap::new(),
         }
@@ -252,6 +383,7 @@ pub fn audit_binary(
         min_profile,
         forbidden_policy: opts.forbidden.clone(),
         total_violations: acc.total_violations,
+        suppressed_violations: acc.suppressed_violations,
         violations_truncated,
         findings: acc.findings,
         by_symbol,
@@ -327,6 +459,7 @@ pub fn audit_archive(
         min_profile,
         forbidden_policy: opts.forbidden.clone(),
         total_violations: acc.total_violations,
+        suppressed_violations: acc.suppressed_violations,
         violations_truncated,
         findings: acc.findings,
         by_symbol,
@@ -387,6 +520,45 @@ fn build_forbidden_mask(forbidden: &BTreeSet<IsaFeature>) -> u64 {
     mask
 }
 
+fn compile_allow_rules(rules: &[SymbolAllowRule]) -> Vec<(&str, u64)> {
+    rules
+        .iter()
+        .map(|rule| {
+            let mask = match &rule.features {
+                None => u64::MAX,
+                Some(feats) => build_forbidden_mask(feats),
+            };
+            (rule.pattern.as_str(), mask)
+        })
+        .collect()
+}
+
+fn compute_symbol_suppression_mask(
+    elf: &ElfBinary<'_>,
+    sym_idx: Option<usize>,
+    ignore_ifunc: bool,
+    compiled_rules: &[(&str, u64)],
+) -> u64 {
+    let idx = match sym_idx {
+        Some(i) => i,
+        None => return 0,
+    };
+    let sym = &elf.symbols[idx];
+    if ignore_ifunc && sym.is_ifunc {
+        return u64::MAX;
+    }
+    let mut mask = 0u64;
+    for &(pattern, rule_mask) in compiled_rules {
+        if glob_match(pattern, &sym.name) {
+            mask |= rule_mask;
+            if mask == u64::MAX {
+                break;
+            }
+        }
+    }
+    mask
+}
+
 fn scan_elf_into(
     member: Option<&str>,
     elf: &ElfBinary<'_>,
@@ -394,13 +566,24 @@ fn scan_elf_into(
     acc: &mut ScanAccumulator,
 ) {
     let forbidden_mask = build_forbidden_mask(&opts.forbidden);
+    let compiled_rules = compile_allow_rules(&opts.allow_symbols);
+    let has_suppression = opts.ignore_ifunc || !compiled_rules.is_empty();
     for sec in &elf.exec_sections {
         if let Some(ref filter) = opts.section_filter {
             if sec.name != *filter {
                 continue;
             }
         }
-        let mut summary = scan_section(member, elf, sec, opts, forbidden_mask, acc);
+        let mut summary = scan_section(
+            member,
+            elf,
+            sec,
+            opts,
+            forbidden_mask,
+            &compiled_rules,
+            has_suppression,
+            acc,
+        );
         if let Some(member_name) = member {
             summary.name = format!("{member_name}:{}", summary.name);
         }
@@ -411,12 +594,15 @@ fn scan_elf_into(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_section(
     member: Option<&str>,
     elf: &ElfBinary<'_>,
     sec: &ExecSection<'_>,
     opts: &AuditOptions,
     forbidden_mask: u64,
+    compiled_rules: &[(&str, u64)],
+    has_suppression: bool,
     acc: &mut ScanAccumulator,
 ) -> SectionSummary {
     let sec_start = sec.vaddr;
@@ -452,7 +638,7 @@ fn scan_section(
     let mut sec_invalid = 0u64;
     let mut local_counts = [0u64; IsaFeature::COUNT];
     let mut local_sym_counts: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]> = BTreeMap::new();
-    let mut sym_cache: (u64, u64, Option<usize>) = (0, 0, None);
+    let mut sym_cache: (u64, u64, Option<usize>, u64) = (0, 0, None, 0);
     let baseline_idx = IsaFeature::Baseline.index();
 
     for window in boundaries.windows(2) {
@@ -469,48 +655,71 @@ fn scan_section(
                 local_counts[feat_idx] += 1;
 
                 let track_sym = opts.by_symbol && feat_idx != baseline_idx;
-                let is_forbidden = (forbidden_mask & (1u64 << feat_idx)) != 0;
-                let record_finding = is_forbidden && acc.findings.len() < opts.max_findings;
-                if is_forbidden {
-                    acc.total_violations += 1;
-                }
+                let feat_bit = 1u64 << feat_idx;
+                let is_forbidden = (forbidden_mask & feat_bit) != 0;
 
-                if track_sym || record_finding {
-                    let vaddr = sec.vaddr.saturating_add(pos as u64);
-                    let sym_idx = if vaddr >= sym_cache.0 && vaddr < sym_cache.1 {
-                        sym_cache.2
-                    } else {
-                        let (resolved_idx, valid_end) = elf.resolve_symbol_cached(sec.index, vaddr);
-                        sym_cache = (vaddr, valid_end, resolved_idx);
-                        resolved_idx
-                    };
+                if track_sym || is_forbidden {
+                    let need_resolve = track_sym
+                        || (is_forbidden
+                            && (has_suppression || acc.findings.len() < opts.max_findings));
+                    if need_resolve {
+                        let vaddr = sec.vaddr.saturating_add(pos as u64);
+                        let (sym_idx, suppressed_mask) =
+                            if vaddr >= sym_cache.0 && vaddr < sym_cache.1 {
+                                (sym_cache.2, sym_cache.3)
+                            } else {
+                                let (resolved_idx, valid_end) =
+                                    elf.resolve_symbol_cached(sec.index, vaddr);
+                                let sup_mask = if has_suppression {
+                                    compute_symbol_suppression_mask(
+                                        elf,
+                                        resolved_idx,
+                                        opts.ignore_ifunc,
+                                        compiled_rules,
+                                    )
+                                } else {
+                                    0
+                                };
+                                sym_cache = (vaddr, valid_end, resolved_idx, sup_mask);
+                                (resolved_idx, sup_mask)
+                            };
 
-                    if track_sym {
-                        let entry = local_sym_counts
-                            .entry(sym_idx)
-                            .or_insert([0u64; IsaFeature::COUNT]);
-                        entry[feat_idx] += 1;
-                    }
+                        if track_sym {
+                            let entry = local_sym_counts
+                                .entry(sym_idx)
+                                .or_insert([0u64; IsaFeature::COUNT]);
+                            entry[feat_idx] += 1;
+                        }
 
-                    if record_finding {
-                        let (symbol, symbol_offset) = match sym_idx {
-                            Some(idx) => {
-                                let sym = &elf.symbols[idx];
-                                (Some(sym.name.clone()), vaddr - sym.addr)
+                        if is_forbidden {
+                            if has_suppression && (suppressed_mask & feat_bit) != 0 {
+                                acc.suppressed_violations += 1;
+                            } else {
+                                acc.total_violations += 1;
+                                if acc.findings.len() < opts.max_findings {
+                                    let (symbol, symbol_offset) = match sym_idx {
+                                        Some(idx) => {
+                                            let sym = &elf.symbols[idx];
+                                            (Some(sym.name.clone()), vaddr - sym.addr)
+                                        }
+                                        None => (None, 0),
+                                    };
+                                    let end = (pos + step).min(range_end);
+                                    acc.findings.push(Finding {
+                                        member: member.map(str::to_string),
+                                        feature: insn.feature,
+                                        mnemonic: insn.mnemonic,
+                                        section: sec.name.clone(),
+                                        vaddr,
+                                        symbol,
+                                        symbol_offset,
+                                        bytes: sec.bytes[pos..end].to_vec(),
+                                    });
+                                }
                             }
-                            None => (None, 0),
-                        };
-                        let end = (pos + step).min(range_end);
-                        acc.findings.push(Finding {
-                            member: member.map(str::to_string),
-                            feature: insn.feature,
-                            mnemonic: insn.mnemonic,
-                            section: sec.name.clone(),
-                            vaddr,
-                            symbol,
-                            symbol_offset,
-                            bytes: sec.bytes[pos..end].to_vec(),
-                        });
+                        }
+                    } else {
+                        acc.total_violations += 1;
                     }
                 }
             }
@@ -602,12 +811,14 @@ mod tests {
                     section_index: 1,
                     addr: base + 0x04,
                     size: 27, // 0x04..0x1f
+                    is_ifunc: false,
                 },
                 SymbolSpan {
                     name: "inner_fn".to_string(),
                     section_index: 1,
                     addr: base + 0x09,
                     size: 12, // 0x09..0x15
+                    is_ifunc: false,
                 },
             ],
         };
@@ -622,6 +833,7 @@ mod tests {
             max_findings: 32,
             section_filter: None,
             by_symbol: true,
+            ..AuditOptions::default()
         };
         let report = audit_binary("overlap.elf", &elf, &opts);
 
@@ -706,18 +918,21 @@ mod tests {
                     section_index: 1,
                     addr: base,
                     size: 0x0a,
+                    is_ifunc: false,
                 },
                 SymbolSpan {
                     name: "inner_fn".to_string(),
                     section_index: 1,
                     addr: base + 0x02,
                     size: 0x05,
+                    is_ifunc: false,
                 },
                 SymbolSpan {
                     name: "asm_label".to_string(),
                     section_index: 1,
                     addr: base + 0x0a,
                     size: 0,
+                    is_ifunc: false,
                 },
             ],
         };
@@ -727,6 +942,7 @@ mod tests {
             max_findings: 16,
             section_filter: None,
             by_symbol: true,
+            ..AuditOptions::default()
         };
         let report = audit_binary("nested_resync.elf", &elf, &opts);
 
@@ -743,5 +959,142 @@ mod tests {
                 && f.vaddr == base + 0x0a
                 && f.symbol.as_deref() == Some("asm_label")
         }));
+    }
+
+    #[test]
+    fn glob_match_and_symbol_allow_rule_parse_handle_edge_cases() {
+        assert!(glob_match("*_avx2", "gemm_avx2"));
+        assert!(glob_match("*_avx2", "_avx2"));
+        assert!(!glob_match("*_avx2", "gemm_avx2_extra"));
+        assert!(glob_match("kern_?_v*", "kern_a_v12"));
+        assert!(!glob_match("kern_?_v*", "kern_ab_v12"));
+        assert!(glob_match("a***b", "ab"));
+        assert!(glob_match("a***b", "axxxb"));
+        assert!(glob_match("*", ""));
+        assert!(glob_match("", ""));
+        assert!(!glob_match("", "x"));
+        assert!(glob_match("f?_β*", "fα_βγ"));
+
+        let all_rule = SymbolAllowRule::parse("dispatch_*").unwrap();
+        assert_eq!(all_rule.pattern, "dispatch_*");
+        assert!(all_rule.features.is_none());
+        assert!(all_rule.allows("dispatch_avx512", IsaFeature::Avx512F));
+        assert!(!all_rule.allows("other_fn", IsaFeature::Avx512F));
+
+        let star_rule = SymbolAllowRule::parse("dispatch_*=*").unwrap();
+        assert!(star_rule.features.is_none());
+
+        let scoped = SymbolAllowRule::parse("*_avx2=avx,avx2").unwrap();
+        assert!(scoped.allows("dot_avx2", IsaFeature::Avx));
+        assert!(scoped.allows("dot_avx2", IsaFeature::Avx2));
+        assert!(!scoped.allows("dot_avx2", IsaFeature::Fma3));
+        assert!(!scoped.allows("dot_scalar", IsaFeature::Avx2));
+
+        assert!(SymbolAllowRule::parse("").is_err());
+        assert!(SymbolAllowRule::parse("=avx2").is_err());
+        assert!(SymbolAllowRule::parse("foo=").is_err());
+        assert!(SymbolAllowRule::parse("foo=notafeature").is_err());
+    }
+
+    #[test]
+    fn allow_symbols_and_ignore_ifunc_suppress_scoped_violations_only() {
+        let mut text = Vec::new();
+        // 0x00..0x0b: foo_avx2 -> vpermq (AVX2, 6B) + vfmadd213ps (FMA3, 5B)
+        text.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]);
+        text.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]);
+        // 0x0b..0x11: bar_scalar -> vpermq (AVX2, 6B)
+        text.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]);
+        // 0x11..0x16: ifunc_resolver -> vfmadd213ps (FMA3, 5B)
+        text.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]);
+        // 0x16..0x1a: unattributed trailing gap -> vaddps (AVX, 4B)
+        text.extend_from_slice(&[0xc5, 0xf4, 0x58, 0xc2]);
+
+        let base: u64 = 0x401000;
+        let elf = ElfBinary {
+            elf_type: 2,
+            entry_point: base,
+            exec_sections: vec![ExecSection {
+                index: 1,
+                name: ".text".to_string(),
+                vaddr: base,
+                offset: 0,
+                bytes: &text,
+            }],
+            symbols: vec![
+                SymbolSpan {
+                    name: "foo_avx2".to_string(),
+                    section_index: 1,
+                    addr: base,
+                    size: 11,
+                    is_ifunc: false,
+                },
+                SymbolSpan {
+                    name: "bar_scalar".to_string(),
+                    section_index: 1,
+                    addr: base + 11,
+                    size: 6,
+                    is_ifunc: false,
+                },
+                SymbolSpan {
+                    name: "ifunc_resolver".to_string(),
+                    section_index: 1,
+                    addr: base + 17,
+                    size: 5,
+                    is_ifunc: true,
+                },
+            ],
+        };
+
+        let forbidden = BTreeSet::from([IsaFeature::Avx, IsaFeature::Avx2, IsaFeature::Fma3]);
+
+        // 1. Scoped rule allows AVX2 in foo_avx2; FMA3 in foo_avx2, AVX2 in bar_scalar,
+        //    FMA3 in ifunc_resolver, and AVX in unattributed gap must still violate.
+        let rep = audit_binary(
+            "dispatch.elf",
+            &elf,
+            &AuditOptions {
+                forbidden: forbidden.clone(),
+                allow_symbols: vec![SymbolAllowRule::parse("*_avx2=avx,avx2").unwrap()],
+                ignore_ifunc: false,
+                ..AuditOptions::default()
+            },
+        );
+        assert!(!rep.passed());
+        assert_eq!(rep.suppressed_violations, 1);
+        assert_eq!(rep.total_violations, 4);
+        assert_eq!(rep.findings.len(), 4);
+        assert!(!rep
+            .findings
+            .iter()
+            .any(|f| f.symbol.as_deref() == Some("foo_avx2") && f.feature == IsaFeature::Avx2));
+        assert!(rep
+            .findings
+            .iter()
+            .any(|f| f.symbol.as_deref() == Some("foo_avx2") && f.feature == IsaFeature::Fma3));
+        assert!(rep
+            .findings
+            .iter()
+            .any(|f| f.symbol.as_deref() == Some("bar_scalar") && f.feature == IsaFeature::Avx2));
+
+        // 2. Enabling ignore_ifunc additionally suppresses ifunc_resolver; wildcard '*' rule
+        //    must still NOT suppress the unattributed gap instruction.
+        let rep2 = audit_binary(
+            "dispatch.elf",
+            &elf,
+            &AuditOptions {
+                forbidden,
+                allow_symbols: vec![
+                    SymbolAllowRule::parse("*_avx2=avx,avx2,fma3").unwrap(),
+                    SymbolAllowRule::parse("bar_*").unwrap(),
+                ],
+                ignore_ifunc: true,
+                max_findings: 0,
+                ..AuditOptions::default()
+            },
+        );
+        assert!(!rep2.passed());
+        assert_eq!(rep2.suppressed_violations, 4);
+        assert_eq!(rep2.total_violations, 1);
+        assert!(rep2.violations_truncated);
     }
 }

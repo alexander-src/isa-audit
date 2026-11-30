@@ -8,9 +8,12 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
-use isa_audit::analyzer::{audit_archive, audit_input, audit_path, diff_reports, AuditOptions};
+use isa_audit::analyzer::{
+    audit_archive, audit_input, audit_path, diff_reports, AuditOptions, SymbolAllowRule,
+};
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::completions::{render_completions, Shell};
+use isa_audit::config::PolicyConfig;
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetProfile};
 use isa_audit::report::{
     render_batch_github, render_batch_json, render_batch_markdown, render_batch_sarif,
@@ -40,6 +43,8 @@ struct AuditArgs {
     out: Option<PathBuf>,
     top_n: usize,
     recursive: bool,
+    excludes: Vec<String>,
+    fail_fast: bool,
     quiet: bool,
 }
 
@@ -82,10 +87,13 @@ fn help_text(topic: HelpTopic) -> &'static str {
 isa-audit: x86-64 ELF64 binary and Unix .a archive ISA feature auditor and CI gate
 
 USAGE:
-  isa-audit scan        <path>...          [-r] [-q] [--format text|json|sarif|markdown|github]
+  isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--exclude GLOB]...
+                                           [--format text|json|sarif|markdown|github]
                                            [--out FILE] [--section NAME] [--by-symbol] [--top N]
-  isa-audit check       <path>...          [--target PROFILE] [--allow FEAT,...] [--forbid FEAT,...]
-                                           [-r] [-q] [--format text|json|sarif|markdown|github]
+  isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--allow FEAT,...]
+                                           [--forbid FEAT,...] [--allow-symbol GLOB[=FEAT,...]]...
+                                           [--ignore-ifunc] [-r] [--exclude GLOB]... [--fail-fast]
+                                           [-q] [--format text|json|sarif|markdown|github]
                                            [--out FILE] [--section NAME] [--by-symbol]
                                            [--max-findings N] [--top N]
   isa-audit diff        <before> <after>   [-q] [--format text|json|sarif|markdown|github]
@@ -122,11 +130,15 @@ USAGE:
   isa-audit scan [OPTIONS] [--] <path>...
 
 OPTIONS:
+  -c, --config <FILE>                             Load policy/walk defaults from TOML config file
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
+      --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
   -q, --quiet                                     Suppress stdout when exit code is 0
   -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
+      --allow-symbol <GLOB[=FEAT,...]>            Exempt matching symbols from violations (repeatable)
+      --ignore-ifunc                              Suppress violations inside STT_GNU_IFUNC symbols
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
       --top <N>                                   Maximum findings/symbols shown in text/markdown (default: 25)
   -h, --help                                      Show this help message
@@ -138,10 +150,15 @@ USAGE:
   isa-audit check [OPTIONS] [--] <path>...
 
 OPTIONS:
+  -c, --config <FILE>                             Load policy/walk defaults from TOML config file
   -t, --target <PROFILE>                          Enforce built-in profile (see 'isa-audit profiles')
       --allow <FEAT,...>                          Permit specific ISA features on top of --target
       --forbid <FEAT,...>                         Forbid specific ISA features (overrides --allow)
+      --allow-symbol <GLOB[=FEAT,...]>            Allow all or listed features inside matching symbols (repeatable)
+      --ignore-ifunc                              Suppress violations inside STT_GNU_IFUNC symbols
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
+      --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
+      --fail-fast                                 Stop batch checking after the first failing target file
   -q, --quiet                                     Suppress stdout when exit code is 0
   -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
@@ -152,8 +169,8 @@ OPTIONS:
   -h, --help                                      Show this help message
 
 PRECEDENCE:
-  --target sets the initial forbidden set; --allow removes exceptions from it;
-  --forbid always takes precedence over --allow.
+  CLI --target overrides config target; config allow/forbid apply before CLI --allow/--forbid;
+  CLI --forbid always takes precedence over --allow; --allow-symbol and --exclude extend config lists.
 "
         }
         HelpTopic::Diff => {
@@ -309,14 +326,19 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
 
 fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut config_path: Option<PathBuf> = None;
     let mut format = ReportFormat::Text;
     let mut out: Option<PathBuf> = None;
-    let mut section_filter: Option<String> = None;
-    let mut target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
-    let mut explicit_allow: BTreeSet<IsaFeature> = BTreeSet::new();
-    let mut explicit_forbid: BTreeSet<IsaFeature> = BTreeSet::new();
-    let mut has_target = false;
-    let mut max_findings: usize = 50;
+    let mut cli_section: Option<String> = None;
+    let mut cli_target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut cli_allow: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut cli_forbid: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut cli_allow_symbols: Vec<SymbolAllowRule> = Vec::new();
+    let mut cli_ignore_ifunc = false;
+    let mut cli_excludes: Vec<String> = Vec::new();
+    let mut fail_fast = false;
+    let mut has_cli_target = false;
+    let mut cli_max_findings: Option<usize> = None;
     let mut top_n: usize = 25;
     let mut by_symbol = false;
     let mut recursive = false;
@@ -348,6 +370,10 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
                 };
                 return Ok(Command::Help(topic));
             }
+            "-c" | "--config" => {
+                let v = take_value(rest, &mut i, "--config", inline)?;
+                config_path = Some(PathBuf::from(v));
+            }
             "-r" | "--recursive" => {
                 reject_inline_value(flag, inline)?;
                 recursive = true;
@@ -364,30 +390,53 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
                 out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
             }
             "--section" | "-s" => {
-                section_filter = Some(take_value(rest, &mut i, "--section", inline)?);
+                cli_section = Some(take_value(rest, &mut i, "--section", inline)?);
             }
             "--target" | "-t" => {
                 let v = take_value(rest, &mut i, "--target", inline)?;
                 let profile = TargetProfile::from_str(&v)?;
-                has_target = true;
-                target_forbidden.extend(profile.forbidden_features());
+                has_cli_target = true;
+                cli_target_forbidden.extend(profile.forbidden_features());
             }
             "--allow" => {
                 if cmd != "check" {
                     return Err("--allow is only supported with 'check'".to_string());
                 }
                 let v = take_value(rest, &mut i, "--allow", inline)?;
-                explicit_allow.extend(parse_feature_list(&v)?);
+                cli_allow.extend(parse_feature_list(&v)?);
             }
             "--forbid" => {
                 let v = take_value(rest, &mut i, "--forbid", inline)?;
-                explicit_forbid.extend(parse_feature_list(&v)?);
+                cli_forbid.extend(parse_feature_list(&v)?);
+            }
+            "--allow-symbol" => {
+                let v = take_value(rest, &mut i, "--allow-symbol", inline)?;
+                cli_allow_symbols.push(SymbolAllowRule::parse(&v)?);
+            }
+            "--ignore-ifunc" => {
+                reject_inline_value(flag, inline)?;
+                cli_ignore_ifunc = true;
+            }
+            "--exclude" => {
+                let v = take_value(rest, &mut i, "--exclude", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --exclude: pattern cannot be empty".to_string());
+                }
+                cli_excludes.push(v);
+            }
+            "--fail-fast" => {
+                if cmd != "check" {
+                    return Err("--fail-fast is only supported with 'check'".to_string());
+                }
+                reject_inline_value(flag, inline)?;
+                fail_fast = true;
             }
             "--max-findings" => {
                 let v = take_value(rest, &mut i, "--max-findings", inline)?;
-                max_findings = v
-                    .parse::<usize>()
-                    .map_err(|_| format!("invalid --max-findings '{v}'"))?;
+                cli_max_findings = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| format!("invalid --max-findings '{v}'"))?,
+                );
             }
             "--top" => {
                 let v = take_value(rest, &mut i, "--top", inline)?;
@@ -409,24 +458,58 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     if paths.is_empty() {
         return Err(format!("missing <path> argument for '{cmd}'"));
     }
-    if cmd == "check" && !has_target && explicit_forbid.is_empty() {
+
+    let cfg = match config_path {
+        Some(ref path) => PolicyConfig::load(path)?,
+        None => PolicyConfig::default(),
+    };
+
+    let has_effective_target = has_cli_target || cfg.target.is_some();
+    let has_effective_forbid = !cli_forbid.is_empty() || !cfg.forbid.is_empty();
+    if cmd == "check" && !has_effective_target && !has_effective_forbid {
         return Err(
-            "check requires at least one of --target <profile> or --forbid <features>".to_string(),
+            "check requires at least one of --target <profile>, --forbid <features>, or --config <file> with a target/forbid policy"
+                .to_string(),
         );
     }
 
-    // Policy precedence: --target forbidden set, minus --allow, plus --forbid.
-    let mut forbidden = target_forbidden;
-    for feat in &explicit_allow {
+    // Policy precedence:
+    // 1. Target profile (CLI --target overrides config target).
+    // 2. Config allow removes exceptions; config forbid adds forbidden features.
+    // 3. CLI --allow removes exceptions; CLI --forbid always takes highest precedence.
+    let mut forbidden = if has_cli_target {
+        cli_target_forbidden
+    } else if let Some(profile) = cfg.target {
+        profile.forbidden_features()
+    } else {
+        BTreeSet::new()
+    };
+    for feat in &cfg.allow {
         forbidden.remove(feat);
     }
-    forbidden.extend(explicit_forbid);
+    forbidden.extend(cfg.forbid);
+    for feat in &cli_allow {
+        forbidden.remove(feat);
+    }
+    forbidden.extend(cli_forbid);
+
+    let section_filter = cli_section.or(cfg.section);
+    let max_findings = cli_max_findings.or(cfg.max_findings).unwrap_or(50);
+    let ignore_ifunc = cli_ignore_ifunc || cfg.ignore_ifunc.unwrap_or(false);
+
+    let mut allow_symbols = cfg.allow_symbols;
+    allow_symbols.extend(cli_allow_symbols);
+
+    let mut excludes = cfg.exclude;
+    excludes.extend(cli_excludes);
 
     let opts = AuditOptions {
         section_filter,
         forbidden,
         max_findings,
         by_symbol,
+        allow_symbols,
+        ignore_ifunc,
     };
 
     let audit_args = AuditArgs {
@@ -436,6 +519,8 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         out,
         top_n,
         recursive,
+        excludes,
+        fail_fast,
         quiet,
     };
 
@@ -711,9 +796,16 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
         &args.paths,
         &DiscoverOptions {
             recursive: args.recursive,
+            excludes: args.excludes.clone(),
         },
     )?;
     if discovered.files.is_empty() {
+        if discovered.excluded > 0 {
+            return Err(format!(
+                "no x86-64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s), excluded {} by pattern)",
+                discovered.skipped_non_elf, discovered.excluded
+            ));
+        }
         return Err(format!(
             "no x86-64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s))",
             discovered.skipped_non_elf
@@ -722,7 +814,12 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
 
     let mut reports = Vec::with_capacity(discovered.files.len());
     for file in &discovered.files {
-        reports.push(audit_path(file, &args.opts)?);
+        let report = audit_path(file, &args.opts)?;
+        let failed = is_check && !report.passed();
+        reports.push(report);
+        if failed && args.fail_fast {
+            break;
+        }
     }
 
     let exit_fail = is_check && reports.iter().any(|r| !r.passed());
@@ -977,17 +1074,22 @@ mod tests {
                     forbidden: BTreeSet::new(),
                     max_findings: 50,
                     by_symbol: true,
+                    allow_symbols: Vec::new(),
+                    ignore_ifunc: false,
                 },
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("report.txt")),
                 top_n: 10,
                 recursive: true,
+                excludes: Vec::new(),
+                fail_fast: false,
                 quiet: true,
             })
         );
 
         assert!(parse_args(&sv(&["scan"])).is_err());
         assert!(parse_args(&sv(&["scan", "--allow=avx", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--fail-fast", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--recursive=true", "a.elf"])).is_err());
     }
 
@@ -998,6 +1100,12 @@ mod tests {
             "--forbid=fma3",
             "--allow=avx,fma3,aes",
             "--target=x86-64-v2",
+            "--allow-symbol=*_avx2=avx,avx2",
+            "--ignore-ifunc",
+            "--exclude=*.debug",
+            "--exclude",
+            "tests/*",
+            "--fail-fast",
             "--max-findings=15",
             "--format",
             "sarif",
@@ -1020,11 +1128,18 @@ mod tests {
                     forbidden: expected_forbidden,
                     max_findings: 15,
                     by_symbol: false,
+                    allow_symbols: vec![SymbolAllowRule {
+                        pattern: "*_avx2".to_string(),
+                        features: Some(BTreeSet::from([IsaFeature::Avx, IsaFeature::Avx2])),
+                    }],
+                    ignore_ifunc: true,
                 },
                 format: ReportFormat::Sarif,
                 out: None,
                 top_n: 25,
                 recursive: false,
+                excludes: vec!["*.debug".to_string(), "tests/*".to_string()],
+                fail_fast: true,
                 quiet: false,
             })
         );
@@ -1032,6 +1147,21 @@ mod tests {
         assert!(parse_args(&sv(&["check", "app.elf"])).is_err());
         assert!(parse_args(&sv(&["check", "--allow=avx", "app.elf"])).is_err());
         assert!(parse_args(&sv(&["check", "--target=invalid", "app.elf"])).is_err());
+        assert!(parse_args(&sv(&[
+            "check",
+            "--target=v2",
+            "--allow-symbol=foo=",
+            "app.elf"
+        ]))
+        .is_err());
+        assert!(parse_args(&sv(&[
+            "check",
+            "--target=v2",
+            "--ignore-ifunc=true",
+            "app.elf"
+        ]))
+        .is_err());
+        assert!(parse_args(&sv(&["check", "--target=v2", "--fail-fast=1", "app.elf"])).is_err());
     }
 
     #[test]
@@ -1113,5 +1243,79 @@ mod tests {
         assert!(parse_args(&sv(&["completions"])).is_err());
         assert!(parse_args(&sv(&["completions", "tcsh"])).is_err());
         assert!(parse_args(&sv(&["completions", "bash", "extra"])).is_err());
+    }
+
+    #[test]
+    fn parse_args_merges_config_with_cli_overrides() {
+        let dir =
+            std::env::temp_dir().join(format!("isa_audit_main_cfg_merge_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let cfg_file = dir.join("isa-audit.toml");
+        fs::write(
+            &cfg_file,
+            r#"
+target = "x86-64-v2"
+allow = ["aes"]
+forbid = ["avx2"]
+section = ".text"
+max_findings = 12
+exclude = ["*.debug"]
+ignore_ifunc = true
+
+[allow_symbols]
+"*_avx2" = ["avx", "avx2"]
+"#,
+        )
+        .unwrap();
+
+        // CLI overrides target (v3), allows avx2 (overriding config forbid), forbids aes (overriding config allow),
+        // overrides section & max_findings, and extends allow_symbols & excludes.
+        let cmd = parse_args(&sv(&[
+            "check",
+            "-c",
+            cfg_file.to_str().unwrap(),
+            "--target=x86-64-v3",
+            "--allow=avx2",
+            "--forbid=aes",
+            "--section=.text.hot",
+            "--max-findings=99",
+            "--allow-symbol=dispatch_*",
+            "--exclude=tests/*",
+            "app.elf",
+        ]))
+        .unwrap();
+
+        let mut expected_forbidden = TargetProfile::X86_64V3.forbidden_features();
+        expected_forbidden.remove(&IsaFeature::Avx2);
+        expected_forbidden.insert(IsaFeature::Aes);
+
+        match cmd {
+            Command::Check(args) => {
+                assert_eq!(args.opts.forbidden, expected_forbidden);
+                assert_eq!(args.opts.section_filter.as_deref(), Some(".text.hot"));
+                assert_eq!(args.opts.max_findings, 99);
+                assert!(args.opts.ignore_ifunc);
+                assert_eq!(args.opts.allow_symbols.len(), 2);
+                assert_eq!(args.opts.allow_symbols[0].pattern, "*_avx2");
+                assert_eq!(args.opts.allow_symbols[1].pattern, "dispatch_*");
+                assert_eq!(args.excludes, vec!["*.debug", "tests/*"]);
+            }
+            other => panic!("expected Check command, got {other:?}"),
+        }
+
+        // Empty config alone does not satisfy check's policy requirement
+        let empty_cfg = dir.join("empty.toml");
+        fs::write(&empty_cfg, "# no policy here\n").unwrap();
+        assert!(parse_args(&sv(&[
+            "check",
+            "-c",
+            empty_cfg.to_str().unwrap(),
+            "app.elf"
+        ]))
+        .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
