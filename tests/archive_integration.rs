@@ -548,6 +548,21 @@ fn parses_and_audits_thin_archives_and_guards_paths_and_truncation() {
         Err(ArchiveError::MissingThinMember { ref name, .. }) if name == "subdir/does_not_exist.o"
     ));
 
+    // Non-regular target file (e.g. a directory) is rejected cleanly before fs::read
+    let mut dir_thin = Vec::from(*THIN_ARCHIVE_MAGIC);
+    push_thin_member_header(&mut dir_thin, "subdir/", 0);
+    assert!(matches!(
+        OwnedArchive::from_thin_bytes(&dir_thin, &dir),
+        Err(ArchiveError::ThinMemberIo { ref name, ref message })
+            if name == "subdir" && message.contains("not a regular file")
+    ));
+
+    // Empty thin archive succeeds cleanly without needing member lookups
+    let empty_thin = Vec::from(*THIN_ARCHIVE_MAGIC);
+    let empty_owned =
+        OwnedArchive::from_thin_bytes(&empty_thin, &dir).expect("empty thin archive parses");
+    assert!(empty_owned.members.is_empty());
+
     // Path traversal attempts return typed UnsafeThinMemberPath error
     for evil in [
         "../escape.o",

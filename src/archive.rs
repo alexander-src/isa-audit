@@ -155,9 +155,18 @@ impl OwnedArchive {
     /// Parses a GNU thin archive (`!<thin>\n`) and resolves its external member files relative to `base_dir`.
     pub fn from_thin_bytes(data: &[u8], base_dir: &Path) -> Result<Self, ArchiveError> {
         let thin = ThinArchive::parse(data)?;
+        if thin.members.is_empty() {
+            return Ok(Self {
+                members: Vec::new(),
+            });
+        }
+        let canon_base = fs::canonicalize(base_dir).map_err(|e| ArchiveError::ThinMemberIo {
+            name: base_dir.display().to_string(),
+            message: e.to_string(),
+        })?;
         let mut members = Vec::with_capacity(thin.members.len());
         for entry in thin.members {
-            let resolved = resolve_thin_member_path(base_dir, &entry.name)?;
+            let resolved = resolve_thin_member_path(base_dir, &canon_base, &entry.name)?;
             let bytes = fs::read(&resolved).map_err(|e| ArchiveError::ThinMemberIo {
                 name: entry.name.clone(),
                 message: e.to_string(),
@@ -260,7 +269,11 @@ fn resolve_gnu_extended_name(
     Ok(name.to_string())
 }
 
-fn resolve_thin_member_path(base_dir: &Path, member_name: &str) -> Result<PathBuf, ArchiveError> {
+fn resolve_thin_member_path(
+    base_dir: &Path,
+    canon_base: &Path,
+    member_name: &str,
+) -> Result<PathBuf, ArchiveError> {
     if member_name.is_empty()
         || member_name.starts_with('/')
         || member_name.contains('\\')
@@ -296,10 +309,6 @@ fn resolve_thin_member_path(base_dir: &Path, member_name: &str) -> Result<PathBu
     }
 
     let candidate = base_dir.join(&rel);
-    let canon_base = fs::canonicalize(base_dir).map_err(|e| ArchiveError::ThinMemberIo {
-        name: member_name.to_string(),
-        message: e.to_string(),
-    })?;
     let canon_target = fs::canonicalize(&candidate).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ArchiveError::MissingThinMember {
@@ -314,9 +323,20 @@ fn resolve_thin_member_path(base_dir: &Path, member_name: &str) -> Result<PathBu
         }
     })?;
 
-    if !canon_target.starts_with(&canon_base) {
+    if !canon_target.starts_with(canon_base) {
         return Err(ArchiveError::UnsafeThinMemberPath {
             name: member_name.to_string(),
+        });
+    }
+
+    let meta = fs::metadata(&canon_target).map_err(|e| ArchiveError::ThinMemberIo {
+        name: member_name.to_string(),
+        message: e.to_string(),
+    })?;
+    if !meta.is_file() {
+        return Err(ArchiveError::ThinMemberIo {
+            name: member_name.to_string(),
+            message: "target is not a regular file".to_string(),
         });
     }
 
