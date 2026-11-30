@@ -345,10 +345,16 @@ impl<'a> TomlParser<'a> {
                         'b' => out.push('\u{0008}'),
                         'f' => out.push('\u{000C}'),
                         'u' => {
-                            if self.pos + 4 > self.bytes.len() {
+                            let Some(hex_bytes) = self.bytes.get(self.pos..self.pos + 4) else {
                                 return Err(ConfigError::new(
                                     start_line,
                                     "incomplete \\uXXXX unicode escape",
+                                ));
+                            };
+                            if !hex_bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+                                return Err(ConfigError::new(
+                                    start_line,
+                                    "invalid unicode escape (expected 4 ASCII hex digits after \\u)",
                                 ));
                             }
                             let hex = &self.src[self.pos..self.pos + 4];

@@ -1,0 +1,692 @@
+use std::collections::BTreeSet;
+
+use isa_audit::analyzer::{audit_input, AuditOptions};
+use isa_audit::archive::{Archive, ThinArchive, ARCHIVE_MAGIC, THIN_ARCHIVE_MAGIC};
+use isa_audit::config::PolicyConfig;
+use isa_audit::decoder::decode_one;
+use isa_audit::decoder_aarch64::decode_one_aarch64;
+use isa_audit::elf::ElfBinary;
+use isa_audit::isa::{IsaFeature, TargetArch};
+
+/// Deterministic zero-dependency Xorshift64 PRNG for repeatable fuzz corpora.
+struct Xorshift64 {
+    state: u64,
+}
+
+impl Xorshift64 {
+    const fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x
+    }
+
+    #[inline]
+    fn next_u32(&mut self) -> u32 {
+        (self.next_u64() >> 16) as u32
+    }
+
+    #[inline]
+    fn next_u8(&mut self) -> u8 {
+        (self.next_u64() >> 24) as u8
+    }
+
+    #[inline]
+    fn next_usize(&mut self, bound: usize) -> usize {
+        (self.next_u64() as usize) % bound
+    }
+
+    fn fill_bytes(&mut self, dst: &mut [u8]) {
+        for b in dst.iter_mut() {
+            *b = self.next_u8();
+        }
+    }
+}
+
+#[test]
+fn fuzz_x86_64_decoder_60k_random_and_structured_slices() {
+    // Empty input contract
+    let eof = decode_one(&[]);
+    assert_eq!(eof.len, 0);
+    assert!(eof.invalid);
+    assert_eq!(eof.feature.arch(), TargetArch::X86_64);
+
+    let mut rng = Xorshift64::new(0x5A17_C0DE_8664_0001);
+    let mut seen_extensions = BTreeSet::new();
+    let mut buf = [0u8; 24];
+
+    const LEGACY_PREFIXES: &[u8] = &[0x66, 0x67, 0xF0, 0xF2, 0xF3, 0x2E, 0x3E, 0x64, 0x65];
+
+    // 60,000 deterministic x86-64 slices across 4 strata:
+    //   0..20_000: pure uniform random bytes (len 1..=24)
+    //   20_000..35_000: legacy prefix + REX + 0F/0F38/0F3A biased encodings
+    //   35_000..50_000: VEX2 (0xC5) and VEX3 (0xC4) biased encodings
+    //   50_000..60_000: EVEX (0x62) biased encodings (maps 1/2/3/5/6 and invalid bits)
+    for case in 0..60_000usize {
+        let len = 1 + rng.next_usize(24);
+        let slice = &mut buf[..len];
+        rng.fill_bytes(slice);
+
+        if (20_000..35_000).contains(&case) {
+            let mut pos = 0usize;
+            let npref = rng.next_usize(4);
+            for _ in 0..npref {
+                if pos < len {
+                    slice[pos] = LEGACY_PREFIXES[rng.next_usize(LEGACY_PREFIXES.len())];
+                    pos += 1;
+                }
+            }
+            if pos < len && (rng.next_u8() & 1) == 0 {
+                slice[pos] = 0x40 | (rng.next_u8() & 0x0F); // REX
+                pos += 1;
+            }
+            if pos < len {
+                slice[pos] = 0x0F;
+                pos += 1;
+            }
+            if pos < len {
+                let pick = rng.next_u8() % 4;
+                if pick == 0 {
+                    slice[pos] = 0x38;
+                } else if pick == 1 {
+                    slice[pos] = 0x3A;
+                }
+            }
+        } else if (35_000..50_000).contains(&case) {
+            if (case & 1) == 0 {
+                slice[0] = 0xC5; // VEX2
+            } else {
+                slice[0] = 0xC4; // VEX3
+                if len > 1 {
+                    let map = 1 + (rng.next_u8() % 3); // map 1, 2, 3
+                    slice[1] = (rng.next_u8() & 0xE0) | map;
+                }
+            }
+        } else if case >= 50_000 {
+            slice[0] = 0x62; // EVEX
+            if len > 1 {
+                // Exercise valid maps (1, 2, 3, 5, 6) and invalid maps (0, 4, 7)
+                let map = rng.next_u8() & 0x07;
+                let p0_high = if (rng.next_u8() % 5) != 0 {
+                    rng.next_u8() & 0xF0
+                } else {
+                    rng.next_u8() & 0xF8
+                };
+                slice[1] = p0_high | map;
+            }
+            if len > 2 && (rng.next_u8() % 5) != 0 {
+                // Force required P1 bit 2 = 1 on most EVEX cases so decoder enters classification
+                slice[2] |= 0x04;
+            }
+        }
+
+        let decoded = decode_one(slice);
+        assert!(
+            decoded.len >= 1 && (decoded.len as usize) <= slice.len(),
+            "x86-64 case {case}: invalid len {} for slice len {}",
+            decoded.len,
+            slice.len()
+        );
+        assert!(
+            decoded.len <= 15,
+            "x86-64 case {case}: len {} exceeded x86-64 15-byte architectural limit",
+            decoded.len
+        );
+        assert_eq!(
+            decoded.feature.arch(),
+            TargetArch::X86_64,
+            "x86-64 case {case}: decoded non-x86 feature {:?}",
+            decoded.feature
+        );
+        if !decoded.feature.is_baseline() {
+            seen_extensions.insert(decoded.feature);
+        }
+    }
+
+    assert!(
+        seen_extensions.len() >= 18,
+        "expected structured x86-64 fuzz corpus to hit at least 18 distinct extensions, hit {}",
+        seen_extensions.len()
+    );
+}
+
+#[test]
+fn fuzz_aarch64_decoder_60k_random_boundary_words_and_short_tails() {
+    let mut rng = Xorshift64::new(0xA640_FEED_F00D_0002);
+
+    // 1. Short tails (0..=3 bytes) must never panic and always return Armv8Base + invalid=true
+    for tail_len in 0..=3usize {
+        for _ in 0..64 {
+            let mut tail = [0u8; 3];
+            rng.fill_bytes(&mut tail[..tail_len]);
+            let d = decode_one_aarch64(&tail[..tail_len]);
+            assert_eq!(d.len as usize, tail_len);
+            assert!(d.invalid);
+            assert_eq!(d.feature, IsaFeature::Armv8Base);
+            assert_eq!(d.feature.arch(), TargetArch::AArch64);
+        }
+    }
+
+    // Seed templates spanning every AArch64 ISA classification family in decoder_aarch64.rs
+    const A64_SEEDS: &[u32] = &[
+        0x0400_0000, // SVE top-level space
+        0x4400_0000, // SVE2 encoding space
+        0x4500_0000, // SVE2 crypto/permute/bitperm space
+        0x6580_0000, // SVE FP/BF16 space
+        0xD503_201F, // HINT space (BTI, PAUTH hints)
+        0xD65F_0BFF, // RETAA
+        0xD61F_081F, // BRAAZ
+        0xD71F_0800, // BRAA
+        0xDAC1_0000, // PAC/AUT/XPAC
+        0x9AC0_3000, // PACGA
+        0x1AC0_4000, // CRC32 / CRC32C
+        0x08A0_7C00, // LSE CAS
+        0x0820_7C00, // LSE CASP
+        0x38BF_C000, // RCPC LDAPR
+        0x3820_0000, // LSE LDADD..LDUMIN
+        0x3820_8000, // LSE SWP
+        0xF820_0400, // PAUTH LDRAA/LDRAB
+        0x4E28_4800, // AES (AESE/AESD/AESMC/AESIMC)
+        0x0EE0_E000, // PMULL
+        0x5E00_0000, // SHA1/SHA256
+        0xCE00_0000, // SHA3 / SHA512 / RAX1 / EOR3 / BCAX
+        0x0E00_9400, // Dotprod / FP16 / RDM / I8MM / BF16 AdvSIMD
+        0x2E00_B400, // RDM SQRDMLAH
+        0x4E80_9400, // DOTPROD SDOT/UDOT
+        0x6E40_EC00, // BF16 BFDOT
+        0x4E80_A400, // I8MM SMMLA/UMMLA
+        0x1EE0_0000, // Scalar FP16
+        0x5E40_1400, // AdvSIMD FP16
+    ];
+
+    let mut seen_extensions = BTreeSet::new();
+    let mut raw = [0u8; 8];
+
+    // 60,000 32-bit AArch64 words: 25k uniform random + 35k boundary/mutated seeds
+    for case in 0..60_000usize {
+        let word = if case < 25_000 {
+            rng.next_u32()
+        } else if case < 45_000 {
+            // Mutate low bits or random bit positions of known encoding seeds
+            let base = A64_SEEDS[rng.next_usize(A64_SEEDS.len())];
+            let mask_mode = rng.next_u8() % 3;
+            match mask_mode {
+                0 => base ^ (rng.next_u32() & 0x001F_FFFF),
+                1 => base ^ (1u32 << (rng.next_u8() % 32)),
+                _ => base | (rng.next_u32() & 0x000F_FFFF),
+            }
+        } else {
+            // Boundary bit patterns: powers of two, high-byte sweeps, near-0 / near-u32::MAX
+            match case % 4 {
+                0 => 1u32 << (rng.next_u8() % 32),
+                1 => !(1u32 << (rng.next_u8() % 32)),
+                2 => (rng.next_u32() & 0xFF00_0000) | (rng.next_u32() & 0x0000_FFFF),
+                _ => rng.next_u32().wrapping_mul(0x9E37_79B9),
+            }
+        };
+
+        let le = word.to_le_bytes();
+        raw[0..4].copy_from_slice(&le);
+        raw[4..8].copy_from_slice(&rng.next_u32().to_le_bytes());
+        let slice_len = 4 + rng.next_usize(5); // 4..=8 bytes
+
+        let decoded = decode_one_aarch64(&raw[..slice_len]);
+        assert_eq!(decoded.len, 4, "aarch64 case {case}: expected len 4");
+        assert!(
+            !decoded.invalid,
+            "aarch64 case {case}: 4-byte word must never set invalid=true"
+        );
+        assert_eq!(
+            decoded.feature.arch(),
+            TargetArch::AArch64,
+            "aarch64 case {case}: decoded non-AArch64 feature {:?}",
+            decoded.feature
+        );
+        if !decoded.feature.is_baseline() {
+            seen_extensions.insert(decoded.feature);
+        }
+    }
+
+    assert!(
+        seen_extensions.len() >= 12,
+        "expected structured AArch64 fuzz corpus to hit at least 12 distinct extensions, hit {}",
+        seen_extensions.len()
+    );
+}
+
+fn build_seed_elf64(e_machine: u16, text: &[u8]) -> Vec<u8> {
+    let text_vaddr: u64 = 0x40_1000;
+    let phoff: u64 = 64;
+    let mut buf = vec![0u8; 64 + 56]; // Ehdr + 1 PT_LOAD Phdr
+
+    let text_off = buf.len() as u64;
+    buf.extend_from_slice(text);
+
+    let shstrtab_off = buf.len() as u64;
+    let shstrtab = b"\0.text\0.shstrtab\0.strtab\0.symtab\0";
+    buf.extend_from_slice(shstrtab);
+
+    let strtab_off = buf.len() as u64;
+    let strtab = b"\0entry_fn\0";
+    buf.extend_from_slice(strtab);
+
+    while buf.len() % 8 != 0 {
+        buf.push(0);
+    }
+    let symtab_off = buf.len() as u64;
+    // Null symbol + 1 STT_FUNC symbol
+    buf.extend_from_slice(&[0u8; 24]);
+    let mut sym = [0u8; 24];
+    sym[0..4].copy_from_slice(&1u32.to_le_bytes()); // st_name = "entry_fn"
+    sym[4] = (1 << 4) | 2; // STB_GLOBAL | STT_FUNC
+    sym[6..8].copy_from_slice(&1u16.to_le_bytes()); // st_shndx = .text
+    sym[8..16].copy_from_slice(&text_vaddr.to_le_bytes());
+    sym[16..24].copy_from_slice(&(text.len() as u64).to_le_bytes());
+    buf.extend_from_slice(&sym);
+    let symtab_size = 48u64;
+
+    while buf.len() % 8 != 0 {
+        buf.push(0);
+    }
+    let shoff = buf.len() as u64;
+
+    let push_shdr = |out: &mut Vec<u8>,
+                     sh_name: u32,
+                     sh_type: u32,
+                     sh_flags: u64,
+                     sh_addr: u64,
+                     sh_offset: u64,
+                     sh_size: u64,
+                     sh_link: u32,
+                     sh_entsize: u64| {
+        let mut sh = [0u8; 64];
+        sh[0..4].copy_from_slice(&sh_name.to_le_bytes());
+        sh[4..8].copy_from_slice(&sh_type.to_le_bytes());
+        sh[8..16].copy_from_slice(&sh_flags.to_le_bytes());
+        sh[16..24].copy_from_slice(&sh_addr.to_le_bytes());
+        sh[24..32].copy_from_slice(&sh_offset.to_le_bytes());
+        sh[32..40].copy_from_slice(&sh_size.to_le_bytes());
+        sh[40..44].copy_from_slice(&sh_link.to_le_bytes());
+        sh[56..64].copy_from_slice(&sh_entsize.to_le_bytes());
+        out.extend_from_slice(&sh);
+    };
+
+    push_shdr(&mut buf, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_shdr(
+        &mut buf,
+        1,
+        1,
+        0x6,
+        text_vaddr,
+        text_off,
+        text.len() as u64,
+        0,
+        0,
+    );
+    push_shdr(
+        &mut buf,
+        7,
+        3,
+        0,
+        0,
+        shstrtab_off,
+        shstrtab.len() as u64,
+        0,
+        0,
+    );
+    push_shdr(&mut buf, 17, 3, 0, 0, strtab_off, strtab.len() as u64, 0, 0);
+    push_shdr(&mut buf, 25, 2, 0, 0, symtab_off, symtab_size, 3, 24);
+
+    // Fill PT_LOAD Phdr at offset 64
+    let mut ph = [0u8; 56];
+    ph[0..4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+    ph[4..8].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+    ph[8..16].copy_from_slice(&text_off.to_le_bytes());
+    ph[16..24].copy_from_slice(&text_vaddr.to_le_bytes());
+    ph[32..40].copy_from_slice(&(text.len() as u64).to_le_bytes());
+    ph[40..48].copy_from_slice(&(text.len() as u64).to_le_bytes());
+    buf[64..120].copy_from_slice(&ph);
+
+    // Fill ELF64 Ehdr
+    buf[0..4].copy_from_slice(b"\x7FELF");
+    buf[4] = 2; // ELFCLASS64
+    buf[5] = 1; // ELFDATA2LSB
+    buf[6] = 1; // EV_CURRENT
+    buf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    buf[18..20].copy_from_slice(&e_machine.to_le_bytes());
+    buf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    buf[32..40].copy_from_slice(&phoff.to_le_bytes());
+    buf[40..48].copy_from_slice(&shoff.to_le_bytes());
+    buf[52..54].copy_from_slice(&64u16.to_le_bytes());
+    buf[54..56].copy_from_slice(&56u16.to_le_bytes());
+    buf[56..58].copy_from_slice(&1u16.to_le_bytes());
+    buf[58..60].copy_from_slice(&64u16.to_le_bytes());
+    buf[60..62].copy_from_slice(&5u16.to_le_bytes());
+    buf[62..64].copy_from_slice(&2u16.to_le_bytes());
+    buf
+}
+
+fn push_ar_member(out: &mut Vec<u8>, raw_name: &str, payload: &[u8]) {
+    let mut header = [b' '; 60];
+    let nb = raw_name.as_bytes();
+    header[..nb.len()].copy_from_slice(nb);
+    header[16] = b'0';
+    header[28] = b'0';
+    header[34] = b'0';
+    header[40..46].copy_from_slice(b"100644");
+    let sz = payload.len().to_string();
+    header[48..48 + sz.len()].copy_from_slice(sz.as_bytes());
+    header[58..60].copy_from_slice(b"\x60\n");
+    out.extend_from_slice(&header);
+    out.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        out.push(b'\n');
+    }
+}
+
+fn build_seed_gnu_archive(member_a: &[u8], member_b: &[u8]) -> Vec<u8> {
+    let mut ar = Vec::from(*ARCHIVE_MAGIC);
+    push_ar_member(&mut ar, "/", &[0, 0, 0, 0]);
+    push_ar_member(&mut ar, "//", b"sub/long_member_name_kernel.o/\n");
+    push_ar_member(&mut ar, "a.o/", member_a);
+    push_ar_member(&mut ar, "/0", member_b);
+    ar
+}
+
+fn build_seed_bsd_archive(member: &[u8]) -> Vec<u8> {
+    let mut ar = Vec::from(*ARCHIVE_MAGIC);
+    let mut payload = b"bsd_long_name_obj.o\0".to_vec();
+    payload.extend_from_slice(member);
+    push_ar_member(&mut ar, "#1/20", &payload);
+    ar
+}
+
+fn build_seed_thin_archive() -> Vec<u8> {
+    let mut ar = Vec::from(*THIN_ARCHIVE_MAGIC);
+    push_ar_member(&mut ar, "//", b"nested/member.o/\n../escape.o/\n");
+    let mut hdr = [b' '; 60];
+    hdr[0..2].copy_from_slice(b"/0");
+    hdr[48..51].copy_from_slice(b"128");
+    hdr[58..60].copy_from_slice(b"\x60\n");
+    ar.extend_from_slice(&hdr);
+    ar
+}
+
+fn mutate_bytes(seed: &[u8], rng: &mut Xorshift64) -> Vec<u8> {
+    let mut out = seed.to_vec();
+    let ops = 1 + rng.next_usize(6);
+    for _ in 0..ops {
+        if out.is_empty() {
+            break;
+        }
+        match rng.next_u8() % 6 {
+            0 => {
+                // Single byte flip
+                let idx = rng.next_usize(out.len());
+                out[idx] = rng.next_u8();
+            }
+            1 => {
+                // Bit flip
+                let idx = rng.next_usize(out.len());
+                out[idx] ^= 1u8 << (rng.next_u8() % 8);
+            }
+            2 => {
+                // Overwrite 2 or 8 bytes with extreme boundary values (0, 0xFFFF, u64::MAX, etc.)
+                let idx = rng.next_usize(out.len());
+                let extreme: u64 = match rng.next_u8() % 4 {
+                    0 => 0,
+                    1 => 0xFFFF,
+                    2 => 0x7FFF_FFFF_FFFF_FFFF,
+                    _ => u64::MAX,
+                };
+                let bytes = extreme.to_le_bytes();
+                let take = bytes.len().min(out.len() - idx);
+                out[idx..idx + take].copy_from_slice(&bytes[..take]);
+            }
+            3 => {
+                // Truncate at random point
+                let new_len = rng.next_usize(out.len());
+                out.truncate(new_len);
+            }
+            4 => {
+                // Append a few random bytes (bounded so tests remain fast)
+                if out.len() < 2048 {
+                    let extra = 1 + rng.next_usize(16);
+                    for _ in 0..extra {
+                        out.push(rng.next_u8());
+                    }
+                }
+            }
+            _ => {
+                // Swap two bytes
+                let a = rng.next_usize(out.len());
+                let b = rng.next_usize(out.len());
+                out.swap(a, b);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn fuzz_elf64_archive_and_toml_parsers_3600_mutated_inputs() {
+    let mut rng = Xorshift64::new(0xE1FA_C0DE_7011_0003);
+
+    // 1. 1,200 mutated ELF64 inputs (600 EM_X86_64 + 600 EM_AARCH64)
+    let x86_seed = build_seed_elf64(
+        62,
+        &[
+            0xC5, 0xF4, 0x58, 0xC2, // vaddps (AVX)
+            0xC4, 0xE2, 0x71, 0xA8, 0xC2, // vfmadd213ps (FMA3)
+            0xC3, // ret
+        ],
+    );
+    let a64_seed = build_seed_elf64(
+        183,
+        &[
+            0x1F, 0x20, 0x03, 0xD5, // nop
+            0x1F, 0x24, 0x03, 0xD5, // bti c
+            0xC0, 0x03, 0x5F, 0xD6, // ret
+        ],
+    );
+
+    let opts_plain = AuditOptions::default();
+    let opts_sym = AuditOptions {
+        by_symbol: true,
+        ignore_ifunc: true,
+        ..AuditOptions::default()
+    };
+
+    let mut elf_ok = 0usize;
+    let mut elf_err = 0usize;
+    for case in 0..1_200usize {
+        let seed = if case < 600 { &x86_seed } else { &a64_seed };
+        let mutated = if case % 10 == 0 {
+            // Random garbage with valid ELF magic prefix
+            let mut g = vec![0x7F, b'E', b'L', b'F'];
+            let extra = rng.next_usize(128);
+            g.resize(4 + extra, 0);
+            rng.fill_bytes(&mut g[4..]);
+            g
+        } else {
+            mutate_bytes(seed, &mut rng)
+        };
+
+        match ElfBinary::parse(&mutated) {
+            Ok(_) => elf_ok += 1,
+            Err(_) => elf_err += 1,
+        }
+        let opts = if (case & 1) == 0 {
+            &opts_plain
+        } else {
+            &opts_sym
+        };
+        let _ = audit_input("fuzz.elf", &mutated, opts);
+    }
+    assert!(elf_ok > 0 && elf_err > 0, "ELF fuzz must hit Ok and Err");
+
+    // 2. 1,200 mutated Unix .a archive inputs (GNU, BSD, thin, and random)
+    let gnu_ar_seed = build_seed_gnu_archive(&x86_seed, &a64_seed);
+    let bsd_ar_seed = build_seed_bsd_archive(&x86_seed);
+    let thin_ar_seed = build_seed_thin_archive();
+
+    let mut ar_ok = 0usize;
+    let mut ar_err = 0usize;
+    for case in 0..1_200usize {
+        let mutated = match case % 4 {
+            0 => mutate_bytes(&gnu_ar_seed, &mut rng),
+            1 => mutate_bytes(&bsd_ar_seed, &mut rng),
+            2 => mutate_bytes(&thin_ar_seed, &mut rng),
+            _ => {
+                let mut g = Vec::from(*ARCHIVE_MAGIC);
+                let extra = rng.next_usize(160);
+                g.resize(8 + extra, 0);
+                rng.fill_bytes(&mut g[8..]);
+                g
+            }
+        };
+
+        match Archive::parse(&mutated) {
+            Ok(_) => ar_ok += 1,
+            Err(_) => ar_err += 1,
+        }
+        let _ = ThinArchive::parse(&mutated);
+        let _ = audit_input("fuzz.a", &mutated, &opts_plain);
+    }
+    assert!(ar_ok > 0 && ar_err > 0, "Archive fuzz must hit Ok and Err");
+
+    // 3. 1,200 mutated TOML policy config inputs (including multibyte UTF-8 and \uXXXX edges)
+    let valid_toml = "\u{feff}# policy seed\n\
+target = \"x86-64-v2\"\n\
+allow = [\"aes\", 'pclmulqdq']\n\
+forbid = [\"avx512f\"]\n\
+section = \".text\"\n\
+max_findings = 64\n\
+exclude = [\"*.debug\", \"tests/*\"]\n\
+ignore_ifunc = true\n\
+\n\
+[allow_symbols]\n\
+\"*_avx2\" = [\"avx\", \"avx2\"]\n\
+\"dispatch_*\" = \"*\"\n";
+
+    // Explicit regression cases for multibyte UTF-8 right after \u escape
+    for edge in [
+        "section = \"\\u€a\"\n",
+        "section = \"\\uab€\"\n",
+        "section = \"\\u🦀\"\n",
+        "section = \"\\u0041\"\n",
+        "section = \"\\uD800\"\n",
+        "section = \"\\u\"\n",
+    ] {
+        let _ = PolicyConfig::parse(edge);
+    }
+
+    const TOKENS: &[&str] = &[
+        "target",
+        "allow",
+        "forbid",
+        "section",
+        "max_findings",
+        "exclude",
+        "ignore_ifunc",
+        "[allow_symbols]",
+        "=",
+        "\"",
+        "'",
+        "[",
+        "]",
+        ",",
+        "#",
+        "\n",
+        "\r\n",
+        "true",
+        "false",
+        "x86-64-v3",
+        "neoverse-v2",
+        "avx2",
+        "arm-sve",
+        "\\u",
+        "\\n",
+        "\\",
+        "€",
+        "é",
+        "🦀",
+        "-42",
+        "1_000",
+        "99999999999999999999999999",
+        "*",
+    ];
+
+    let seed_chars: Vec<char> = valid_toml.chars().collect();
+    let mut toml_ok = 0usize;
+    let mut toml_err = 0usize;
+    for case in 0..1_200usize {
+        let candidate = if case < 700 {
+            // Mutate valid TOML at character boundaries
+            let mut chars = seed_chars.clone();
+            let edits = 1 + rng.next_usize(5);
+            for _ in 0..edits {
+                if chars.is_empty() {
+                    break;
+                }
+                let pos = rng.next_usize(chars.len());
+                match rng.next_u8() % 4 {
+                    0 => {
+                        chars.remove(pos);
+                    }
+                    1 => {
+                        let tok = TOKENS[rng.next_usize(TOKENS.len())];
+                        for (off, ch) in tok.chars().enumerate() {
+                            chars.insert(pos + off, ch);
+                        }
+                    }
+                    2 => {
+                        let ch = match rng.next_u8() % 8 {
+                            0 => '"',
+                            1 => '\'',
+                            2 => '\\',
+                            3 => '[',
+                            4 => ']',
+                            5 => '=',
+                            6 => '€',
+                            _ => '\n',
+                        };
+                        chars[pos] = ch;
+                    }
+                    _ => {
+                        let cut = rng.next_usize(chars.len());
+                        chars.truncate(cut);
+                    }
+                }
+            }
+            chars.into_iter().collect::<String>()
+        } else {
+            // Random token soup
+            let count = 1 + rng.next_usize(20);
+            let mut s = String::new();
+            for _ in 0..count {
+                s.push_str(TOKENS[rng.next_usize(TOKENS.len())]);
+                if (rng.next_u8() & 1) == 0 {
+                    s.push(' ');
+                }
+            }
+            s
+        };
+
+        match PolicyConfig::parse(&candidate) {
+            Ok(_) => toml_ok += 1,
+            Err(_) => toml_err += 1,
+        }
+    }
+    assert!(
+        toml_ok > 0 && toml_err > 0,
+        "TOML fuzz must hit both Ok and Err"
+    );
+}

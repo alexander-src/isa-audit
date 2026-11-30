@@ -60,6 +60,8 @@ jobs:
           stage="isa-audit-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "$stage"
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$stage/"
+          cargo run --quiet -- man --out "$stage/isa-audit.1"
+          test -s "$stage/isa-audit.1"
           cp README.md CHANGELOG.md LICENSE "$stage/"
           tar -czf "${stage}.tar.gz" "$stage"
       - name: Package Windows archive
@@ -69,6 +71,8 @@ jobs:
           $stage = "isa-audit-$env:GITHUB_REF_NAME-${{ matrix.target }}"
           New-Item -ItemType Directory -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$stage/"
+          cargo run --quiet -- man --out "$stage/isa-audit.1"
+          if (-not (Test-Path "$stage/isa-audit.1")) { throw "missing isa-audit.1" }
           Copy-Item README.md, CHANGELOG.md, LICENSE "$stage/"
           Compress-Archive -Path "$stage/*" -DestinationPath "$stage.zip"
       - uses: actions/upload-artifact@v4

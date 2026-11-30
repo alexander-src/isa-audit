@@ -41,6 +41,7 @@ jobs:
         run: |
           ./target/release/isa-audit scan ./target/release/isa-audit --format json > /dev/null
           ./target/release/isa-audit bench ./target/release/isa-audit --iterations 2 --format json > /dev/null
+          ./target/release/isa-audit man > /dev/null
 
   msrv:
     name: MSRV (Rust 1.75)
@@ -51,3 +52,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.75.0
       - name: Check MSRV compilation and tests
         run: cargo test --all-targets
+      - name: Check MSRV doc tests
+        run: cargo test --doc

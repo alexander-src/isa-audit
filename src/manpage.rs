@@ -1,0 +1,638 @@
+use std::fmt::Write as _;
+
+use crate::isa::{IsaFeature, TargetArch, TargetProfile};
+
+const MAN_DATE: &str = "2026-11-30";
+
+fn escape_roff(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    if s.starts_with('.') || s.starts_with('\'') {
+        out.push_str("\\&");
+    }
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\e"),
+            '-' => out.push_str("\\-"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn write_profile_list(out: &mut String, profiles: &[TargetProfile]) {
+    for &profile in profiles {
+        let aliases = profile.aliases();
+        let _ = writeln!(out, ".TP");
+        if aliases.is_empty() {
+            let _ = writeln!(out, ".B {}", escape_roff(profile.id()));
+        } else {
+            let joined = aliases
+                .iter()
+                .map(|a| escape_roff(a))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                out,
+                ".B {} \\fR(aliases: {})\\fP",
+                escape_roff(profile.id()),
+                joined
+            );
+        }
+        let _ = writeln!(out, "{}", escape_roff(profile.description()));
+    }
+}
+
+fn feature_ids_for_arch(arch: TargetArch) -> String {
+    IsaFeature::ALL
+        .iter()
+        .copied()
+        .filter(|f| f.arch() == arch)
+        .map(|f| escape_roff(f.id()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Renders the Unix `man(1)` roff manual page for `isa-audit`.
+pub fn render_manpage() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut out = String::with_capacity(12 * 1024);
+
+    let _ = writeln!(
+        out,
+        ".TH ISA\\-AUDIT 1 \"{MAN_DATE}\" \"isa\\-audit {}\" \"User Commands\"",
+        escape_roff(version)
+    );
+
+    // NAME
+    let _ = writeln!(out, ".SH NAME");
+    let _ = writeln!(
+        out,
+        "isa\\-audit \\- static x86\\-64 and AArch64 ELF64 binary and archive ISA feature auditor"
+    );
+
+    // SYNOPSIS
+    let _ = writeln!(out, ".SH SYNOPSIS");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B scan");
+    let _ = writeln!(out, "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIPATH\\fR...");
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B check");
+    let _ = writeln!(out, "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIPATH\\fR...");
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B diff");
+    let _ = writeln!(
+        out,
+        "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIBEFORE\\fR \\fIAFTER\\fR"
+    );
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B bench");
+    let _ = writeln!(
+        out,
+        "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIBINARY\\fR|\\fIARCHIVE.a\\fR"
+    );
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B profiles");
+    let _ = writeln!(out, "[\\fIOPTIONS\\fR]");
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B completions");
+    let _ = writeln!(
+        out,
+        "[\\fIOPTIONS\\fR] \\fBbash\\fR|\\fBzsh\\fR|\\fBfish\\fR"
+    );
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B man");
+    let _ = writeln!(out, "[\\fB\\-o\\fR|\\fB\\-\\-out\\fR \\fIFILE\\fR]");
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B help");
+    let _ = writeln!(out, "[\\fISUBCOMMAND\\fR]");
+
+    // DESCRIPTION
+    let _ = writeln!(out, ".SH DESCRIPTION");
+    let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(
+        out,
+        "statically decodes every executable instruction in x86\\-64 (EM_X86_64) and AArch64 (EM_AARCH64) ELF64 executables, shared objects, relocatable object files, Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
+    );
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "It inspects all \\fBSHF_EXECINSTR\\fR sections (falling back to executable \\fBPT_LOAD\\fR segments on section\\-header\\-stripped binaries), resynchronizes decoding at \\fBSTT_FUNC\\fR and \\fBSTT_GNU_IFUNC\\fR symbol boundaries, determines the minimum required CPU microarchitecture profile, and enforces target ISA policies or checks for ISA regressions in CI."
+    );
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "All value\\-taking long flags accept both \\fB\\-\\-flag VALUE\\fR and \\fB\\-\\-flag=VALUE\\fR syntax. Pass \\fB\\-\\-\\fR to end option parsing before paths starting with a hyphen."
+    );
+
+    // SUBCOMMANDS
+    let _ = writeln!(out, ".SH SUBCOMMANDS");
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B scan");
+    let _ = writeln!(
+        out,
+        "Audit one or more ELF64 binaries, \\&.a archives, or directories and report detected ISA extensions, minimum required CPU profile, and optional per\\-symbol breakdown. Always exits 0 on valid input."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B check");
+    let _ = writeln!(
+        out,
+        "Audit one or more targets against a microarchitecture profile (\\fB\\-\\-target\\fR), explicit forbidden feature list (\\fB\\-\\-forbid\\fR), or TOML policy file (\\fB\\-\\-config\\fR). Exits 1 if any non\\-suppressed forbidden instruction is found."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B diff");
+    let _ = writeln!(
+        out,
+        "Compare ISA feature usage between two binaries, two \\&.a archives, or two directories (with \\fB\\-r\\fR). Reports added and removed ISA extensions, optionally attributed by symbol (\\fB\\-\\-by\\-symbol\\fR) and filtered by expected additions (\\fB\\-\\-ignore\\fR). With \\fB\\-\\-fail\\-on\\-regression\\fR, exits 1 when non\\-ignored extensions are added."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B bench");
+    let _ = writeln!(
+        out,
+        "Benchmark single\\-threaded decoding throughput (MiB/s and million instructions per second) over an ELF64 binary or \\&.a archive."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B profiles");
+    let _ = writeln!(
+        out,
+        "List all built\\-in x86\\-64 and AArch64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, or markdown format."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B completions");
+    let _ = writeln!(
+        out,
+        "Generate a shell tab\\-completion script for \\fBbash\\fR, \\fBzsh\\fR, or \\fBfish\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B man");
+    let _ = writeln!(
+        out,
+        "Generate this Unix \\fBman\\fR(1) roff manual page to stdout or to a file specified with \\fB\\-o\\fR/\\fB\\-\\-out\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B help");
+    let _ = writeln!(
+        out,
+        "Display top\\-level usage summary or detailed help for a specific subcommand."
+    );
+
+    // OPTIONS
+    let _ = writeln!(out, ".SH OPTIONS");
+
+    let _ = writeln!(out, ".SS Policy and Filtering Options");
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-c \", \" \\-\\-config \" \" \\fIFILE\\fR");
+    let _ = writeln!(
+        out,
+        "Load policy and directory\\-walk defaults from a TOML configuration file (\\fBscan\\fR, \\fBcheck\\fR). CLI flags override config values; \\fB\\-\\-allow\\-symbol\\fR and \\fB\\-\\-exclude\\fR append to config lists."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-t \", \" \\-\\-target \" \" \\fIPROFILE\\fR");
+    let _ = writeln!(
+        out,
+        "Enforce a built\\-in x86\\-64 or AArch64 microarchitecture profile (\\fBscan\\fR, \\fBcheck\\fR). Architecture mismatches between the target profile and scanned binaries fail with exit status 2."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-allow \" FEAT,...\"");
+    let _ = writeln!(
+        out,
+        "Permit comma\\-separated ISA features or group aliases on top of \\fB\\-\\-target\\fR (\\fBcheck\\fR only, repeatable)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-forbid \" FEAT,...\"");
+    let _ = writeln!(
+        out,
+        "Explicitly forbid comma\\-separated ISA features or group aliases (\\fBscan\\fR, \\fBcheck\\fR, repeatable). CLI \\fB\\-\\-forbid\\fR always takes precedence over \\fB\\-\\-allow\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-allow\\-symbol \" GLOB[=FEAT,...]\"");
+    let _ = writeln!(
+        out,
+        "Suppress violations inside functions whose symbol name matches \\fIGLOB\\fR (supports \\fB*\\fR and \\fB?\\fR, repeatable; \\fBscan\\fR, \\fBcheck\\fR). Without \\fB=FEAT,...\\fR, all extensions are exempted in matching symbols; with \\fB=FEAT,...\\fR, only the listed features are exempted while other forbidden features still fail."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-ignore\\-ifunc");
+    let _ = writeln!(
+        out,
+        "Suppress policy violations located inside \\fBSTT_GNU_IFUNC\\fR symbols (\\fBscan\\fR, \\fBcheck\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-ignore \" FEAT,...\"");
+    let _ = writeln!(
+        out,
+        "Exclude expected newly added ISA features from regression failures in \\fBdiff\\fR (repeatable, comma\\-separated). Unignored additions still trigger exit code 1 under \\fB\\-\\-fail\\-on\\-regression\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-s \", \" \\-\\-section \" \" \\fINAME\\fR");
+    let _ = writeln!(
+        out,
+        "Audit, diff, or benchmark only the executable section named \\fINAME\\fR (for example, \\fB\\&.text\\fR). Returns exit status 2 if the section does not exist."
+    );
+
+    let _ = writeln!(out, ".SS Directory Traversal and Control Options");
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-r \", \" \\-\\-recursive");
+    let _ = writeln!(
+        out,
+        "Recursively traverse directory arguments (\\fBscan\\fR, \\fBcheck\\fR, \\fBdiff\\fR). Symbolic links are skipped intentionally to prevent cycles and duplicate scans."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-exclude \" GLOB\"");
+    let _ = writeln!(
+        out,
+        "Exclude directory entries whose relative path or filename matches \\fIGLOB\\fR (supports \\fB*\\fR, \\fB?\\fR, and \\fB**\\fR; repeatable across \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-fail\\-fast");
+    let _ = writeln!(
+        out,
+        "Stop batch \\fBcheck\\fR execution immediately after the first failing target file."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-fail\\-on\\-regression");
+    let _ = writeln!(
+        out,
+        "Exit with status 1 in \\fBdiff\\fR if \\fIAFTER\\fR introduces any non\\-ignored ISA extension absent from \\fIBEFORE\\fR."
+    );
+
+    let _ = writeln!(out, ".SS Output and Diagnostic Options");
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-f \", \" \\-\\-format \" \" \\fIFORMAT\\fR");
+    let _ = writeln!(
+        out,
+        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), and \\fBgithub\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-o \", \" \\-\\-out \" \" \\fIFILE\\fR");
+    let _ = writeln!(
+        out,
+        "Write rendered output to \\fIFILE\\fR instead of stdout (supported by all output\\-producing subcommands)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-q \", \" \\-\\-quiet");
+    let _ = writeln!(
+        out,
+        "Suppress stdout when exit status is 0 (\\fBscan\\fR, \\fBcheck\\fR, \\fBdiff\\fR). Output is still emitted on failure (exit 1) or when \\fB\\-\\-out\\fR is set."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-by\\-symbol");
+    let _ = writeln!(
+        out,
+        "Group non\\-baseline ISA features by function symbol in \\fBscan\\fR and \\fBcheck\\fR (single\\-file and batch), or attribute added and removed features to ELF symbols in \\fBdiff\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-max\\-findings \" N\"");
+    let _ = writeln!(
+        out,
+        "Maximum number of detailed violation records retained per binary (default: 50; \\fBscan\\fR, \\fBcheck\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-top \" N\"");
+    let _ = writeln!(
+        out,
+        "Maximum findings or symbols displayed in \\fBtext\\fR and \\fBmarkdown\\fR output (default: 25; \\fBscan\\fR, \\fBcheck\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-n \", \" \\-\\-iterations \" \" \\fIN\\fR");
+    let _ = writeln!(
+        out,
+        "Number of timed decode passes in \\fBbench\\fR (default: 50)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-h \", \" \\-\\-help");
+    let _ = writeln!(out, "Print usage help and exit 0.");
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR \\-V \", \" \\-\\-version");
+    let _ = writeln!(out, "Print program version and exit 0.");
+
+    // ARCHITECTURES AND PROFILES
+    let _ = writeln!(out, ".SH ARCHITECTURES AND PROFILES");
+    let _ = writeln!(
+        out,
+        "\\fBisa\\-audit\\fR supports 61 ISA feature variants (44 x86\\-64 and 17 AArch64, including baselines) and 15 built\\-in microarchitecture profiles (9 x86\\-64 and 6 AArch64)."
+    );
+
+    let _ = writeln!(out, ".SS x86\\-64 Profiles");
+    write_profile_list(&mut out, TargetProfile::X86_64_ALL);
+
+    let _ = writeln!(out, ".SS AArch64 Profiles");
+    write_profile_list(&mut out, TargetProfile::AARCH64_ALL);
+
+    let _ = writeln!(out, ".SS Tracked ISA Features and Group Aliases");
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B x86\\-64 features");
+    let _ = writeln!(out, "{}", feature_ids_for_arch(TargetArch::X86_64));
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B AArch64 features");
+    let _ = writeln!(out, "{}", feature_ids_for_arch(TargetArch::AArch64));
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B Group aliases");
+    let _ = writeln!(
+        out,
+        "\\fBavx512\\fR expands all 13 AVX\\-512 variants; \\fBavx512\\-v4\\fR expands \\fBavx512f\\fR, \\fBavx512vl\\fR, \\fBavx512bw\\fR, \\fBavx512dq\\fR, and \\fBavx512cd\\fR; \\fBbmi\\fR expands \\fBbmi1\\fR and \\fBbmi2\\fR."
+    );
+
+    // OUTPUT FORMATS
+    let _ = writeln!(out, ".SH OUTPUT FORMATS");
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B text");
+    let _ = writeln!(
+        out,
+        "Human\\-readable summary table with feature counts, violation locations, and optional per\\-symbol breakdown."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B json");
+    let _ = writeln!(
+        out,
+        "Structured RFC 8259 JSON report suitable for programmatic checks and dashboards."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B sarif");
+    let _ = writeln!(
+        out,
+        "SARIF 2.1.0 log with \\fBtool.driver.rules\\fR, \\fBruleIndex\\fR, and \\fBinvocations\\fR for GitHub Code Scanning."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BR markdown \" (alias \" md \")\"");
+    let _ = writeln!(
+        out,
+        "GitHub\\-flavored Markdown tables formatted for pull request comments and \\fB$GITHUB_STEP_SUMMARY\\fR."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B github");
+    let _ = writeln!(
+        out,
+        "GitHub Actions workflow command annotations (\\fB::error\\fR and \\fB::notice\\fR)."
+    );
+
+    // CONFIGURATION FILE
+    let _ = writeln!(out, ".SH CONFIGURATION FILE");
+    let _ = writeln!(
+        out,
+        "Pass \\fB\\-c isa\\-audit.toml\\fR (or \\fB\\-\\-config\\fR) to \\fBscan\\fR or \\fBcheck\\fR to load repository\\-wide ISA policy defaults. Supported top\\-level keys are \\fBtarget\\fR, \\fBallow\\fR, \\fBforbid\\fR, \\fBsection\\fR, \\fBmax_findings\\fR, \\fBexclude\\fR, and \\fBignore_ifunc\\fR, plus the optional \\fB[allow_symbols]\\fR table:"
+    );
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(out, "target = \"x86\\-64\\-v2\"");
+    let _ = writeln!(out, "allow = [\"aes\", \"pclmulqdq\"]");
+    let _ = writeln!(out, "forbid = [\"avx512\"]");
+    let _ = writeln!(out, "section = \".text\"");
+    let _ = writeln!(out, "max_findings = 100");
+    let _ = writeln!(out, "exclude = [\"*.debug\", \"tests/*\"]");
+    let _ = writeln!(out, "ignore_ifunc = true");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[allow_symbols]");
+    let _ = writeln!(out, "\"*_avx2\" = [\"avx\", \"avx2\", \"fma3\"]");
+    let _ = writeln!(out, "\"dispatch_*\" = \"*\"");
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+
+    // EXIT STATUS
+    let _ = writeln!(out, ".SH EXIT STATUS");
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B 0");
+    let _ = writeln!(
+        out,
+        "Scan succeeded, binary complies with the configured ISA policy, or diff found no unignored ISA regression."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B 1");
+    let _ = writeln!(
+        out,
+        "Policy check detected forbidden instructions, or \\fBdiff \\-\\-fail\\-on\\-regression\\fR detected newly introduced non\\-ignored ISA extensions."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B 2");
+    let _ = writeln!(
+        out,
+        "Invalid CLI arguments, TOML configuration error, target architecture mismatch, I/O error, unmatched \\fB\\-\\-section\\fR, or malformed ELF/archive input."
+    );
+
+    // EXAMPLES
+    let _ = writeln!(out, ".SH EXAMPLES");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Audit a binary with per\\-symbol extension attribution:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(out, "isa\\-audit scan ./build/app \\-\\-by\\-symbol");
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Enforce an AWS Graviton3 (Neoverse V1) policy on an AArch64 artifact tree:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit check \\-r ./dist/arm64/ \\-\\-target graviton3 \\-\\-exclude \"*.debug\" \\-\\-fail\\-fast"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Check an x86\\-64 binary with a policy file and scoped runtime\\-dispatch allowlisting:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit check \\-c isa\\-audit.toml \\-\\-ignore\\-ifunc \\-\\-allow\\-symbol \"*_avx2=avx,avx2\" ./build/app"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Recursively diff two release directories while ignoring an intentional AVX2 upgrade:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit diff \\-r ./release\\-old ./release\\-new \\-\\-by\\-symbol \\-\\-ignore avx2 \\-\\-fail\\-on\\-regression"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(out, "Generate and save the manual page to disk:");
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(out, "isa\\-audit man \\-\\-out isa\\-audit.1");
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+
+    // SEE ALSO
+    let _ = writeln!(out, ".SH SEE ALSO");
+    let _ = writeln!(out, ".BR readelf (1),");
+    let _ = writeln!(out, ".BR objdump (1),");
+    let _ = writeln!(out, ".BR ar (1)");
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manpage_includes_required_sections_subcommands_profiles_features_and_flags() {
+        let page = render_manpage();
+        assert!(page.contains(env!("CARGO_PKG_VERSION")));
+        assert!(!page.contains('\u{2014}'), "em dash not allowed in manpage");
+        assert!(!page.contains('\u{2013}'), "en dash not allowed in manpage");
+
+        for section in [
+            ".SH NAME",
+            ".SH SYNOPSIS",
+            ".SH DESCRIPTION",
+            ".SH SUBCOMMANDS",
+            ".SH OPTIONS",
+            ".SH ARCHITECTURES AND PROFILES",
+            ".SH OUTPUT FORMATS",
+            ".SH CONFIGURATION FILE",
+            ".SH EXIT STATUS",
+            ".SH EXAMPLES",
+            ".SH SEE ALSO",
+        ] {
+            assert!(page.contains(section), "missing manpage section {section}");
+        }
+
+        for sub in [
+            ".B scan",
+            ".B check",
+            ".B diff",
+            ".B bench",
+            ".B profiles",
+            ".B completions",
+            ".B man",
+            ".B help",
+        ] {
+            assert!(page.contains(sub), "missing subcommand {sub}");
+        }
+
+        for &profile in TargetProfile::ALL {
+            let escaped = escape_roff(profile.id());
+            assert!(
+                page.contains(&escaped),
+                "manpage missing profile '{}'",
+                profile.id()
+            );
+        }
+
+        for &feat in IsaFeature::ALL {
+            let escaped = escape_roff(feat.id());
+            assert!(
+                page.contains(&escaped),
+                "manpage missing feature '{}'",
+                feat.id()
+            );
+        }
+
+        for flag in [
+            "\\-\\-config",
+            "\\-\\-allow\\-symbol",
+            "\\-\\-ignore\\-ifunc",
+            "\\-\\-ignore",
+            "\\-\\-by\\-symbol",
+            "\\-\\-recursive",
+            "\\-\\-exclude",
+            "\\-\\-fail\\-fast",
+            "\\-\\-fail\\-on\\-regression",
+            "\\-\\-format",
+            "\\-\\-out",
+            "sarif",
+            "markdown",
+            "github",
+            "json",
+            "text",
+        ] {
+            assert!(page.contains(flag), "manpage missing '{flag}'");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manpage_passes_groff_strict_warning_check_when_installed() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let has_groff = Command::new("groff")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !has_groff {
+            return;
+        }
+
+        let page = render_manpage();
+        let mut child = Command::new("groff")
+            .args(["-Tutf8", "-man", "-ww", "-z"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn groff");
+        child
+            .stdin
+            .as_mut()
+            .expect("groff stdin")
+            .write_all(page.as_bytes())
+            .expect("write manpage to groff");
+        let output = child.wait_with_output().expect("wait groff");
+        assert!(
+            output.status.success(),
+            "groff exited non-zero: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "groff emitted warnings:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

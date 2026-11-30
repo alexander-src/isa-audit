@@ -1,59 +1,95 @@
 # isa-audit
 
-Static x86-64 ELF64 instruction auditor written in safe Rust with zero dependencies.
+Static x86-64 and AArch64 ELF64 instruction auditor written in safe Rust with zero dependencies.
 
 ![demo](assets/demo.png)
 
 ## Why
 
-A single stray `FMA3`, `AVX2`, or post-Skylake-X `AVX-512` instruction inside a rarely hit error path crashes older x86-64 CPUs with `SIGILL` in production. Running tests only exercises code paths that actually execute.
+A single stray `FMA3`, `AVX2`, `AVX-512`, or `ARM-SVE` instruction inside a rarely hit error path crashes older CPUs with `SIGILL` in production. Running tests only exercises code paths that actually execute.
 
-`isa-audit` scans every executable ELF section (`SHF_EXECINSTR`, with `PT_LOAD` fallback on section-stripped binaries) across ELF64 executables, shared objects, `.o` object files, Unix `ar` (`.a` and GNU thin `!<thin>`) archives, and directory trees (`-r`), resyncs at `STT_FUNC` and `STT_GNU_IFUNC` symbol boundaries, decodes legacy, REX, VEX, and EVEX encodings, and prints the exact file, archive member, virtual address, symbol offset, and raw bytes of any forbidden instruction.
+`isa-audit` scans every executable ELF section (`SHF_EXECINSTR`, with `PT_LOAD` fallback on section-stripped binaries) across x86-64 (`EM_X86_64`) and AArch64 (`EM_AARCH64`) ELF64 executables, shared objects, `.o` object files, Unix `ar` (`.a` and GNU thin `!<thin>`) archives, and directory trees (`-r`). It resyncs at `STT_FUNC` and `STT_GNU_IFUNC` symbol boundaries and reports the exact file, archive member, virtual address, symbol offset, and raw bytes of any forbidden instruction.
 
 ## Usage
 
-Grab a prebuilt binary from [Releases](https://github.com/alexander-src/isa-audit/releases), or build from source (`cargo build --release`, ~1s offline):
+Grab a prebuilt binary (with bundled `isa-audit.1` manpage) from [Releases](https://github.com/alexander-src/isa-audit/releases), or build from source (`cargo build --release`, ~1s offline):
 
 ```bash
-# Inspect ISA extensions in a binary, .a archive, or directory tree
+# Inspect ISA extensions in an x86-64 or AArch64 binary, .a archive, or directory tree
 isa-audit scan /path/to/binary --by-symbol
-isa-audit scan -r ./build/ --format json
+isa-audit scan -r ./build/ --exclude "*.debug" --format json
 
-# Fail CI if any instruction exceeds a target profile (with optional --allow exceptions)
+# Fail CI if any instruction exceeds an x86-64 or AArch64 target profile
 isa-audit check ./build/app --target avx-no-fma
 isa-audit check ./build/app --target x86-64-v2 --allow aes,pclmulqdq
-isa-audit check -r -q ./build/ --target icelake --format github
+isa-audit check -r ./dist/arm64/ --target graviton3 --fail-fast --format github
 
-# Fail CI if a new build introduces ISA extensions absent from the old build
-isa-audit diff ./build/before.elf ./build/after.elf --fail-on-regression
-isa-audit diff ./build/before.elf ./build/after.elf --format markdown --out summary.md
+# Load repository policy from TOML and exempt runtime-dispatched symbols or IFUNCs
+isa-audit check -c isa-audit.toml --ignore-ifunc --allow-symbol "*_avx2=avx,avx2" ./build/app
+
+# Fail CI if a new build or release directory introduces unexpected ISA extensions
+isa-audit diff ./build/before.elf ./build/after.elf --by-symbol --fail-on-regression
+isa-audit diff -r ./release-old/ ./release-new/ --ignore avx2 --format markdown --out diff.md
 isa-audit diff ./build/before.elf ./build/after.elf --format sarif --out diff.sarif --fail-on-regression
 
 # Emit GitHub Code Scanning SARIF or benchmark decode throughput as JSON
 isa-audit check ./build/app --forbid fma3,avx2,avx512 --format sarif --out isa.sarif
 isa-audit bench ./build/app --iterations 50 --section .text --format json
 
-# Inspect built-in profiles or generate shell completions (bash, zsh, fish)
+# Inspect built-in profiles, generate shell completions, or emit the Unix manpage
 isa-audit profiles --format markdown
 isa-audit completions bash --out /etc/bash_completion.d/isa-audit
+isa-audit man --out /usr/local/share/man/man1/isa-audit.1
 ```
 
-Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, I/O, archive, or malformed ELF error.
+Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, architecture mismatch, I/O, archive, or malformed ELF error.
+
+## Configuration
+
+Pass `-c isa-audit.toml` (or `--config`) to `scan` or `check` to keep policy rules in version control. CLI flags override config scalar values (`target`, `section`, `max_findings`) and append to `allow_symbols` and `exclude`.
+
+```toml
+target = "x86-64-v2"
+allow = ["aes", "pclmulqdq"]
+forbid = ["avx512"]
+section = ".text"
+max_findings = 100
+exclude = ["*.debug", "tests/*"]
+ignore_ifunc = true
+
+[allow_symbols]
+"*_avx2" = ["avx", "avx2", "fma3"]
+"dispatch_*" = "*"
+```
 
 ## Profiles
+
+### x86-64
 
 | Profile | Aliases | Allowed Extensions |
 | :--- | :--- | :--- |
 | `x86-64-v1` | `x86-64`, `v1`, `baseline` | Baseline SSE, SSE2 |
-| `x86-64-v2` | `v2` | v1 + SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT |
+| `x86-64-v2` | `v2` | v1 + SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B |
 | `avx-no-fma` | `avx`, `sandybridge` | v2 + AVX, AES-NI, PCLMULQDQ |
 | `x86-64-v3` | `v3` | v2 + AVX, AVX2, FMA3, BMI1, BMI2, F16C, LZCNT, MOVBE, AES-NI, PCLMULQDQ |
-| `x86-64-v4` | `v4` | v3 + AVX-512F, VL, BW, DQ |
-| `icelake` | `icelake-server` | v4 + VAES, VPCLMULQDQ, SHA, RDPID, RDRAND, RDSEED, ADX, GFNI, AVX-512 VNNI/VBMI/BITALG/VPOPCNTDQ/IFMA |
+| `x86-64-v4` | `v4` | v3 + AVX-512F, VL, BW, DQ, CD |
+| `icelake` | `icelake-server` | v4 + VAES, VPCLMULQDQ, SHA, RDPID, RDRAND, RDSEED, ADX, FSGSBASE, GFNI, AVX-512 VNNI/VBMI/VBMI2/BITALG/VPOPCNTDQ/IFMA |
 | `zen4` | `genoa` | icelake + AVX-512BF16 |
-| `sapphirerapids` | `emeraldrapids` | zen4 + AVX-VNNI, AVX-512FP16 |
+| `zen5` | `turin` | zen4 + AVX-VNNI |
+| `sapphirerapids` | `emeraldrapids` | zen5 + AVX-512FP16 |
 
-`isa-audit` tracks 36 ISA feature variants in total. In `--allow` and `--forbid`, `avx512` expands all 11 AVX-512 variants and `avx512-v4` expands only `avx512f`, `avx512vl`, `avx512bw`, and `avx512dq`.
+### AArch64
+
+| Profile | Aliases | Allowed Extensions |
+| :--- | :--- | :--- |
+| `armv8.0-a` | `armv8-a`, `cortex-a53` | Baseline ARMv8.0-A (NEON/FP) |
+| `armv8.1-a` | | armv8.0-a + CRC32, LSE, RDM |
+| `armv8.2-a` | `neoverse-n1`, `graviton2` | armv8.1-a + AES, PMULL, SHA2, FP16, DOTPROD, RCPC |
+| `armv8.4-a` | | armv8.2-a + SHA3, PAUTH |
+| `neoverse-v1` | `graviton3` | armv8.4-a + BF16, I8MM, SVE |
+| `neoverse-v2` | `graviton4` | neoverse-v1 + BTI, SVE2 |
+
+`isa-audit` tracks 61 ISA feature variants across x86-64 (44) and AArch64 (17). In `--allow`, `--forbid`, and `--ignore`, `avx512` expands all 13 AVX-512 variants, `avx512-v4` expands `avx512f`, `avx512vl`, `avx512bw`, `avx512dq`, and `avx512cd`, and `bmi` expands `bmi1` and `bmi2`.
 
 ## Speed
 
@@ -66,8 +102,8 @@ Single-threaded release build on Linux x86-64 (50 iterations, 0 recovery steps):
 
 - Static scan only: cannot inspect JITed, encrypted, or self-modifying code.
 - Inline data tables placed inside `.text` without symbol markers can trigger byte-step resynchronization.
-- Recursive directory walks (`-r`) intentionally skip symbolic links to avoid symlink loops and duplicate scans.
-- x86-64 ELF64 and Unix `ar` (`.a`, including GNU thin `!<thin>`) archives only (no PE, Mach-O, or ARM64 yet).
+- Recursive directory walks (`-r`) skip symbolic links to avoid symlink loops and duplicate scans.
+- Supports x86-64 and AArch64 ELF64 binaries and Unix `ar` (`.a`, including GNU thin `!<thin>`) archives only (no PE or Mach-O yet).
 
 ## License
 
