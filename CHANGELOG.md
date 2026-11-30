@@ -2,6 +2,18 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.11.0] - 2026-11-30
+
+### Scan/check RFC 4180 CSV export and static archive member filtering
+- Added strict RFC 4180 `--format csv` support to `isa-audit scan` and `isa-audit check` (single-file and `-r` recursive batches, `render_csv` / `render_batch_csv`), emitting 10 deterministic columns (`path`, `arch`, `container`, `profile`, `status`, `min_profile`, `total_insns`, `non_baseline_insns`, `features`, `violation_count`) with exact container tracking (`elf64`, `macho64`, `macho-fat`, `pe32+`, `coff64`, `archive`, `thin-archive`) for DuckDB, pandas, and spreadsheet ingestion (#36).
+- Added repeatable `--member <GLOB>` and `--exclude-member <GLOB>` archive member filtering across `scan`, `check`, and `matrix` (with `--exclude-member` taking precedence and empty globs rejected with exit code 2), matching both normalized full paths and basenames across Unix `.a` (standard and thin `!<thin>`) and Windows COFF64 `.lib` static archives before decoding (#36).
+- Wired CSV audit formats and archive member filters into CLI help, all 4 shell completions (`bash`, `zsh`, `fish`, `powershell`), `isa-audit man` (verified with zero `groff 1.23` line-wrap warnings), `README.md`, and integration tests (`tests/scan_csv_and_member_filter.rs`) (#36).
+
+### Fleet-wide summary and minimum-profile histogram (`--summary`)
+- Added `isa-audit scan --summary` and `isa-audit check --summary` (`src/summary.rs`) aggregating single-file or recursive directory sweeps into total binary and pass/fail counts, total and non-baseline instruction totals, architecture and container breakdowns, a minimum-profile histogram (sorted descending by binary count with alphabetical tie-break), and non-baseline ISA feature frequency ranking respecting `--top <N>` (#37).
+- Added `text`, strict RFC 8259 `json` (`"mode": "summary"` with `"truncated_features"`), `markdown`, and strict RFC 4180 `csv` (`section,key,count,instructions`) summary renderers while preserving exit code `1` on policy violations in `check` and rejecting unsupported formats (`sarif`, `github`, `html`, `junit`) with exit code `2` (#37).
+- Wired `--summary` into CLI help, all 4 shell completions (`bash`, `zsh`, `fish`, `powershell`), `isa-audit man`, `README.md`, and unit/CLI integration tests (`tests/fleet_summary.rs`) (#37).
+
 ## [0.10.0] - 2026-11-30
 
 ### Starter policy generator, RFC 4180 CSV matrix, and adversarial fuzzing
