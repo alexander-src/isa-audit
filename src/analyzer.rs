@@ -14,6 +14,7 @@ use crate::macho::{
     is_fat_header_magic, is_macho64, is_macho_magic, parse_macho64, FatBinary, MachOError,
 };
 use crate::pe::{is_coff64_object, is_pe_magic, parse_coff64_object, parse_pe32plus};
+use crate::walk::path_glob_match;
 
 const _: () = assert!(IsaFeature::COUNT <= 128);
 
@@ -169,6 +170,12 @@ pub struct AuditOptions {
     pub show_bytes: bool,
     /// Maximum number of sample instruction sites retained per non-baseline ISA feature (default: 5).
     pub max_samples: usize,
+    /// Repeatable glob patterns restricting static archive scanning to matching member names.
+    pub include_members: Vec<String>,
+    /// Repeatable glob patterns excluding matching static archive member names.
+    pub exclude_members: Vec<String>,
+    /// Optional target profile label recorded for structured policy reports (e.g. `--target x86-64-v3`).
+    pub target_profile: Option<String>,
 }
 
 impl AuditOptions {
@@ -198,6 +205,9 @@ impl Default for AuditOptions {
             show_offsets: false,
             show_bytes: false,
             max_samples: 5,
+            include_members: Vec::new(),
+            exclude_members: Vec::new(),
+            target_profile: None,
         }
     }
 }
@@ -258,6 +268,8 @@ pub struct SymbolSummary {
 pub struct AuditReport {
     pub path: String,
     pub arch: TargetArch,
+    pub container: &'static str,
+    pub target_profile: Option<String>,
     pub members_scanned: Vec<String>,
     pub sections_scanned: Vec<SectionSummary>,
     pub total_bytes_scanned: usize,
@@ -446,9 +458,43 @@ fn ensure_arch_matches(path: &str, arch: TargetArch, opts: &AuditOptions) -> Res
     Ok(())
 }
 
+fn member_matches_glob(pattern: &str, member_name: &str) -> bool {
+    if path_glob_match(pattern, member_name) {
+        return true;
+    }
+    if !pattern.contains('/') && !pattern.contains('\\') {
+        let basename = member_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(member_name);
+        return path_glob_match(pattern, basename);
+    }
+    false
+}
+
+fn member_selected(member_name: &str, opts: &AuditOptions) -> bool {
+    if !opts.include_members.is_empty()
+        && !opts
+            .include_members
+            .iter()
+            .any(|pat| member_matches_glob(pat, member_name))
+    {
+        return false;
+    }
+    if opts
+        .exclude_members
+        .iter()
+        .any(|pat| member_matches_glob(pat, member_name))
+    {
+        return false;
+    }
+    true
+}
+
 fn audit_binary_inner(
     path: impl Into<String>,
     elf: &ElfBinary<'_>,
+    container: &'static str,
     opts: &AuditOptions,
     track_suppressed: bool,
 ) -> (AuditReport, BTreeMap<IsaFeature, u64>) {
@@ -469,6 +515,8 @@ fn audit_binary_inner(
     let report = AuditReport {
         path: path.into(),
         arch: elf.arch,
+        container,
+        target_profile: opts.target_profile.clone(),
         members_scanned: Vec::new(),
         sections_scanned: acc.sections_scanned,
         total_bytes_scanned: acc.total_bytes_scanned,
@@ -495,7 +543,7 @@ pub fn audit_binary(
     elf: &ElfBinary<'_>,
     opts: &AuditOptions,
 ) -> AuditReport {
-    audit_binary_inner(path, elf, opts, false).0
+    audit_binary_inner(path, elf, "elf64", opts, false).0
 }
 
 fn ensure_section_filter_matched(
@@ -524,6 +572,7 @@ fn ensure_section_filter_matched(
 fn audit_archive_inner(
     path: impl Into<String>,
     archive: &Archive<'_>,
+    container: &'static str,
     opts: &AuditOptions,
     track_suppressed: bool,
 ) -> Result<(AuditReport, BTreeMap<IsaFeature, u64>), String> {
@@ -534,6 +583,9 @@ fn audit_archive_inner(
     let mut acc = ScanAccumulator::new(track_suppressed);
 
     for member in &archive.members {
+        if !member_selected(&member.name, opts) {
+            continue;
+        }
         let elf = if member.data.starts_with(b"\x7fELF") {
             ElfBinary::parse(member.data).map_err(|e| {
                 format!(
@@ -595,6 +647,8 @@ fn audit_archive_inner(
     let report = AuditReport {
         path: path_str,
         arch: resolved_arch,
+        container,
+        target_profile: opts.target_profile.clone(),
         members_scanned,
         sections_scanned: acc.sections_scanned,
         total_bytes_scanned: acc.total_bytes_scanned,
@@ -622,7 +676,7 @@ pub fn audit_archive(
     archive: &Archive<'_>,
     opts: &AuditOptions,
 ) -> Result<AuditReport, String> {
-    Ok(audit_archive_inner(path, archive, opts, false)?.0)
+    Ok(audit_archive_inner(path, archive, "archive", opts, false)?.0)
 }
 
 fn audit_input_multi_inner(
@@ -638,6 +692,7 @@ fn audit_input_multi_inner(
         return Ok(vec![audit_archive_inner(
             path_str,
             &archive,
+            "archive",
             opts,
             track_suppressed,
         )?]);
@@ -692,6 +747,11 @@ fn audit_input_multi_inner(
                             err
                         }
                     })?;
+            if !is_archive(slice.bytes) {
+                for (rep, _) in &mut slice_reports {
+                    rep.container = "macho-fat";
+                }
+            }
             if slice.offset > 0 && !is_archive(slice.bytes) {
                 for (rep, _) in &mut slice_reports {
                     for f in &mut rep.findings {
@@ -714,7 +774,8 @@ fn audit_input_multi_inner(
         let macho =
             parse_macho64(raw).map_err(|e| format!("failed to parse Mach-O '{path_str}': {e}"))?;
         ensure_arch_matches(&path_str, macho.arch, opts)?;
-        let (report, sup) = audit_binary_inner(path_str.clone(), &macho, opts, track_suppressed);
+        let (report, sup) =
+            audit_binary_inner(path_str.clone(), &macho, "macho64", opts, track_suppressed);
         let available_sections: BTreeSet<String> =
             macho.exec_sections.iter().map(|s| s.name.clone()).collect();
         ensure_section_filter_matched(
@@ -729,7 +790,8 @@ fn audit_input_multi_inner(
         let pe =
             parse_pe32plus(raw).map_err(|e| format!("failed to parse PE '{path_str}': {e}"))?;
         ensure_arch_matches(&path_str, pe.arch, opts)?;
-        let (report, sup) = audit_binary_inner(path_str.clone(), &pe, opts, track_suppressed);
+        let (report, sup) =
+            audit_binary_inner(path_str.clone(), &pe, "pe32+", opts, track_suppressed);
         let available_sections: BTreeSet<String> =
             pe.exec_sections.iter().map(|s| s.name.clone()).collect();
         ensure_section_filter_matched(
@@ -744,7 +806,8 @@ fn audit_input_multi_inner(
         let obj = parse_coff64_object(raw)
             .map_err(|e| format!("failed to parse COFF object '{path_str}': {e}"))?;
         ensure_arch_matches(&path_str, obj.arch, opts)?;
-        let (report, sup) = audit_binary_inner(path_str.clone(), &obj, opts, track_suppressed);
+        let (report, sup) =
+            audit_binary_inner(path_str.clone(), &obj, "coff64", opts, track_suppressed);
         let available_sections: BTreeSet<String> =
             obj.exec_sections.iter().map(|s| s.name.clone()).collect();
         ensure_section_filter_matched(
@@ -759,7 +822,7 @@ fn audit_input_multi_inner(
     let elf =
         ElfBinary::parse(raw).map_err(|e| format!("failed to parse ELF '{path_str}': {e}"))?;
     ensure_arch_matches(&path_str, elf.arch, opts)?;
-    let (report, sup) = audit_binary_inner(path_str.clone(), &elf, opts, track_suppressed);
+    let (report, sup) = audit_binary_inner(path_str.clone(), &elf, "elf64", opts, track_suppressed);
     let available_sections: BTreeSet<String> =
         elf.exec_sections.iter().map(|s| s.name.clone()).collect();
     ensure_section_filter_matched(
@@ -858,8 +921,13 @@ fn audit_path_multi_inner(
                     exec_sections,
                     symbols,
                 };
-                let (report, sup) =
-                    audit_binary_inner(path_str.clone(), &elf_view, opts, track_suppressed);
+                let (report, sup) = audit_binary_inner(
+                    path_str.clone(),
+                    &elf_view,
+                    "elf64",
+                    opts,
+                    track_suppressed,
+                );
                 ensure_section_filter_matched(
                     &path_str,
                     opts,
@@ -883,6 +951,7 @@ fn audit_path_multi_inner(
         Ok(vec![audit_archive_inner(
             path_str,
             &borrowed,
+            "thin-archive",
             opts,
             track_suppressed,
         )?])

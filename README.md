@@ -19,6 +19,8 @@ Grab a prebuilt binary (with bundled `isa-audit.1` manpage) from [Releases](http
 isa-audit scan /path/to/binary --by-symbol --top-symbols 15
 isa-audit scan /path/to/binary --show-offsets --show-bytes --max-samples 5
 isa-audit scan -r ./build/ --exclude "*.debug" --format json
+isa-audit scan -r ./dist/ --format csv --out audit.csv
+isa-audit check ./build/libvendor.a --target x86-64-v3 --member "core_*.o" --exclude-member "*_avx512.o"
 
 # Fail CI if any instruction exceeds an x86-64, AArch64, or RISC-V 64 target profile
 isa-audit check ./build/app --target avx-no-fma

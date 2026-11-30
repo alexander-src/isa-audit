@@ -1133,6 +1133,8 @@ mod tests {
         let report = AuditReport {
             path: format!("build/{xss}.elf"),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),

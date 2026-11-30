@@ -37,14 +37,14 @@ use isa_audit::matrix::{
     MatrixProfileSpec,
 };
 use isa_audit::report::{
-    render_batch_github, render_batch_html_with_top_symbols, render_batch_json, render_batch_junit,
-    render_batch_markdown_with_top_symbols, render_batch_sarif, render_batch_text_with_top_symbols,
-    render_bench_json, render_bench_suite_json, render_bench_suite_text, render_bench_text,
-    render_diff_github, render_diff_html, render_diff_json, render_diff_junit,
-    render_diff_markdown, render_diff_sarif, render_diff_text, render_dir_diff_github,
-    render_dir_diff_html, render_dir_diff_json, render_dir_diff_junit, render_dir_diff_markdown,
-    render_dir_diff_sarif, render_dir_diff_text, render_github, render_html, render_json,
-    render_junit, render_markdown, render_profiles_json_with_custom,
+    render_batch_csv, render_batch_github, render_batch_html_with_top_symbols, render_batch_json,
+    render_batch_junit, render_batch_markdown_with_top_symbols, render_batch_sarif,
+    render_batch_text_with_top_symbols, render_bench_json, render_bench_suite_json,
+    render_bench_suite_text, render_bench_text, render_csv, render_diff_github, render_diff_html,
+    render_diff_json, render_diff_junit, render_diff_markdown, render_diff_sarif, render_diff_text,
+    render_dir_diff_github, render_dir_diff_html, render_dir_diff_json, render_dir_diff_junit,
+    render_dir_diff_markdown, render_dir_diff_sarif, render_dir_diff_text, render_github,
+    render_html, render_json, render_junit, render_markdown, render_profiles_json_with_custom,
     render_profiles_markdown_with_custom, render_profiles_text_with_custom, render_sarif,
     render_text, BenchReport, ReportFormat,
 };
@@ -153,21 +153,23 @@ isa-audit: x86-64/AArch64/RISC-V 64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+/C
 
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64|riscv64]
-                                           [--exclude GLOB]... [--format text|json|sarif|markdown|github|html|junit]
+                                           [--exclude GLOB]... [--member GLOB]... [--exclude-member GLOB]...
+                                           [--format text|json|sarif|markdown|github|html|junit|csv]
                                            [--out FILE] [--section NAME] [--by-symbol] [--top-symbols N]
                                            [--show-offsets] [--show-bytes] [--max-samples N] [--top N]
   isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64|riscv64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
-                                           [-r] [--exclude GLOB]... [--fail-fast] [-q]
-                                           [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
-                                           [--section NAME] [--by-symbol] [--top-symbols N]
+                                           [-r] [--exclude GLOB]... [--member GLOB]... [--exclude-member GLOB]...
+                                           [--fail-fast] [-q] [--format text|json|sarif|markdown|github|html|junit|csv]
+                                           [--out FILE] [--section NAME] [--by-symbol] [--top-symbols N]
                                            [--show-offsets] [--show-bytes] [--max-samples N]
                                            [--max-findings N] [--top N]
   isa-audit matrix      <path>...          [-c FILE] [-p|--profiles P1,P2,...] [--arch x86-64|aarch64|riscv64]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
-                                           [-r] [--exclude GLOB]... [--section NAME]
-                                           [--format text|json|markdown|html|csv] [--theme auto|dark|light] [--out FILE]
+                                           [-r] [--exclude GLOB]... [--member GLOB]... [--exclude-member GLOB]...
+                                           [--section NAME] [--format text|json|markdown|html|csv]
+                                           [--theme auto|dark|light] [--out FILE]
   isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
                                            [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
@@ -225,8 +227,10 @@ OPTIONS:
       --arch <x86-64|aarch64|riscv64>             Select one architecture slice (Universal/Fat Mach-O) or enforce arch
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
+      --member <GLOB>                             Include only matching static archive members (repeatable; *, ?, **)
+      --exclude-member <GLOB>                     Exclude matching static archive members (repeatable; *, ?, **)
   -q, --quiet                                     Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github|html|junit>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html|junit|csv>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --allow-symbol <GLOB[=FEAT,...]>            Exempt matching symbols from violations (repeatable)
@@ -255,9 +259,11 @@ OPTIONS:
       --ignore-ifunc                              Suppress violations inside STT_GNU_IFUNC symbols
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
+      --member <GLOB>                             Include only matching static archive members (repeatable; *, ?, **)
+      --exclude-member <GLOB>                     Exclude matching static archive members (repeatable; *, ?, **)
       --fail-fast                                 Stop batch checking after the first failing target file
   -q, --quiet                                     Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github|html|junit>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html|junit|csv>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
@@ -290,6 +296,8 @@ OPTIONS:
       --ignore-ifunc                      Exempt STT_GNU_IFUNC symbols from blocking profile compatibility
   -r, --recursive                         Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                    Exclude matching directory entries (repeatable; *, ?, **)
+      --member <GLOB>                     Include only matching static archive members (repeatable; *, ?, **)
+      --exclude-member <GLOB>             Exclude matching static archive members (repeatable; *, ?, **)
   -s, --section <NAME>                        Audit only executable section NAME (errors if unmatched)
   -f, --format <text|json|markdown|html|csv>  Output format (default: text)
       --theme <auto|dark|light>               Color theme for --format html (default: auto)
@@ -522,6 +530,8 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut cli_allow_symbols: Vec<SymbolAllowRule> = Vec::new();
     let mut cli_ignore_ifunc = false;
     let mut cli_excludes: Vec<String> = Vec::new();
+    let mut cli_include_members: Vec<String> = Vec::new();
+    let mut cli_exclude_members: Vec<String> = Vec::new();
     let mut fail_fast = false;
     let mut cli_arch_filter: Option<TargetArch> = None;
     let mut cli_max_findings: Option<usize> = None;
@@ -579,13 +589,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             }
             "--format" | "-f" => {
                 let v = take_value(rest, &mut i, "--format", inline)?;
-                let parsed = parse_format(&v)?;
-                if parsed == ReportFormat::Csv {
-                    return Err(format!(
-                        "unsupported {cmd} --format 'csv' (csv output is supported by 'matrix')"
-                    ));
-                }
-                format = parsed;
+                format = parse_format(&v)?;
             }
             "--out" | "-o" => {
                 out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
@@ -622,6 +626,20 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
                     return Err("invalid --exclude: pattern cannot be empty".to_string());
                 }
                 cli_excludes.push(v);
+            }
+            "--member" => {
+                let v = take_value(rest, &mut i, "--member", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --member: pattern cannot be empty".to_string());
+                }
+                cli_include_members.push(v);
+            }
+            "--exclude-member" => {
+                let v = take_value(rest, &mut i, "--exclude-member", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --exclude-member: pattern cannot be empty".to_string());
+                }
+                cli_exclude_members.push(v);
             }
             "--fail-fast" => {
                 if cmd != "check" {
@@ -696,6 +714,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
 
     let mut cli_target_arch: Option<TargetArch> = None;
     let mut cli_target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut cli_target_labels: Vec<String> = Vec::new();
     for raw_target in &cli_targets {
         let (target_label, target_arch, target_forbid) =
             if let Ok(profile) = TargetProfile::from_str(raw_target) {
@@ -722,6 +741,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         } else {
             cli_target_arch = Some(target_arch);
         }
+        cli_target_labels.push(target_label);
         cli_target_forbidden.extend(target_forbid);
     }
 
@@ -809,6 +829,14 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut excludes = cfg.exclude;
     excludes.extend(cli_excludes);
 
+    let target_profile = if !cli_target_labels.is_empty() {
+        Some(cli_target_labels.join(";"))
+    } else if let Some(profile) = cfg.target {
+        Some(profile.id().to_string())
+    } else {
+        cfg.custom_target.clone()
+    };
+
     let opts = AuditOptions {
         section_filter,
         forbidden,
@@ -822,6 +850,9 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         show_offsets,
         show_bytes,
         max_samples,
+        include_members: cli_include_members,
+        exclude_members: cli_exclude_members,
+        target_profile,
     };
 
     let audit_args = AuditArgs {
@@ -856,6 +887,8 @@ fn parse_matrix(rest: &[String]) -> Result<Command, String> {
     let mut cli_allow_symbols: Vec<SymbolAllowRule> = Vec::new();
     let mut cli_ignore_ifunc = false;
     let mut cli_excludes: Vec<String> = Vec::new();
+    let mut cli_include_members: Vec<String> = Vec::new();
+    let mut cli_exclude_members: Vec<String> = Vec::new();
     let mut recursive = false;
     let mut end_of_opts = false;
 
@@ -899,6 +932,20 @@ fn parse_matrix(rest: &[String]) -> Result<Command, String> {
                     return Err("invalid --exclude: pattern cannot be empty".to_string());
                 }
                 cli_excludes.push(v);
+            }
+            "--member" => {
+                let v = take_value(rest, &mut i, "--member", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --member: pattern cannot be empty".to_string());
+                }
+                cli_include_members.push(v);
+            }
+            "--exclude-member" => {
+                let v = take_value(rest, &mut i, "--exclude-member", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --exclude-member: pattern cannot be empty".to_string());
+                }
+                cli_exclude_members.push(v);
             }
             "-s" | "--section" => {
                 cli_section = Some(take_value(rest, &mut i, "--section", inline)?);
@@ -968,6 +1015,8 @@ fn parse_matrix(rest: &[String]) -> Result<Command, String> {
         allow_symbols,
         ignore_ifunc,
         arch_filter: cli_arch_filter,
+        include_members: cli_include_members,
+        exclude_members: cli_exclude_members,
         ..AuditOptions::default()
     };
 
@@ -1057,7 +1106,7 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
                 let parsed = parse_format(&v)?;
                 if parsed == ReportFormat::Csv {
                     return Err(
-                        "unsupported diff --format 'csv' (csv output is supported by 'matrix')"
+                        "unsupported diff --format 'csv' (csv output is supported by 'scan', 'check', and 'matrix')"
                             .to_string(),
                     );
                 }
@@ -1462,7 +1511,7 @@ fn render_single_audit(format: ReportFormat, report: &AuditReport, top_n: usize)
         ReportFormat::Github => render_github(report),
         ReportFormat::Html => render_html(report, top_n),
         ReportFormat::Junit => render_junit(report),
-        ReportFormat::Csv => unreachable!(),
+        ReportFormat::Csv => render_csv(report),
     }
 }
 
@@ -1487,7 +1536,7 @@ fn render_batch_audit(
             render_batch_html_with_top_symbols(reports, skipped_non_elf, top_n, top_symbols)
         }
         ReportFormat::Junit => render_batch_junit(reports),
-        ReportFormat::Csv => unreachable!(),
+        ReportFormat::Csv => render_batch_csv(reports),
     }
 }
 
@@ -2243,6 +2292,9 @@ mod tests {
                     show_offsets: false,
                     show_bytes: false,
                     max_samples: 5,
+                    include_members: Vec::new(),
+                    exclude_members: Vec::new(),
+                    target_profile: None,
                 },
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("report.txt")),
@@ -2264,6 +2316,30 @@ mod tests {
         assert!(parse_args(&sv(&["scan", "--top-symbols=abc", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--show-offsets=true", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--show-bytes=true", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--member=", "a.a"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--member", "   ", "a.a"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--exclude-member=", "a.a"])).is_err());
+        assert!(parse_args(&sv(&["matrix", "--member", "", "a.a"])).is_err());
+        assert!(parse_args(&sv(&["matrix", "--exclude-member", " ", "a.a"])).is_err());
+        assert!(matches!(
+            parse_args(&sv(&[
+                "scan",
+                "--format=csv",
+                "--member=*.o",
+                "--exclude-member=*_avx2.o",
+                "lib.a",
+            ]))
+            .unwrap(),
+            Command::Scan(AuditArgs {
+                format: ReportFormat::Csv,
+                opts: AuditOptions {
+                    include_members,
+                    exclude_members,
+                    ..
+                },
+                ..
+            }) if include_members == vec!["*.o"] && exclude_members == vec!["*_avx2.o"]
+        ));
         assert!(matches!(
             parse_args(&sv(&["scan", "--top-symbols=5", "a.elf"])).unwrap(),
             Command::Scan(AuditArgs {
@@ -2336,6 +2412,9 @@ mod tests {
                     show_offsets: false,
                     show_bytes: false,
                     max_samples: 5,
+                    include_members: Vec::new(),
+                    exclude_members: Vec::new(),
+                    target_profile: Some("x86-64-v2".to_string()),
                 },
                 format: ReportFormat::Sarif,
                 out: None,

@@ -402,9 +402,17 @@ fn parse_single_report(obj: &BTreeMap<String, JsonValue>) -> Result<AuditReport,
             as usize,
     };
 
+    let container = if members_scanned.is_empty() {
+        "elf64"
+    } else {
+        "archive"
+    };
+
     Ok(AuditReport {
         path,
         arch,
+        container,
+        target_profile: None,
         members_scanned,
         sections_scanned,
         total_bytes_scanned,
@@ -856,6 +864,8 @@ mod tests {
         AuditReport {
             path: path.to_string(),
             arch,
+            container: "archive",
+            target_profile: None,
             members_scanned: vec!["kern.o".to_string()],
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),

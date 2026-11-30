@@ -355,32 +355,15 @@ fn matrix_csv_format_handles_multi_arch_commas_quotes_and_rejects_non_matrix_csv
     assert_eq!(csv_escape("say \"hi\""), "\"say \"\"hi\"\"\"");
     assert_eq!(csv_escape("line1\nline2"), "\"line1\nline2\"");
 
-    // Non-matrix commands reject `--format csv` with exit 2
-    for cmd_args in [
-        vec!["scan", x86_p.to_str().unwrap(), "--format", "csv"],
-        vec![
-            "check",
-            x86_p.to_str().unwrap(),
-            "--target",
-            "x86-64-v3",
-            "--format",
-            "csv",
-        ],
-        vec![
-            "diff",
-            x86_p.to_str().unwrap(),
-            x86_p.to_str().unwrap(),
-            "--format",
-            "csv",
-        ],
-    ] {
-        let out = run_cli(&cmd_args);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "expected exit 2 for {cmd_args:?}"
-        );
-    }
+    // `diff` still rejects `--format csv` with exit 2 (CSV is supported by scan, check, and matrix)
+    let diff_csv = run_cli(&[
+        "diff",
+        x86_p.to_str().unwrap(),
+        x86_p.to_str().unwrap(),
+        "--format",
+        "csv",
+    ]);
+    assert_eq!(diff_csv.status.code(), Some(2));
 
     let _ = fs::remove_dir_all(&dir);
 }
