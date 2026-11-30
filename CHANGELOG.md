@@ -2,6 +2,26 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.8.0] - 2026-11-30
+
+### RISC-V 64 (`EM_RISCV`) support
+- Added zero-dependency, safe (`#![forbid(unsafe_code)]`) RISC-V 64 (`EM_RISCV`, `ELFCLASS64`, little-endian) ELF64 instruction decoding in `src/decoder_riscv64.rs` handling mixed 16-bit RVC and 32-bit RV64 instruction streams, expanding `isa-audit` to 3 CPU architectures (x86-64, AArch64, RISC-V 64) across 3 OS binary formats (ELF64, Mach-O/Universal Fat, PE32+) (#26).
+- Added 12 RISC-V 64 ISA feature variants (`rv64gc-base`, `rv-zba`, `rv-zbb`, `rv-zbc`, `rv-zbs`, `rv-zfh`, `rv-v`, `rv-zknd`, `rv-zkne`, `rv-zknh`, `rv-zicond`, `rv-zcb`; 73 tracked features total), group aliases (`rv-b`/`bitmanip`, `rv-zkn`/`zkn`), and 4 RVA application profiles (`rv64gc`, `rva20u64`, `rva22u64`, `rva23u64`; 19 built-in profiles total) across `scan`, `check`, `diff`, `bench`, `profiles`, `explain`, `completions`, and `man` (#26).
+- Verified instruction encodings against 154 `llvm-mc`-assembled ground-truth vectors, added 60,000 RISC-V decoder fuzz slices and 2,400 mutated RISC-V ELF64 fuzz inputs, and fixed a symbol-table entry size overflow in `parse_symtab_into` (#26).
+
+### Sample offsets, PowerShell completions, and GitHub Action
+- Added zero-overhead `--show-offsets`, `--show-bytes`, and `--max-samples <N>` across `scan` and `check` for all 3 CPU architectures and all 3 binary formats, recording sample section, virtual address, file offset, symbol, and hex bytes across `text`, `json`, `sarif` (with `region` and `objdump` hints), `markdown`, `github`, and `html` reports (#27).
+- Added PowerShell tab-completion generation (`isa-audit completions powershell`) alongside `bash`, `zsh`, and `fish` (#27).
+- Added a composite GitHub Action (`action.yml`) that verifies release archives against `SHA256SUMS.txt`, passes all inputs via environment variables to avoid shell injection, and emits GitHub annotations, step summaries, SARIF, HTML, and JSON artifacts (#27).
+
+### Custom TOML fleet profiles and RISC-V 64 throughput (`oa`-verified)
+- Added custom named fleet profiles (`[profiles.<name>]`) in `isa-audit.toml` supporting `extends` (built-in or custom profiles, order-independent, with cycle detection), `arch` (inferred or explicit for from-scratch profiles), `allow`, `forbid` (subtracted from inherited extensions), and `description`, integrated across `scan`, `check`, `profiles -c`, and `explain -c` plus 1,200 mutated custom-profile TOML fuzz inputs (#28).
+- Added a 256-entry RISC-V 64 first-byte lookup table and inline 4-byte baseline fast path (`decode_fast_baseline_rv64`) in `src/decoder_riscv64.rs` and `src/analyzer.rs`, proven exhaustively equivalent across all 65,536 16-bit halfwords and 1,048,576 32-bit opcode/funct3/upper-byte combinations (#28).
+- Verified with `oa compare` (`pairs=11`, `warmup=2`) on a 16 MiB mixed 16-bit RVC and 32-bit RV64 ELF64 binary (5.6M instructions/pass) (#28):
+  - Single-core `bench --iterations 20`: 424.67 ms -> 191.53 ms (**2.21x**, 95% CI [2.20x, 2.24x], p=0.0001).
+  - Multi-core `bench --iterations 20`: 75.49 ms -> 41.79 ms (**1.82x**, 95% CI [1.70x, 1.87x], p=0.0001; 4,562 -> **8,289 MiB/s**, -0.0% peak RSS).
+  - Single-core `scan --format json`: 24.66 ms -> 12.77 ms (**1.93x**, 95% CI [1.84x, 1.95x], p=0.0001, identical stdout SHA-256).
+
 ## [0.7.0] - 2026-11-30
 
 ### Cross-platform binary formats (macOS Mach-O/Universal Fat and Windows PE32+)

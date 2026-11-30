@@ -66,9 +66,9 @@ Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, archi
 Use the composite action (`action.yml`) in CI to verify release checksums against `SHA256SUMS.txt`, enforce target profiles, and emit GitHub annotations, step summaries, SARIF, HTML, or JSON reports:
 
 ```yaml
-- uses: alexander-src/isa-audit@v0.7.0
+- uses: alexander-src/isa-audit@v0.8.0
   with:
-    version: v0.7.0
+    version: v0.8.0
     paths: ./target/release/my-app
     target: x86-64-v3
     by-symbol: 'true'
@@ -135,7 +135,7 @@ description = "Internal production server fleet"
 | `rva22u64` | `rva22` | rva20u64 + Zba, Zbb, Zbs, Zfh/Zfhmin |
 | `rva23u64` | `rva23` | rva22u64 + V (RVV 1.0), Zicond, Zcb |
 
-`isa-audit` tracks 73 ISA feature variants across x86-64 (44), AArch64 (17), and RISC-V 64 (12). In `--allow`, `--forbid`, and `--ignore`, `avx512` expands all 13 AVX-512 variants, `avx512-v4` expands `avx512f`, `avx512vl`, `avx512bw`, `avx512dq`, and `avx512cd`, `bmi` expands `bmi1` and `bmi2`, `rv-b` (`bitmanip`) expands `rv-zba`, `rv-zbb`, and `rv-zbs`, and `rv-zkn` (`zkn`) expands `rv-zknd`, `rv-zkne`, and `rv-zknh`.
+`isa-audit` tracks 73 ISA feature variants across 3 CPU architectures (44 x86-64, 17 AArch64, 12 RISC-V 64) and 19 built-in profiles (9 x86-64, 6 AArch64, 4 RISC-V 64), plus custom `[profiles.<name>]` definitions in `isa-audit.toml`. In `--allow`, `--forbid`, and `--ignore`, `avx512` expands all 13 AVX-512 variants, `avx512-v4` expands `avx512f`, `avx512vl`, `avx512bw`, `avx512dq`, and `avx512cd`, `bmi` expands `bmi1` and `bmi2`, `rv-b` (`bitmanip`) expands `rv-zba`, `rv-zbb`, and `rv-zbs`, and `rv-zkn` (`zkn`) expands `rv-zknd`, `rv-zkne`, and `rv-zknh`.
 
 ## Speed
 
