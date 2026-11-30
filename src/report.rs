@@ -1687,6 +1687,68 @@ pub fn render_batch_github(reports: &[AuditReport]) -> String {
     out
 }
 
+/// Summary metrics for an `isa-audit bench` throughput run.
+#[derive(Debug, Clone)]
+pub struct BenchReport {
+    pub path: String,
+    pub section_filter: Option<String>,
+    pub executable_bytes: usize,
+    pub instructions_per_pass: u64,
+    pub iterations: usize,
+    pub elapsed_secs: f64,
+    pub mib_per_sec: f64,
+    pub m_insns_per_sec: f64,
+}
+
+/// Renders benchmark results in human-readable terminal format.
+pub fn render_bench_text(bench: &BenchReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "isa-audit benchmark: {}", bench.path);
+    if let Some(ref sec) = bench.section_filter {
+        let _ = writeln!(out, "  section          : {sec}");
+    }
+    let _ = writeln!(
+        out,
+        "  executable bytes : {} ({} instructions/pass)",
+        bench.executable_bytes, bench.instructions_per_pass
+    );
+    let _ = writeln!(out, "  iterations       : {}", bench.iterations);
+    let _ = writeln!(out, "  elapsed          : {:.4} s", bench.elapsed_secs);
+    let _ = writeln!(
+        out,
+        "  throughput       : {:.2} MiB/s ({:.2} M insns/s)",
+        bench.mib_per_sec, bench.m_insns_per_sec
+    );
+    out
+}
+
+/// Renders benchmark results as strict RFC 8259 JSON.
+pub fn render_bench_json(bench: &BenchReport) -> String {
+    let section_json = match &bench.section_filter {
+        Some(sec) => json_escape(sec),
+        None => "null".to_string(),
+    };
+    let mut out = String::new();
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
+    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "  \"mode\": \"bench\",");
+    let _ = writeln!(out, "  \"path\": {},", json_escape(&bench.path));
+    let _ = writeln!(out, "  \"section_filter\": {section_json},");
+    let _ = writeln!(out, "  \"executable_bytes\": {},", bench.executable_bytes);
+    let _ = writeln!(
+        out,
+        "  \"instructions_per_pass\": {},",
+        bench.instructions_per_pass
+    );
+    let _ = writeln!(out, "  \"iterations\": {},", bench.iterations);
+    let _ = writeln!(out, "  \"elapsed_secs\": {:.6},", bench.elapsed_secs);
+    let _ = writeln!(out, "  \"mib_per_sec\": {:.2},", bench.mib_per_sec);
+    let _ = writeln!(out, "  \"m_insns_per_sec\": {:.2}", bench.m_insns_per_sec);
+    out.push_str("}\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};

@@ -638,7 +638,7 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
     assert_eq!(p_bad.status.code(), Some(2));
 
     // 4. Per-subcommand --help and -h exit 0
-    for sub in ["scan", "check", "diff", "bench", "profiles"] {
+    for sub in ["scan", "check", "diff", "bench", "profiles", "completions"] {
         for flag in ["--help", "-h"] {
             let out = Command::new(bin)
                 .args([sub, flag])
@@ -657,6 +657,13 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
             );
         }
     }
+
+    let help_comp = Command::new(bin)
+        .args(["help", "completions"])
+        .output()
+        .expect("run isa-audit help completions");
+    assert_eq!(help_comp.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help_comp.stdout).contains("<bash|zsh|fish>"));
 
     let help_check = Command::new(bin)
         .args(["help", "check"])
@@ -1158,4 +1165,417 @@ fn cli_quiet_flag_github_format_and_profiles_markdown() {
 
     let _ = fs::remove_file(&avx_path);
     let _ = fs::remove_file(&fma_path);
+}
+
+/// Zero-dependency strict RFC 8259 JSON syntax validator.
+struct JsonValidator<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonValidator<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self) -> Result<(), String> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.parse_object(),
+            Some(b'[') => self.parse_array(),
+            Some(b'"') => self.parse_string(),
+            Some(b't') => self.expect_literal(b"true"),
+            Some(b'f') => self.expect_literal(b"false"),
+            Some(b'n') => self.expect_literal(b"null"),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+            Some(b) => Err(format!("unexpected byte '{}' at {}", b as char, self.pos)),
+            None => Err(format!("unexpected EOF at {}", self.pos)),
+        }
+    }
+
+    fn expect_literal(&mut self, lit: &[u8]) -> Result<(), String> {
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err(format!("expected literal at {}", self.pos))
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<(), String> {
+        if self.peek() != Some(b'"') {
+            return Err(format!("expected '\"' at {}", self.pos));
+        }
+        self.pos += 1;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            if b == b'"' {
+                return Ok(());
+            }
+            if b < 0x20 {
+                return Err(format!("unescaped control byte 0x{b:02x} at {}", self.pos));
+            }
+            if b == b'\\' {
+                let Some(&esc) = self.bytes.get(self.pos) else {
+                    return Err(format!("unterminated escape at {}", self.pos));
+                };
+                self.pos += 1;
+                match esc {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                    b'u' => {
+                        for _ in 0..4 {
+                            let Some(&h) = self.bytes.get(self.pos) else {
+                                return Err(format!("truncated \\u escape at {}", self.pos));
+                            };
+                            if !h.is_ascii_hexdigit() {
+                                return Err(format!("invalid hex digit at {}", self.pos));
+                            }
+                            self.pos += 1;
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "invalid escape '\\{}' at {}",
+                            other as char, self.pos
+                        ));
+                    }
+                }
+            }
+        }
+        Err("unterminated string".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<(), String> {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid number at {}", self.pos)),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!("expected fraction digit at {}", self.pos));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!("expected exponent digit at {}", self.pos));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_array(&mut self) -> Result<(), String> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(());
+        }
+        loop {
+            self.parse_value()?;
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                _ => return Err(format!("expected ',' or ']' at {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<(), String> {
+        self.pos += 1; // '{'
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(());
+        }
+        loop {
+            self.skip_ws();
+            self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at {}", self.pos));
+            }
+            self.pos += 1;
+            self.parse_value()?;
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                _ => return Err(format!("expected ',' or '}}' at {}", self.pos)),
+            }
+        }
+    }
+}
+
+fn validate_rfc8259_json(src: &str) -> Result<(), String> {
+    let mut v = JsonValidator::new(src);
+    v.parse_value()?;
+    v.skip_ws();
+    if v.pos != v.bytes.len() {
+        return Err(format!("trailing bytes starting at {}", v.pos));
+    }
+    Ok(())
+}
+
+#[test]
+fn cli_completions_bench_json_and_strict_rfc8259_validation() {
+    // Sanity-check validator rejects malformed JSON
+    assert!(validate_rfc8259_json("{\"a\": 1,}").is_err());
+    assert!(validate_rfc8259_json("[01]").is_err());
+    assert!(validate_rfc8259_json("{\"a\": \"bad\nctrl\"}").is_err());
+    assert!(validate_rfc8259_json("{} trailing").is_err());
+
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_comp_bench_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+
+    let avx_path = dir.join("avx.elf");
+    let fma_path = dir.join("fma.elf");
+    let comp_out = dir.join("isa-audit.bash");
+    let bench_out = dir.join("bench.json");
+
+    fs::write(
+        &avx_path,
+        build_minimal_elf(&[0xc5, 0xf4, 0x58, 0xc2, 0xc3]),
+    )
+    .unwrap();
+    fs::write(
+        &fma_path,
+        build_minimal_elf(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc5, 0xf4, 0x58, 0xc2, 0xc3]),
+    )
+    .unwrap();
+
+    // 1. Completions for bash, zsh, fish (stdout and --out) + invalid shell exit 2
+    for (shell, marker) in [
+        ("bash", "_isa_audit_completions"),
+        ("zsh", "#compdef isa-audit"),
+        ("fish", "complete -c isa-audit"),
+    ] {
+        let out = Command::new(bin)
+            .args(["completions", shell])
+            .output()
+            .expect("run completions");
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains(marker), "{shell} missing marker {marker}");
+        assert!(txt.contains("sapphirerapids"));
+        assert!(txt.contains("avx512fp16"));
+    }
+
+    let comp_file = Command::new(bin)
+        .args([
+            "completions",
+            "bash",
+            &format!("--out={}", comp_out.to_str().unwrap()),
+        ])
+        .output()
+        .expect("run completions --out");
+    assert_eq!(comp_file.status.code(), Some(0));
+    assert!(comp_file.stdout.is_empty());
+    assert!(fs::read_to_string(&comp_out)
+        .unwrap()
+        .contains("_isa_audit_completions"));
+
+    let bad_shell = Command::new(bin)
+        .args(["completions", "csh"])
+        .output()
+        .expect("run invalid shell");
+    assert_eq!(bad_shell.status.code(), Some(2));
+
+    // 2. bench --format=json --iterations=2 --section=.text (stdout and --out) + missing section exit 2
+    let bench_json = Command::new(bin)
+        .args([
+            "bench",
+            fma_path.to_str().unwrap(),
+            "--format=json",
+            "--iterations=2",
+            "--section=.text",
+        ])
+        .output()
+        .expect("run bench json");
+    assert_eq!(bench_json.status.code(), Some(0));
+    let bj = String::from_utf8_lossy(&bench_json.stdout);
+    validate_rfc8259_json(&bj).expect("bench JSON must be valid RFC 8259");
+    assert!(bj.contains("\"mode\": \"bench\""));
+    assert!(bj.contains("\"section_filter\": \".text\""));
+    assert!(bj.contains("\"iterations\": 2"));
+    assert!(bj.contains("\"instructions_per_pass\": 3"));
+
+    let bench_to_file = Command::new(bin)
+        .args([
+            "bench",
+            fma_path.to_str().unwrap(),
+            "--format=json",
+            "--iterations=2",
+            &format!("--out={}", bench_out.to_str().unwrap()),
+        ])
+        .output()
+        .expect("run bench json --out");
+    assert_eq!(bench_to_file.status.code(), Some(0));
+    assert!(bench_to_file.stdout.is_empty());
+    let written_bj = fs::read_to_string(&bench_out).unwrap();
+    validate_rfc8259_json(&written_bj).expect("bench --out JSON must be valid RFC 8259");
+    assert!(written_bj.contains("\"section_filter\": null"));
+
+    let bench_missing_sec = Command::new(bin)
+        .args([
+            "bench",
+            fma_path.to_str().unwrap(),
+            "--section=.does_not_exist",
+            "--iterations=1",
+        ])
+        .output()
+        .expect("run bench missing section");
+    assert_eq!(bench_missing_sec.status.code(), Some(2));
+
+    // 3. Strict RFC 8259 validation across all JSON and SARIF subcommands
+    let commands: &[(&str, Vec<&str>, i32)] = &[
+        (
+            "scan json",
+            vec![
+                "scan",
+                fma_path.to_str().unwrap(),
+                "--by-symbol",
+                "--format=json",
+            ],
+            0,
+        ),
+        (
+            "check json fail",
+            vec![
+                "check",
+                fma_path.to_str().unwrap(),
+                "--target=avx-no-fma",
+                "--format=json",
+            ],
+            1,
+        ),
+        (
+            "check sarif fail",
+            vec![
+                "check",
+                fma_path.to_str().unwrap(),
+                "--target=avx-no-fma",
+                "--format=sarif",
+            ],
+            1,
+        ),
+        (
+            "check sarif pass",
+            vec![
+                "check",
+                avx_path.to_str().unwrap(),
+                "--target=avx-no-fma",
+                "--format=sarif",
+            ],
+            0,
+        ),
+        (
+            "batch json",
+            vec![
+                "check",
+                "-r",
+                dir.to_str().unwrap(),
+                "--target=avx-no-fma",
+                "--format=json",
+            ],
+            1,
+        ),
+        (
+            "batch sarif",
+            vec![
+                "check",
+                "-r",
+                dir.to_str().unwrap(),
+                "--target=avx-no-fma",
+                "--format=sarif",
+            ],
+            1,
+        ),
+        (
+            "diff json",
+            vec![
+                "diff",
+                avx_path.to_str().unwrap(),
+                fma_path.to_str().unwrap(),
+                "--format=json",
+            ],
+            0,
+        ),
+        (
+            "diff sarif",
+            vec![
+                "diff",
+                avx_path.to_str().unwrap(),
+                fma_path.to_str().unwrap(),
+                "--format=sarif",
+            ],
+            0,
+        ),
+        ("profiles json", vec!["profiles", "--format=json"], 0),
+    ];
+
+    for (label, args, expected_code) in commands {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .expect("run JSON/SARIF CLI command");
+        assert_eq!(
+            out.status.code(),
+            Some(*expected_code),
+            "{label} wrong exit code; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        validate_rfc8259_json(&stdout).unwrap_or_else(|e| {
+            panic!("{label} produced invalid RFC 8259 JSON ({e}):\n{stdout}");
+        });
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }

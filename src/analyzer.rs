@@ -8,7 +8,7 @@ use crate::elf::{ElfBinary, ExecSection};
 use crate::isa::{infer_min_profile, IsaFeature};
 
 /// Configuration options controlling how an ELF binary is scanned.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditOptions {
     /// Optional subset of executable sections to inspect (empty = all executable sections).
     pub section_filter: Option<String>,

@@ -4,6 +4,7 @@
 
 pub mod analyzer;
 pub mod archive;
+pub mod completions;
 pub mod decoder;
 pub mod elf;
 pub mod isa;
