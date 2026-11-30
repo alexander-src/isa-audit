@@ -26,23 +26,37 @@ fn hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+fn write_json_str(out: &mut String, s: &str) {
     out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'"' || b == b'\\' || b < 0x20 {
+            if idx > start {
+                out.push_str(&s[start..idx]);
             }
-            c => out.push(c),
+            match b {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                _ => {
+                    let _ = write!(out, "\\u{:04x}", b);
+                }
+            }
+            start = idx + 1;
         }
     }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
+    }
     out.push('"');
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    write_json_str(&mut out, s);
     out
 }
 
@@ -319,31 +333,38 @@ fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
         if syms.is_empty() {
             let _ = writeln!(out, "{pad}  \"by_symbol\": []");
         } else {
+            out.reserve(syms.len().saturating_mul(200));
             let _ = writeln!(out, "{pad}  \"by_symbol\": [");
             for (idx, sym) in syms.iter().enumerate() {
-                let comma = if idx + 1 < syms.len() { "," } else { "" };
-                let member_json = match &sym.member {
-                    Some(m) => json_escape(m),
-                    None => "null".to_string(),
-                };
-                let mut feats_json = String::from("{");
+                out.push_str(pad);
+                out.push_str("    {\"member\": ");
+                match &sym.member {
+                    Some(m) => write_json_str(out, m),
+                    None => out.push_str("null"),
+                }
+                out.push_str(", \"symbol\": ");
+                write_json_str(out, &sym.symbol);
+                out.push_str(", \"section\": ");
+                write_json_str(out, &sym.section);
+                out.push_str(", \"min_profile\": ");
+                write_json_str(out, sym.min_profile);
+                let _ = write!(
+                    out,
+                    ", \"total_non_baseline\": {}, \"features\": {{",
+                    sym.total_non_baseline
+                );
                 for (f_idx, (feat, count)) in sym.feature_counts.iter().enumerate() {
                     if f_idx > 0 {
-                        feats_json.push_str(", ");
+                        out.push_str(", ");
                     }
-                    let _ = write!(feats_json, "{}: {count}", json_escape(feat.id()));
+                    write_json_str(out, feat.id());
+                    let _ = write!(out, ": {count}");
                 }
-                feats_json.push('}');
-                let _ = writeln!(
-                    out,
-                    "{pad}    {{\"member\": {}, \"symbol\": {}, \"section\": {}, \"min_profile\": {}, \"total_non_baseline\": {}, \"features\": {}}}{comma}",
-                    member_json,
-                    json_escape(&sym.symbol),
-                    json_escape(&sym.section),
-                    json_escape(sym.min_profile),
-                    sym.total_non_baseline,
-                    feats_json
-                );
+                if idx + 1 < syms.len() {
+                    out.push_str("}},\n");
+                } else {
+                    out.push_str("}}\n");
+                }
             }
             let _ = writeln!(out, "{pad}  ]");
         }
