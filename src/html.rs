@@ -286,16 +286,18 @@ fn write_symbols_table(
     syms: &[(&str, &SymbolSummary)],
     include_file_col: bool,
     top_n: usize,
+    truncated_symbols: usize,
+    ranked_by_top_symbols: bool,
 ) {
-    if syms.is_empty() {
+    let total_syms = syms.len() + truncated_symbols;
+    if total_syms == 0 {
         out.push_str("<h2>Non-Baseline ISA Features by Symbol</h2>\n<p class=\"note\">None.</p>\n");
         return;
     }
     let shown = syms.len().min(top_n);
     let _ = writeln!(
         out,
-        "<h2>Non-Baseline ISA Features by Symbol (showing {shown} of {})</h2>",
-        syms.len()
+        "<h2>Non-Baseline ISA Features by Symbol (showing {shown} of {total_syms})</h2>",
     );
     out.push_str("<div class=\"table-wrap\"><table>\n<thead><tr>");
     if include_file_col {
@@ -331,12 +333,16 @@ fn write_symbols_table(
         );
     }
     out.push_str("</tbody></table></div>\n");
-    if shown < syms.len() {
-        let _ = writeln!(
-            out,
-            "<p class=\"note\">{} additional symbol(s) omitted; increase <code>--top</code> to inspect.</p>",
-            syms.len() - shown
-        );
+    let omitted = total_syms.saturating_sub(shown);
+    if omitted > 0 {
+        if ranked_by_top_symbols || truncated_symbols > 0 {
+            let _ = writeln!(out, "<p class=\"note\">... and {omitted} more symbols</p>",);
+        } else {
+            let _ = writeln!(
+                out,
+                "<p class=\"note\">{omitted} additional symbol(s) omitted; increase <code>--top</code> to inspect.</p>",
+            );
+        }
     }
 }
 
@@ -475,7 +481,14 @@ pub fn render_html(report: &AuditReport, top_n: usize) -> String {
     if let Some(ref syms) = report.by_symbol {
         let sym_refs: Vec<(&str, &SymbolSummary)> =
             syms.iter().map(|s| (report.path.as_str(), s)).collect();
-        write_symbols_table(&mut out, &sym_refs, false, top_n);
+        write_symbols_table(
+            &mut out,
+            &sym_refs,
+            false,
+            top_n,
+            report.truncated_symbols,
+            report.truncated_symbols > 0,
+        );
     }
 
     write_html_foot(&mut out);
@@ -484,6 +497,16 @@ pub fn render_html(report: &AuditReport, top_n: usize) -> String {
 
 /// Renders a self-contained, zero-JavaScript, dark/light HTML report across multiple audited targets.
 pub fn render_batch_html(reports: &[AuditReport], skipped_non_elf: usize, top_n: usize) -> String {
+    render_batch_html_with_top_symbols(reports, skipped_non_elf, top_n, None)
+}
+
+/// Renders a self-contained HTML batch report with an optional `--top-symbols` cap on aggregated symbols.
+pub fn render_batch_html_with_top_symbols(
+    reports: &[AuditReport],
+    skipped_non_elf: usize,
+    top_n: usize,
+    top_symbols: Option<usize>,
+) -> String {
     let files_scanned = reports.len();
     let files_passed = reports.iter().filter(|r| r.passed()).count();
     let files_failed = files_scanned - files_passed;
@@ -670,6 +693,8 @@ pub fn render_batch_html(reports: &[AuditReport], skipped_non_elf: usize, top_n:
     }
 
     if reports.iter().any(|r| r.by_symbol.is_some()) {
+        let per_report_truncated: usize = reports.iter().map(|r| r.truncated_symbols).sum();
+        let ranked_by_top_symbols = top_symbols.is_some() || per_report_truncated > 0;
         let mut all_syms: Vec<(&str, &SymbolSummary)> = reports
             .iter()
             .flat_map(|r| {
@@ -680,17 +705,36 @@ pub fn render_batch_html(reports: &[AuditReport], skipped_non_elf: usize, top_n:
                     .map(move |s| (r.path.as_str(), s))
             })
             .collect();
-        all_syms.sort_by(|a, b| {
-            profile_rank(b.1.min_profile)
-                .cmp(&profile_rank(a.1.min_profile))
-                .then_with(|| b.1.total_non_baseline.cmp(&a.1.total_non_baseline))
-                .then_with(|| b.1.feature_counts.len().cmp(&a.1.feature_counts.len()))
-                .then_with(|| a.0.cmp(b.0))
-                .then_with(|| a.1.member.cmp(&b.1.member))
-                .then_with(|| a.1.symbol.cmp(&b.1.symbol))
-                .then_with(|| a.1.section.cmp(&b.1.section))
-        });
-        write_symbols_table(&mut out, &all_syms, true, top_n);
+        if ranked_by_top_symbols {
+            all_syms.sort_by(|a, b| {
+                b.1.total_non_baseline
+                    .cmp(&a.1.total_non_baseline)
+                    .then_with(|| a.1.symbol.cmp(&b.1.symbol))
+                    .then_with(|| a.0.cmp(b.0))
+                    .then_with(|| a.1.member.cmp(&b.1.member))
+                    .then_with(|| a.1.section.cmp(&b.1.section))
+            });
+        } else {
+            all_syms.sort_by(|a, b| {
+                profile_rank(b.1.min_profile)
+                    .cmp(&profile_rank(a.1.min_profile))
+                    .then_with(|| b.1.total_non_baseline.cmp(&a.1.total_non_baseline))
+                    .then_with(|| b.1.feature_counts.len().cmp(&a.1.feature_counts.len()))
+                    .then_with(|| a.0.cmp(b.0))
+                    .then_with(|| a.1.member.cmp(&b.1.member))
+                    .then_with(|| a.1.symbol.cmp(&b.1.symbol))
+                    .then_with(|| a.1.section.cmp(&b.1.section))
+            });
+        }
+        let sym_top = top_symbols.unwrap_or(top_n);
+        write_symbols_table(
+            &mut out,
+            &all_syms,
+            true,
+            sym_top,
+            per_report_truncated,
+            ranked_by_top_symbols,
+        );
     }
 
     write_html_foot(&mut out);
@@ -1125,6 +1169,7 @@ mod tests {
                 feature_counts: BTreeMap::from([(IsaFeature::Fma3, 1)]),
                 total_non_baseline: 1,
             }]),
+            truncated_symbols: 0,
             feature_samples: Some(BTreeMap::from([(
                 IsaFeature::Fma3,
                 vec![FeatureSample {

@@ -14,6 +14,9 @@ use isa_audit::analyzer::{
     AuditReport, SymbolAllowRule,
 };
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
+use isa_audit::bench::{
+    compute_ns_per_insn, run_synthetic_bench_all, run_synthetic_bench_single, BenchArchTarget,
+};
 use isa_audit::completions::{render_completions, Shell};
 use isa_audit::config::{render_starter_config, CustomProfile, PolicyConfig};
 use isa_audit::diff::{
@@ -34,9 +37,10 @@ use isa_audit::matrix::{
     MatrixProfileSpec,
 };
 use isa_audit::report::{
-    render_batch_github, render_batch_html, render_batch_json, render_batch_junit,
-    render_batch_markdown, render_batch_sarif, render_batch_text, render_bench_json,
-    render_bench_text, render_diff_github, render_diff_html, render_diff_json, render_diff_junit,
+    render_batch_github, render_batch_html_with_top_symbols, render_batch_json, render_batch_junit,
+    render_batch_markdown_with_top_symbols, render_batch_sarif, render_batch_text_with_top_symbols,
+    render_bench_json, render_bench_suite_json, render_bench_suite_text, render_bench_text,
+    render_diff_github, render_diff_html, render_diff_json, render_diff_junit,
     render_diff_markdown, render_diff_sarif, render_diff_text, render_dir_diff_github,
     render_dir_diff_html, render_dir_diff_json, render_dir_diff_junit, render_dir_diff_markdown,
     render_dir_diff_sarif, render_dir_diff_text, render_github, render_html, render_json,
@@ -69,6 +73,7 @@ struct AuditArgs {
     format: ReportFormat,
     out: Option<PathBuf>,
     top_n: usize,
+    top_explicit: bool,
     recursive: bool,
     excludes: Vec<String>,
     fail_fast: bool,
@@ -107,10 +112,10 @@ enum Command {
         quiet: bool,
     },
     Bench {
-        path: PathBuf,
+        path: Option<PathBuf>,
         iterations: usize,
         section_filter: Option<String>,
-        arch_filter: Option<TargetArch>,
+        arch_target: Option<BenchArchTarget>,
         format: ReportFormat,
         out: Option<PathBuf>,
     },
@@ -149,15 +154,16 @@ isa-audit: x86-64/AArch64/RISC-V 64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+/C
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64|riscv64]
                                            [--exclude GLOB]... [--format text|json|sarif|markdown|github|html|junit]
-                                           [--out FILE] [--section NAME] [--by-symbol]
+                                           [--out FILE] [--section NAME] [--by-symbol] [--top-symbols N]
                                            [--show-offsets] [--show-bytes] [--max-samples N] [--top N]
   isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64|riscv64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--fail-fast] [-q]
                                            [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
-                                           [--section NAME] [--by-symbol] [--show-offsets] [--show-bytes]
-                                           [--max-samples N] [--max-findings N] [--top N]
+                                           [--section NAME] [--by-symbol] [--top-symbols N]
+                                           [--show-offsets] [--show-bytes] [--max-samples N]
+                                           [--max-findings N] [--top N]
   isa-audit matrix      <path>...          [-c FILE] [-p|--profiles P1,P2,...] [--arch x86-64|aarch64|riscv64]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--section NAME]
@@ -166,7 +172,7 @@ USAGE:
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
                                            [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
                                            [--section NAME] [--fail-on-regression]
-  isa-audit bench       <binary|archive.a> [--iterations N] [--arch x86-64|aarch64|riscv64]
+  isa-audit bench       [<binary|archive>] [--arch x86-64|aarch64|riscv64|all] [--iterations N]
                                            [--format text|json] [--section NAME] [--out FILE]
   isa-audit profiles    [-c FILE] [--format text|json|markdown] [--out FILE]
   isa-audit explain     <FEAT|PROFILE>|--list [-c FILE] [--format text|json] [--out FILE]
@@ -226,6 +232,7 @@ OPTIONS:
       --allow-symbol <GLOB[=FEAT,...]>            Exempt matching symbols from violations (repeatable)
       --ignore-ifunc                              Suppress violations inside STT_GNU_IFUNC symbols
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
+      --top-symbols <N>                           Keep only the top N symbols ranked by instruction count (implies --by-symbol)
       --show-offsets                              Record sample section, vaddr, file offset, and symbol per detected extension
       --show-bytes                                Include lowercase hex instruction bytes in sample sites (implies --show-offsets)
       --max-samples <N>                           Maximum sample sites per detected ISA feature (default: 5)
@@ -254,6 +261,7 @@ OPTIONS:
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
+      --top-symbols <N>                           Keep only the top N symbols ranked by instruction count (implies --by-symbol)
       --show-offsets                              Record sample section, vaddr, file offset, and symbol per detected extension
       --show-bytes                                Include lowercase hex instruction bytes in sample sites (implies --show-offsets)
       --max-samples <N>                           Maximum sample sites per detected ISA feature (default: 5)
@@ -315,14 +323,18 @@ OPTIONS:
             "\
 USAGE:
   isa-audit bench [OPTIONS] [--] <binary|archive.a>
+  isa-audit bench --arch <x86-64|aarch64|riscv64|all> [OPTIONS]
+
+  Benchmark decoding throughput (MiB/s, M insns/s, ns/insn) on a binary/archive
+  or on deterministic synthetic code streams when <binary> is omitted with --arch.
 
 OPTIONS:
-  -n, --iterations <N>                     Number of decode passes to time (default: 50)
-      --arch <x86-64|aarch64|riscv64>      Select one architecture slice in Universal/Fat binaries
-  -f, --format <text|json>                 Output format (default: text)
-  -o, --out <FILE>                         Write output to FILE instead of stdout
-  -s, --section <NAME>                     Benchmark only executable section NAME (errors if unmatched)
-  -h, --help                               Show this help message
+  -n, --iterations <N>                         Number of decode passes to time (default: 50)
+      --arch <x86-64|aarch64|riscv64|all>      Benchmark synthetic decoder(s) or select a Universal/Fat slice
+  -f, --format <text|json>                     Output format (default: text)
+  -o, --out <FILE>                             Write output to FILE instead of stdout
+  -s, --section <NAME>                         Benchmark only executable section NAME (errors if unmatched)
+  -h, --help                                   Show this help message
 "
         }
         HelpTopic::Profiles => {
@@ -514,7 +526,9 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut cli_arch_filter: Option<TargetArch> = None;
     let mut cli_max_findings: Option<usize> = None;
     let mut top_n: usize = 25;
+    let mut top_explicit = false;
     let mut by_symbol = false;
+    let mut top_symbols: Option<usize> = None;
     let mut show_offsets = false;
     let mut show_bytes = false;
     let mut max_samples: usize = 5;
@@ -628,9 +642,21 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
                 top_n = v
                     .parse::<usize>()
                     .map_err(|_| format!("invalid --top '{v}'"))?;
+                top_explicit = true;
             }
             "--by-symbol" => {
                 reject_inline_value(flag, inline)?;
+                by_symbol = true;
+            }
+            "--top-symbols" => {
+                let v = take_value(rest, &mut i, "--top-symbols", inline)?;
+                let parsed = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --top-symbols '{v}'"))?;
+                if parsed == 0 {
+                    return Err("invalid --top-symbols '0' (must be >= 1)".to_string());
+                }
+                top_symbols = Some(parsed);
                 by_symbol = true;
             }
             "--show-offsets" => {
@@ -788,6 +814,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         forbidden,
         max_findings,
         by_symbol,
+        top_symbols,
         allow_symbols,
         ignore_ifunc,
         expected_arch,
@@ -803,6 +830,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         format,
         out,
         top_n,
+        top_explicit,
         recursive,
         excludes,
         fail_fast,
@@ -1091,7 +1119,7 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
     let mut path: Option<PathBuf> = None;
     let mut iterations: usize = 50;
     let mut section_filter: Option<String> = None;
-    let mut arch_filter: Option<TargetArch> = None;
+    let mut arch_target: Option<BenchArchTarget> = None;
     let mut format = ReportFormat::Text;
     let mut out: Option<PathBuf> = None;
     let mut end_of_opts = false;
@@ -1143,7 +1171,7 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
             }
             "--arch" => {
                 let v = take_value(rest, &mut i, "--arch", inline)?;
-                arch_filter = Some(TargetArch::from_str(&v)?);
+                arch_target = Some(BenchArchTarget::from_str(&v)?);
             }
             _ => {
                 return Err(format!("unknown flag '{raw_arg}'"));
@@ -1152,12 +1180,23 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
         i += 1;
     }
 
-    let path = path.ok_or_else(|| "missing <binary> argument for 'bench'".to_string())?;
+    if path.is_none() && arch_target.is_none() {
+        return Err(
+            "missing <binary> or --arch <x86-64|aarch64|riscv64|all> for 'bench'".to_string(),
+        );
+    }
+    if path.is_some() && arch_target == Some(BenchArchTarget::All) {
+        return Err(
+            "cannot combine --arch all with a binary path; omit <binary> to benchmark all architectures"
+                .to_string(),
+        );
+    }
+
     Ok(Command::Bench {
         path,
         iterations,
         section_filter,
-        arch_filter,
+        arch_target,
         format,
         out,
     })
@@ -1432,14 +1471,21 @@ fn render_batch_audit(
     reports: &[AuditReport],
     skipped_non_elf: usize,
     top_n: usize,
+    top_symbols: Option<usize>,
 ) -> String {
     match format {
-        ReportFormat::Text => render_batch_text(reports, skipped_non_elf, top_n),
+        ReportFormat::Text => {
+            render_batch_text_with_top_symbols(reports, skipped_non_elf, top_n, top_symbols)
+        }
         ReportFormat::Json => render_batch_json(reports, skipped_non_elf),
         ReportFormat::Sarif => render_batch_sarif(reports),
-        ReportFormat::Markdown => render_batch_markdown(reports, skipped_non_elf, top_n),
+        ReportFormat::Markdown => {
+            render_batch_markdown_with_top_symbols(reports, skipped_non_elf, top_n, top_symbols)
+        }
         ReportFormat::Github => render_batch_github(reports),
-        ReportFormat::Html => render_batch_html(reports, skipped_non_elf, top_n),
+        ReportFormat::Html => {
+            render_batch_html_with_top_symbols(reports, skipped_non_elf, top_n, top_symbols)
+        }
         ReportFormat::Junit => render_batch_junit(reports),
         ReportFormat::Csv => unreachable!(),
     }
@@ -1512,6 +1558,21 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
         .any(|p| fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false));
     let is_batch = args.paths.len() > 1 || args.recursive || any_input_is_dir;
 
+    let single_top_n = if !args.top_explicit {
+        args.opts
+            .top_symbols
+            .map_or(args.top_n, |n| n.max(args.top_n))
+    } else {
+        args.top_n
+    };
+    let batch_top_symbols = args.opts.top_symbols.map(|n| {
+        if args.top_explicit {
+            n.min(args.top_n)
+        } else {
+            n
+        }
+    });
+
     if !is_batch {
         let reports = audit_path_multi(&args.paths[0], &args.opts)?;
         if reports.len() == 1 {
@@ -1519,7 +1580,7 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
             let exit_fail = is_check && !report.passed();
 
             if out.is_some() || !args.quiet || exit_fail {
-                let rendered = render_single_audit(args.format, report, args.top_n);
+                let rendered = render_single_audit(args.format, report, single_top_n);
                 write_output(out, &rendered)?;
             }
 
@@ -1532,7 +1593,8 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
 
         let exit_fail = is_check && reports.iter().any(|r| !r.passed());
         if out.is_some() || !args.quiet || exit_fail {
-            let rendered = render_batch_audit(args.format, &reports, 0, args.top_n);
+            let rendered =
+                render_batch_audit(args.format, &reports, 0, args.top_n, batch_top_symbols);
             write_output(out, &rendered)?;
         }
 
@@ -1582,6 +1644,7 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
             &reports,
             discovered.skipped_non_elf,
             args.top_n,
+            batch_top_symbols,
         );
         write_output(out, &rendered)?;
     }
@@ -1834,10 +1897,38 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             path,
             iterations,
             section_filter,
-            arch_filter,
+            arch_target,
             format,
             out,
         } => {
+            let Some(path) = path else {
+                let target = arch_target.expect("validated by parse_bench");
+                let rendered = match target {
+                    BenchArchTarget::Single(arch) => {
+                        let bench = run_synthetic_bench_single(arch, iterations, section_filter)?;
+                        match format {
+                            ReportFormat::Text => render_bench_text(&bench),
+                            ReportFormat::Json => render_bench_json(&bench),
+                            _ => unreachable!(),
+                        }
+                    }
+                    BenchArchTarget::All => {
+                        let results = run_synthetic_bench_all(iterations, section_filter)?;
+                        match format {
+                            ReportFormat::Text => render_bench_suite_text(&results),
+                            ReportFormat::Json => render_bench_suite_json(&results),
+                            _ => unreachable!(),
+                        }
+                    }
+                };
+                write_output(out.as_deref(), &rendered)?;
+                return Ok(ExitCode::SUCCESS);
+            };
+
+            let arch_filter = match arch_target {
+                Some(BenchArchTarget::Single(arch)) => Some(arch),
+                _ => None,
+            };
             let binary_path = path.to_string_lossy().into_owned();
             let raw =
                 fs::read(&path).map_err(|e| format!("failed to read '{binary_path}': {e}"))?;
@@ -1859,36 +1950,58 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 } else {
                     None
                 };
-            let run_pass = || -> Result<(usize, u64), String> {
+            let run_pass = || -> Result<(usize, u64, Option<String>), String> {
                 if let Some(ref owned) = owned_thin {
                     let borrowed = owned.as_archive();
                     let r = audit_archive(&binary_path, &borrowed, &opts)?;
-                    Ok((r.total_bytes_scanned, r.total_instructions))
+                    Ok((
+                        r.total_bytes_scanned,
+                        r.total_instructions,
+                        Some(r.arch.as_str().to_string()),
+                    ))
                 } else {
                     let reports = audit_input_multi(&binary_path, &raw, &opts)?;
                     let bytes: usize = reports.iter().map(|r| r.total_bytes_scanned).sum();
                     let insns: u64 = reports.iter().map(|r| r.total_instructions).sum();
-                    Ok((bytes, insns))
+                    let mut arch: Option<TargetArch> = None;
+                    let mut mixed = false;
+                    for r in &reports {
+                        if let Some(prev) = arch {
+                            if prev != r.arch {
+                                mixed = true;
+                            }
+                        } else {
+                            arch = Some(r.arch);
+                        }
+                    }
+                    let arch_label = if mixed {
+                        Some("mixed".to_string())
+                    } else {
+                        arch.map(|a| a.as_str().to_string())
+                    };
+                    Ok((bytes, insns, arch_label))
                 }
             };
 
             // Warmup pass
-            let (warmup_bytes, warmup_insns) = run_pass()?;
+            let (warmup_bytes, warmup_insns, detected_arch) = run_pass()?;
 
             let start = Instant::now();
             let mut total_insns = 0u64;
             let mut total_bytes = 0usize;
             for _ in 0..iterations {
-                let (b, n) = run_pass()?;
+                let (b, n, _) = run_pass()?;
                 total_bytes += b;
                 total_insns += n;
             }
             let elapsed_secs = start.elapsed().as_secs_f64().max(1e-9);
             let mib_per_sec = (total_bytes as f64 / (1024.0 * 1024.0)) / elapsed_secs;
             let m_insns_per_sec = (total_insns as f64 / 1_000_000.0) / elapsed_secs;
+            let ns_per_insn = compute_ns_per_insn(total_insns, elapsed_secs);
 
             let bench = BenchReport {
                 path: binary_path,
+                arch: detected_arch,
                 section_filter,
                 executable_bytes: warmup_bytes,
                 instructions_per_pass: warmup_insns,
@@ -1896,6 +2009,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 elapsed_secs,
                 mib_per_sec,
                 m_insns_per_sec,
+                ns_per_insn,
             };
             let rendered = match format {
                 ReportFormat::Text => render_bench_text(&bench),
@@ -2121,6 +2235,7 @@ mod tests {
                     forbidden: BTreeSet::new(),
                     max_findings: 50,
                     by_symbol: true,
+                    top_symbols: None,
                     allow_symbols: Vec::new(),
                     ignore_ifunc: false,
                     expected_arch: None,
@@ -2132,6 +2247,7 @@ mod tests {
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("report.txt")),
                 top_n: 10,
+                top_explicit: true,
                 recursive: true,
                 excludes: Vec::new(),
                 fail_fast: false,
@@ -2144,8 +2260,22 @@ mod tests {
         assert!(parse_args(&sv(&["scan", "--fail-fast", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--recursive=true", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--max-samples=0", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--top-symbols=0", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--top-symbols=abc", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--show-offsets=true", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--show-bytes=true", "a.elf"])).is_err());
+        assert!(matches!(
+            parse_args(&sv(&["scan", "--top-symbols=5", "a.elf"])).unwrap(),
+            Command::Scan(AuditArgs {
+                opts: AuditOptions {
+                    by_symbol: true,
+                    top_symbols: Some(5),
+                    ..
+                },
+                top_explicit: false,
+                ..
+            })
+        ));
         assert!(matches!(
             parse_args(&sv(&["scan", "--show-bytes", "--max-samples=3", "a.elf"])).unwrap(),
             Command::Scan(AuditArgs {
@@ -2195,6 +2325,7 @@ mod tests {
                     forbidden: expected_forbidden,
                     max_findings: 15,
                     by_symbol: false,
+                    top_symbols: None,
                     allow_symbols: vec![SymbolAllowRule {
                         pattern: "*_avx2".to_string(),
                         features: Some(BTreeSet::from([IsaFeature::Avx, IsaFeature::Avx2])),
@@ -2209,6 +2340,7 @@ mod tests {
                 format: ReportFormat::Sarif,
                 out: None,
                 top_n: 25,
+                top_explicit: false,
                 recursive: false,
                 excludes: vec!["*.debug".to_string(), "tests/*".to_string()],
                 fail_fast: true,
@@ -2317,14 +2449,43 @@ mod tests {
         assert_eq!(
             bench,
             Command::Bench {
-                path: PathBuf::from("-target.elf"),
+                path: Some(PathBuf::from("-target.elf")),
                 iterations: 5,
                 section_filter: Some(".text".to_string()),
-                arch_filter: Some(TargetArch::AArch64),
+                arch_target: Some(BenchArchTarget::Single(TargetArch::AArch64)),
                 format: ReportFormat::Json,
                 out: Some(PathBuf::from("bench.json")),
             }
         );
+        assert_eq!(
+            parse_args(&sv(&[
+                "bench",
+                "--arch=all",
+                "--iterations=3",
+                "--format=json"
+            ]))
+            .unwrap(),
+            Command::Bench {
+                path: None,
+                iterations: 3,
+                section_filter: None,
+                arch_target: Some(BenchArchTarget::All),
+                format: ReportFormat::Json,
+                out: None,
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["bench", "--arch", "riscv64"])).unwrap(),
+            Command::Bench {
+                path: None,
+                iterations: 50,
+                section_filter: None,
+                arch_target: Some(BenchArchTarget::Single(TargetArch::RiscV64)),
+                format: ReportFormat::Text,
+                out: None,
+            }
+        );
+        assert!(parse_args(&sv(&["bench", "--arch=all", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["bench", "--iterations=0", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["bench", "--format=sarif", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["bench"])).is_err());

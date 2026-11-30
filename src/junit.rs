@@ -767,6 +767,7 @@ mod tests {
             violations_truncated: false,
             findings,
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         }

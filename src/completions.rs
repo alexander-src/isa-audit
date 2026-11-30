@@ -67,6 +67,7 @@ const EXPLAIN_FORMATS: &str = "text json";
 const THEME_NAMES: &str = "auto dark light";
 const SHELL_NAMES: &str = "bash zsh fish powershell";
 const ARCH_NAMES: &str = "x86-64 aarch64 riscv64";
+const BENCH_ARCH_NAMES: &str = "x86-64 aarch64 riscv64 all";
 
 fn profile_ids_joined() -> String {
     TargetProfile::ALL
@@ -115,6 +116,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    local themes=\"{THEME_NAMES}\"");
     let _ = writeln!(out, "    local shells=\"{SHELL_NAMES}\"");
     let _ = writeln!(out, "    local arches=\"{ARCH_NAMES}\"");
+    let _ = writeln!(out, "    local bench_arches=\"{BENCH_ARCH_NAMES}\"");
     let _ = writeln!(out);
     let _ = writeln!(out, "    if [[ $COMP_CWORD -eq 1 ]]; then");
     let _ = writeln!(
@@ -140,10 +142,16 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        --arch)");
+    let _ = writeln!(out, "            case \"$subcmd\" in");
     let _ = writeln!(
         out,
-        "            COMPREPLY=( $(compgen -W \"$arches\" -- \"$cur\") )"
+        "                bench) COMPREPLY=( $(compgen -W \"$bench_arches\" -- \"$cur\") ) ;;"
     );
+    let _ = writeln!(
+        out,
+        "                *) COMPREPLY=( $(compgen -W \"$arches\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(out, "            esac");
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        --allow|--forbid|--ignore)");
@@ -184,7 +192,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(
         out,
-        "        -s|--section|--allow-symbol|--exclude|--top|--max-findings|--max-samples|-n|--iterations)"
+        "        -s|--section|--allow-symbol|--exclude|--top|--top-symbols|--max-findings|--max-samples|-n|--iterations)"
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -195,7 +203,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --profile --allow-symbol --ignore-ifunc --by-symbol --show-offsets --show-bytes --max-samples --top --max-findings -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --profile --allow-symbol --ignore-ifunc --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --top --max-findings -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -208,7 +216,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -433,6 +441,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "                        '--top-symbols[Keep only top N symbols ranked by instruction count]:count:' \\"
+    );
+    let _ = writeln!(
+        out,
         "                        '--show-offsets[Record sample vaddr, file offset, section, and symbol per extension]' \\"
     );
     let _ = writeln!(
@@ -500,6 +512,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                        '--by-symbol[Group non-baseline ISA features by symbol]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--top-symbols[Keep only top N symbols ranked by instruction count]:count:' \\"
     );
     let _ = writeln!(
         out,
@@ -609,7 +625,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                        '(-n --iterations)'{{-n,--iterations}}'[Number of decode passes]:iterations:' \\");
     let _ = writeln!(
         out,
-        "                        '--arch[Select Universal/Fat architecture slice]:arch:({ARCH_NAMES})' \\"
+        "                        '--arch[Benchmark synthetic decoder(s) or select Universal/Fat slice]:arch:({BENCH_ARCH_NAMES})' \\"
     );
     let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({BENCH_FORMATS})' \\");
     let _ = writeln!(
@@ -781,7 +797,11 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench' -l arch -xa '{ARCH_NAMES}' -d 'Select Universal/Fat architecture slice'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff' -l arch -xa '{ARCH_NAMES}' -d 'Select Universal/Fat architecture slice'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from bench' -l arch -xa '{BENCH_ARCH_NAMES}' -d 'Benchmark synthetic decoder(s) or select Universal/Fat slice'"
     );
     let _ = writeln!(
         out,
@@ -854,6 +874,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -l by-symbol -d 'Group or attribute ISA features by symbol'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l top-symbols -r -d 'Keep only top N symbols ranked by instruction count'"
     );
     let _ = writeln!(
         out,
@@ -950,6 +974,7 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let themes_arr = ps_string_array(THEME_NAMES);
     let shells_arr = ps_string_array(SHELL_NAMES);
     let arches_arr = ps_string_array(ARCH_NAMES);
+    let bench_arches_arr = ps_string_array(BENCH_ARCH_NAMES);
 
     let mut out = String::with_capacity(4096);
     let _ = writeln!(out, "# PowerShell completion for isa-audit");
@@ -976,6 +1001,7 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    $themes = @({themes_arr})");
     let _ = writeln!(out, "    $shells = @({shells_arr})");
     let _ = writeln!(out, "    $arches = @({arches_arr})");
+    let _ = writeln!(out, "    $benchArches = @({bench_arches_arr})");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -1009,7 +1035,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
         "        {{ $_ -in @('-t', '--target', '--profile', '-p', '--profiles') }} {{ $candidates = $profiles }}"
     );
     let _ = writeln!(out, "        '--theme' {{ $candidates = $themes }}");
-    let _ = writeln!(out, "        '--arch' {{ $candidates = $arches }}");
+    let _ = writeln!(
+        out,
+        "        '--arch' {{ $candidates = if ($subcmd -eq 'bench') {{ $benchArches }} else {{ $arches }} }}"
+    );
     let _ = writeln!(
         out,
         "        {{ $_ -in @('--allow', '--forbid', '--ignore') }} {{ $candidates = $features }}"
@@ -1042,11 +1071,11 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            switch ($subcmd) {{");
     let _ = writeln!(
         out,
-        "                'scan' {{ $candidates = @('-c', '--config', '--arch', '-r', '--recursive', '--exclude', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--forbid', '-t', '--target', '--profile', '--allow-symbol', '--ignore-ifunc', '--by-symbol', '--show-offsets', '--show-bytes', '--max-samples', '--top', '--max-findings', '-h', '--help') }}"
+        "                'scan' {{ $candidates = @('-c', '--config', '--arch', '-r', '--recursive', '--exclude', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--forbid', '-t', '--target', '--profile', '--allow-symbol', '--ignore-ifunc', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--top', '--max-findings', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
-        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--fail-fast', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
+        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--fail-fast', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
@@ -1141,6 +1170,7 @@ mod tests {
             "--section",
             "--out",
             "--top",
+            "--top-symbols",
             "--max-findings",
             "--max-samples",
             "--show-offsets",
@@ -1191,6 +1221,11 @@ mod tests {
                     feat.id()
                 );
             }
+            assert!(
+                script.contains("riscv64") && script.contains("all"),
+                "{:?} completion missing multi-arch bench targets",
+                shell
+            );
             if shell != Shell::Fish {
                 for flag in required_flags {
                     assert!(

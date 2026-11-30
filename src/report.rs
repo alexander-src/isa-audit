@@ -6,7 +6,10 @@ use crate::config::CustomProfile;
 use crate::diff::{DiffReport, DirDiffEntry, DirDiffReport, SymbolFeatureAttribution};
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
 
-pub use crate::html::{render_batch_html, render_diff_html, render_dir_diff_html, render_html};
+pub use crate::html::{
+    render_batch_html, render_batch_html_with_top_symbols, render_diff_html, render_dir_diff_html,
+    render_html,
+};
 pub use crate::junit::{
     render_batch_junit, render_diff_junit, render_dir_diff_junit, render_junit,
 };
@@ -321,14 +324,14 @@ pub fn render_text(report: &AuditReport, top_n: usize) -> String {
     }
 
     if let Some(ref syms) = report.by_symbol {
-        if syms.is_empty() {
+        let total_syms = syms.len() + report.truncated_symbols;
+        if total_syms == 0 {
             let _ = writeln!(out, "\nNon-Baseline ISA Features by Symbol: (none)");
         } else {
             let shown = syms.len().min(top_n);
             let _ = writeln!(
                 out,
-                "\nNon-Baseline ISA Features by Symbol (showing {shown} of {}):",
-                syms.len()
+                "\nNon-Baseline ISA Features by Symbol (showing {shown} of {total_syms}):",
             );
             let _ = writeln!(
                 out,
@@ -357,12 +360,16 @@ pub fn render_text(report: &AuditReport, top_n: usize) -> String {
                     feat_summary.join(", ")
                 );
             }
-            if shown < syms.len() {
-                let _ = writeln!(
-                    out,
-                    "  ... ({} additional symbol(s) omitted; increase --top to inspect)",
-                    syms.len() - shown
-                );
+            let omitted = total_syms.saturating_sub(shown);
+            if omitted > 0 {
+                if report.truncated_symbols > 0 {
+                    let _ = writeln!(out, "  ... and {omitted} more symbols");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  ... ({omitted} additional symbol(s) omitted; increase --top to inspect)",
+                    );
+                }
             }
         }
     }
@@ -505,9 +512,9 @@ fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
     let _ = writeln!(out, "{pad}  ]{findings_comma}");
 
     if let Some(ref syms) = report.by_symbol {
-        let syms_comma = if has_samples { "," } else { "" };
+        let trunc_comma = if has_samples { "," } else { "" };
         if syms.is_empty() {
-            let _ = writeln!(out, "{pad}  \"by_symbol\": []{syms_comma}");
+            let _ = writeln!(out, "{pad}  \"by_symbol\": [],");
         } else {
             out.reserve(syms.len().saturating_mul(200));
             let _ = writeln!(out, "{pad}  \"by_symbol\": [");
@@ -542,8 +549,13 @@ fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
                     out.push_str("}}\n");
                 }
             }
-            let _ = writeln!(out, "{pad}  ]{syms_comma}");
+            let _ = writeln!(out, "{pad}  ],");
         }
+        let _ = writeln!(
+            out,
+            "{pad}  \"truncated_symbols\": {}{trunc_comma}",
+            report.truncated_symbols
+        );
     }
 
     if let Some(ref samples) = report.feature_samples {
@@ -1376,14 +1388,14 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
     }
 
     if let Some(ref syms) = report.by_symbol {
-        if syms.is_empty() {
+        let total_syms = syms.len() + report.truncated_symbols;
+        if total_syms == 0 {
             let _ = writeln!(out, "\n#### Non-Baseline ISA Features by Symbol\n\n_None._");
         } else {
             let shown = syms.len().min(top_n);
             let _ = writeln!(
                 out,
-                "\n#### Non-Baseline ISA Features by Symbol (showing {shown} of {})\n",
-                syms.len()
+                "\n#### Non-Baseline ISA Features by Symbol (showing {shown} of {total_syms})\n",
             );
             let _ = writeln!(out, "| Symbol | Min Profile | Count | Features |");
             let _ = writeln!(out, "| --- | --- | ---: | --- |");
@@ -1408,12 +1420,16 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
                     feat_summary.join(", ")
                 );
             }
-            if shown < syms.len() {
-                let _ = writeln!(
-                    out,
-                    "\n_{} additional symbol(s) omitted; increase `--top` to inspect._",
-                    syms.len() - shown
-                );
+            let omitted = total_syms.saturating_sub(shown);
+            if omitted > 0 {
+                if report.truncated_symbols > 0 {
+                    let _ = writeln!(out, "\n_... and {omitted} more symbols_");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "\n_{omitted} additional symbol(s) omitted; increase `--top` to inspect._",
+                    );
+                }
             }
         }
     }
@@ -2480,7 +2496,10 @@ impl BatchTotals {
     }
 }
 
-fn collect_batch_symbols(reports: &[AuditReport]) -> Option<Vec<(&str, &SymbolSummary)>> {
+fn collect_batch_symbols(
+    reports: &[AuditReport],
+    ranked_by_count: bool,
+) -> Option<Vec<(&str, &SymbolSummary)>> {
     if !reports.iter().any(|r| r.by_symbol.is_some()) {
         return None;
     }
@@ -2494,21 +2513,42 @@ fn collect_batch_symbols(reports: &[AuditReport]) -> Option<Vec<(&str, &SymbolSu
                 .map(move |s| (r.path.as_str(), s))
         })
         .collect();
-    syms.sort_by(|a, b| {
-        profile_rank(b.1.min_profile)
-            .cmp(&profile_rank(a.1.min_profile))
-            .then_with(|| b.1.total_non_baseline.cmp(&a.1.total_non_baseline))
-            .then_with(|| b.1.feature_counts.len().cmp(&a.1.feature_counts.len()))
-            .then_with(|| a.0.cmp(b.0))
-            .then_with(|| a.1.member.cmp(&b.1.member))
-            .then_with(|| a.1.symbol.cmp(&b.1.symbol))
-            .then_with(|| a.1.section.cmp(&b.1.section))
-    });
+    if ranked_by_count {
+        syms.sort_by(|a, b| {
+            b.1.total_non_baseline
+                .cmp(&a.1.total_non_baseline)
+                .then_with(|| a.1.symbol.cmp(&b.1.symbol))
+                .then_with(|| a.0.cmp(b.0))
+                .then_with(|| a.1.member.cmp(&b.1.member))
+                .then_with(|| a.1.section.cmp(&b.1.section))
+        });
+    } else {
+        syms.sort_by(|a, b| {
+            profile_rank(b.1.min_profile)
+                .cmp(&profile_rank(a.1.min_profile))
+                .then_with(|| b.1.total_non_baseline.cmp(&a.1.total_non_baseline))
+                .then_with(|| b.1.feature_counts.len().cmp(&a.1.feature_counts.len()))
+                .then_with(|| a.0.cmp(b.0))
+                .then_with(|| a.1.member.cmp(&b.1.member))
+                .then_with(|| a.1.symbol.cmp(&b.1.symbol))
+                .then_with(|| a.1.section.cmp(&b.1.section))
+        });
+    }
     Some(syms)
 }
 
 /// Renders an aggregated human-readable terminal report across multiple audited targets.
 pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n: usize) -> String {
+    render_batch_text_with_top_symbols(reports, skipped_non_elf, top_n, None)
+}
+
+/// Renders an aggregated human-readable terminal report with an optional `--top-symbols` cap.
+pub fn render_batch_text_with_top_symbols(
+    reports: &[AuditReport],
+    skipped_non_elf: usize,
+    top_n: usize,
+    top_symbols: Option<usize>,
+) -> String {
     let totals = BatchTotals::from_reports(reports);
     let mut out = String::new();
     let _ = writeln!(out, "isa-audit batch report:");
@@ -2677,15 +2717,18 @@ pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n:
         }
     }
 
-    if let Some(all_syms) = collect_batch_symbols(reports) {
-        if all_syms.is_empty() {
+    let per_report_truncated: usize = reports.iter().map(|r| r.truncated_symbols).sum();
+    let ranked_by_top_symbols = top_symbols.is_some() || per_report_truncated > 0;
+    if let Some(all_syms) = collect_batch_symbols(reports, ranked_by_top_symbols) {
+        let total_syms = all_syms.len() + per_report_truncated;
+        if total_syms == 0 {
             let _ = writeln!(out, "\nNon-Baseline ISA Features by Symbol: (none)");
         } else {
-            let shown = all_syms.len().min(top_n);
+            let sym_limit = top_symbols.unwrap_or(top_n);
+            let shown = all_syms.len().min(sym_limit);
             let _ = writeln!(
                 out,
-                "\nNon-Baseline ISA Features by Symbol (showing {shown} of {}):",
-                all_syms.len()
+                "\nNon-Baseline ISA Features by Symbol (showing {shown} of {total_syms}):",
             );
             let _ = writeln!(
                 out,
@@ -2714,12 +2757,16 @@ pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n:
                     feat_summary.join(", ")
                 );
             }
-            if shown < all_syms.len() {
-                let _ = writeln!(
-                    out,
-                    "  ... ({} additional symbol(s) omitted; increase --top to inspect)",
-                    all_syms.len() - shown
-                );
+            let omitted = total_syms.saturating_sub(shown);
+            if omitted > 0 {
+                if ranked_by_top_symbols {
+                    let _ = writeln!(out, "  ... and {omitted} more symbols");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  ... ({omitted} additional symbol(s) omitted; increase --top to inspect)",
+                    );
+                }
             }
         }
     }
@@ -2786,6 +2833,11 @@ pub fn render_batch_json(reports: &[AuditReport], skipped_non_elf: usize) -> Str
     }
     out.push_str("  },\n");
 
+    if reports.iter().any(|r| r.by_symbol.is_some()) {
+        let total_truncated: usize = reports.iter().map(|r| r.truncated_symbols).sum();
+        let _ = writeln!(out, "  \"truncated_symbols\": {total_truncated},");
+    }
+
     if reports.is_empty() {
         out.push_str("  \"reports\": []\n");
     } else {
@@ -2806,6 +2858,16 @@ pub fn render_batch_markdown(
     reports: &[AuditReport],
     skipped_non_elf: usize,
     top_n: usize,
+) -> String {
+    render_batch_markdown_with_top_symbols(reports, skipped_non_elf, top_n, None)
+}
+
+/// Renders an aggregated GitHub-flavored Markdown report with an optional `--top-symbols` cap.
+pub fn render_batch_markdown_with_top_symbols(
+    reports: &[AuditReport],
+    skipped_non_elf: usize,
+    top_n: usize,
+    top_symbols: Option<usize>,
 ) -> String {
     let totals = BatchTotals::from_reports(reports);
     let mut out = String::new();
@@ -2944,15 +3006,18 @@ pub fn render_batch_markdown(
         write_samples_markdown(&mut out, &all_samples, true, show_bytes);
     }
 
-    if let Some(all_syms) = collect_batch_symbols(reports) {
-        if all_syms.is_empty() {
+    let per_report_truncated: usize = reports.iter().map(|r| r.truncated_symbols).sum();
+    let ranked_by_top_symbols = top_symbols.is_some() || per_report_truncated > 0;
+    if let Some(all_syms) = collect_batch_symbols(reports, ranked_by_top_symbols) {
+        let total_syms = all_syms.len() + per_report_truncated;
+        if total_syms == 0 {
             let _ = writeln!(out, "\n#### Non-Baseline ISA Features by Symbol\n\n_None._");
         } else {
-            let shown = all_syms.len().min(top_n);
+            let sym_limit = top_symbols.unwrap_or(top_n);
+            let shown = all_syms.len().min(sym_limit);
             let _ = writeln!(
                 out,
-                "\n#### Non-Baseline ISA Features by Symbol (showing {shown} of {})\n",
-                all_syms.len()
+                "\n#### Non-Baseline ISA Features by Symbol (showing {shown} of {total_syms})\n",
             );
             let _ = writeln!(out, "| File | Symbol | Min Profile | Count | Features |");
             let _ = writeln!(out, "| --- | --- | --- | ---: | --- |");
@@ -2978,12 +3043,16 @@ pub fn render_batch_markdown(
                     feat_summary.join(", ")
                 );
             }
-            if shown < all_syms.len() {
-                let _ = writeln!(
-                    out,
-                    "\n_{} additional symbol(s) omitted; increase `--top` to inspect._",
-                    all_syms.len() - shown
-                );
+            let omitted = total_syms.saturating_sub(shown);
+            if omitted > 0 {
+                if ranked_by_top_symbols {
+                    let _ = writeln!(out, "\n_... and {omitted} more symbols_");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "\n_{omitted} additional symbol(s) omitted; increase `--top` to inspect._",
+                    );
+                }
             }
         }
     }
@@ -3209,6 +3278,7 @@ pub fn render_batch_github(reports: &[AuditReport]) -> String {
 #[derive(Debug, Clone)]
 pub struct BenchReport {
     pub path: String,
+    pub arch: Option<String>,
     pub section_filter: Option<String>,
     pub executable_bytes: usize,
     pub instructions_per_pass: u64,
@@ -3216,12 +3286,16 @@ pub struct BenchReport {
     pub elapsed_secs: f64,
     pub mib_per_sec: f64,
     pub m_insns_per_sec: f64,
+    pub ns_per_insn: f64,
 }
 
 /// Renders benchmark results in human-readable terminal format.
 pub fn render_bench_text(bench: &BenchReport) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "isa-audit benchmark: {}", bench.path);
+    if let Some(ref arch) = bench.arch {
+        let _ = writeln!(out, "  arch             : {arch}");
+    }
     if let Some(ref sec) = bench.section_filter {
         let _ = writeln!(out, "  section          : {sec}");
     }
@@ -3234,23 +3308,66 @@ pub fn render_bench_text(bench: &BenchReport) -> String {
     let _ = writeln!(out, "  elapsed          : {:.4} s", bench.elapsed_secs);
     let _ = writeln!(
         out,
-        "  throughput       : {:.2} MiB/s ({:.2} M insns/s)",
-        bench.mib_per_sec, bench.m_insns_per_sec
+        "  throughput       : {:.2} MiB/s ({:.2} M insns/s, {:.2} ns/insn)",
+        bench.mib_per_sec, bench.m_insns_per_sec, bench.ns_per_insn
     );
     out
 }
 
-/// Renders benchmark results as strict RFC 8259 JSON.
-pub fn render_bench_json(bench: &BenchReport) -> String {
+fn write_bench_entry_json(out: &mut String, bench: &BenchReport, pad: &str) {
+    let arch_json = match &bench.arch {
+        Some(a) => json_escape(a),
+        None => "null".to_string(),
+    };
     let section_json = match &bench.section_filter {
         Some(sec) => json_escape(sec),
         None => "null".to_string(),
     };
+    let insns_per_sec = bench.m_insns_per_sec * 1_000_000.0;
+    let _ = writeln!(out, "{pad}{{");
+    let _ = writeln!(out, "{pad}  \"arch\": {arch_json},");
+    let _ = writeln!(out, "{pad}  \"path\": {},", json_escape(&bench.path));
+    let _ = writeln!(out, "{pad}  \"section_filter\": {section_json},");
+    let _ = writeln!(
+        out,
+        "{pad}  \"executable_bytes\": {},",
+        bench.executable_bytes
+    );
+    let _ = writeln!(
+        out,
+        "{pad}  \"instructions_per_pass\": {},",
+        bench.instructions_per_pass
+    );
+    let _ = writeln!(out, "{pad}  \"iterations\": {},", bench.iterations);
+    let _ = writeln!(out, "{pad}  \"elapsed_secs\": {:.6},", bench.elapsed_secs);
+    let _ = writeln!(out, "{pad}  \"mib_per_sec\": {:.2},", bench.mib_per_sec);
+    let _ = writeln!(out, "{pad}  \"insns_per_sec\": {:.2},", insns_per_sec);
+    let _ = writeln!(
+        out,
+        "{pad}  \"m_insns_per_sec\": {:.2},",
+        bench.m_insns_per_sec
+    );
+    let _ = writeln!(out, "{pad}  \"ns_per_insn\": {:.2}", bench.ns_per_insn);
+    let _ = write!(out, "{pad}}}");
+}
+
+/// Renders benchmark results as strict RFC 8259 JSON.
+pub fn render_bench_json(bench: &BenchReport) -> String {
+    let arch_json = match &bench.arch {
+        Some(a) => json_escape(a),
+        None => "null".to_string(),
+    };
+    let section_json = match &bench.section_filter {
+        Some(sec) => json_escape(sec),
+        None => "null".to_string(),
+    };
+    let insns_per_sec = bench.m_insns_per_sec * 1_000_000.0;
     let mut out = String::new();
     out.push_str("{\n");
     let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
     let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "  \"mode\": \"bench\",");
+    let _ = writeln!(out, "  \"arch\": {arch_json},");
     let _ = writeln!(out, "  \"path\": {},", json_escape(&bench.path));
     let _ = writeln!(out, "  \"section_filter\": {section_json},");
     let _ = writeln!(out, "  \"executable_bytes\": {},", bench.executable_bytes);
@@ -3262,7 +3379,63 @@ pub fn render_bench_json(bench: &BenchReport) -> String {
     let _ = writeln!(out, "  \"iterations\": {},", bench.iterations);
     let _ = writeln!(out, "  \"elapsed_secs\": {:.6},", bench.elapsed_secs);
     let _ = writeln!(out, "  \"mib_per_sec\": {:.2},", bench.mib_per_sec);
-    let _ = writeln!(out, "  \"m_insns_per_sec\": {:.2}", bench.m_insns_per_sec);
+    let _ = writeln!(out, "  \"insns_per_sec\": {:.2},", insns_per_sec);
+    let _ = writeln!(out, "  \"m_insns_per_sec\": {:.2},", bench.m_insns_per_sec);
+    let _ = writeln!(out, "  \"ns_per_insn\": {:.2}", bench.ns_per_insn);
+    out.push_str("}\n");
+    out
+}
+
+/// Renders multi-architecture benchmark suite results (`bench --arch all`) in terminal format.
+pub fn render_bench_suite_text(results: &[BenchReport]) -> String {
+    let mut out = String::new();
+    let iters = results.first().map(|r| r.iterations).unwrap_or(0);
+    let _ = writeln!(
+        out,
+        "isa-audit multi-architecture benchmark (synthetic, {iters} iterations/arch):"
+    );
+    let _ = writeln!(
+        out,
+        "  {:<10} {:>10} {:>12} {:>10} {:>11} {:>12} {:>9}",
+        "ARCH", "BYTES", "INSNS/PASS", "ELAPSED", "MiB/s", "M INSNS/s", "ns/INSN"
+    );
+    let _ = writeln!(out, "  {}", "-".repeat(80));
+    for r in results {
+        let arch = r.arch.as_deref().unwrap_or("unknown");
+        let _ = writeln!(
+            out,
+            "  {:<10} {:>10} {:>12} {:>8.4} s {:>11.2} {:>12.2} {:>9.2}",
+            arch,
+            r.executable_bytes,
+            r.instructions_per_pass,
+            r.elapsed_secs,
+            r.mib_per_sec,
+            r.m_insns_per_sec,
+            r.ns_per_insn
+        );
+    }
+    out
+}
+
+/// Renders multi-architecture benchmark suite results (`bench --arch all`) as strict RFC 8259 JSON.
+pub fn render_bench_suite_json(results: &[BenchReport]) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
+    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "  \"mode\": \"bench\",");
+    let _ = writeln!(out, "  \"arch\": \"all\",");
+    if results.is_empty() {
+        out.push_str("  \"results\": []\n");
+    } else {
+        out.push_str("  \"results\": [\n");
+        for (idx, r) in results.iter().enumerate() {
+            let comma = if idx + 1 < results.len() { "," } else { "" };
+            write_bench_entry_json(&mut out, r, "    ");
+            let _ = writeln!(out, "{comma}");
+        }
+        out.push_str("  ]\n");
+    }
     out.push_str("}\n");
     out
 }
@@ -3357,6 +3530,7 @@ mod tests {
                 },
             ],
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3499,6 +3673,7 @@ mod tests {
                 bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3555,6 +3730,7 @@ mod tests {
                 bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3619,6 +3795,7 @@ mod tests {
                     total_non_baseline: 1,
                 },
             ]),
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3675,6 +3852,7 @@ mod tests {
                 bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3777,6 +3955,7 @@ mod tests {
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3812,6 +3991,7 @@ mod tests {
                 bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3873,6 +4053,7 @@ mod tests {
                 feature_counts: BTreeMap::from([(IsaFeature::Avx, 1)]),
                 total_non_baseline: 1,
             }]),
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3899,6 +4080,7 @@ mod tests {
                 feature_counts: BTreeMap::from([(IsaFeature::AvxVnni, 2)]),
                 total_non_baseline: 2,
             }]),
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };
@@ -3960,6 +4142,7 @@ mod tests {
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: None,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         };

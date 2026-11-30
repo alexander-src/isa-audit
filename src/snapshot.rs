@@ -394,6 +394,14 @@ fn parse_single_report(obj: &BTreeMap<String, JsonValue>) -> Result<AuditReport,
         }
     };
 
+    let truncated_symbols = match obj.get("truncated_symbols") {
+        None | Some(JsonValue::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| "field 'truncated_symbols' must be a non-negative integer".to_string())?
+            as usize,
+    };
+
     Ok(AuditReport {
         path,
         arch,
@@ -410,6 +418,7 @@ fn parse_single_report(obj: &BTreeMap<String, JsonValue>) -> Result<AuditReport,
         violations_truncated: false,
         findings: Vec::new(),
         by_symbol,
+        truncated_symbols,
         feature_samples: None,
         show_bytes: false,
     })
@@ -866,6 +875,7 @@ mod tests {
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol,
+            truncated_symbols: 0,
             feature_samples: None,
             show_bytes: false,
         }

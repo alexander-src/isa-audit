@@ -150,6 +150,9 @@ pub struct AuditOptions {
     pub max_findings: usize,
     /// When true, aggregate non-baseline ISA features by resolved function symbol.
     pub by_symbol: bool,
+    /// Optional maximum number of ranked non-baseline symbols retained in `by_symbol`
+    /// (sorted descending by instruction count, tie-broken by symbol name; implies `by_symbol`).
+    pub top_symbols: Option<usize>,
     /// Scoped per-symbol allowlist rules exempting runtime-dispatched kernels from policy failures.
     pub allow_symbols: Vec<SymbolAllowRule>,
     /// When true, suppress policy violations inside `STT_GNU_IFUNC` symbols.
@@ -173,6 +176,11 @@ impl AuditOptions {
     pub const fn collect_samples(&self) -> bool {
         (self.show_offsets || self.show_bytes) && self.max_samples > 0
     }
+
+    /// Returns true when per-symbol feature aggregation is enabled.
+    pub const fn track_by_symbol(&self) -> bool {
+        self.by_symbol || self.top_symbols.is_some()
+    }
 }
 
 impl Default for AuditOptions {
@@ -182,6 +190,7 @@ impl Default for AuditOptions {
             forbidden: BTreeSet::new(),
             max_findings: 50,
             by_symbol: false,
+            top_symbols: None,
             allow_symbols: Vec::new(),
             ignore_ifunc: false,
             expected_arch: None,
@@ -262,6 +271,7 @@ pub struct AuditReport {
     pub violations_truncated: bool,
     pub findings: Vec<Finding>,
     pub by_symbol: Option<Vec<SymbolSummary>>,
+    pub truncated_symbols: usize,
     pub feature_samples: Option<BTreeMap<IsaFeature, Vec<FeatureSample>>>,
     pub show_bytes: bool,
 }
@@ -362,9 +372,10 @@ impl ScanAccumulator {
         mut self,
         arch: TargetArch,
         enabled: bool,
-    ) -> (Self, Option<Vec<SymbolSummary>>) {
+        top_symbols: Option<usize>,
+    ) -> (Self, Option<Vec<SymbolSummary>>, usize) {
         if !enabled {
-            return (self, None);
+            return (self, None, 0);
         }
         let symbol_features = std::mem::take(&mut self.symbol_features);
         let mut list: Vec<SymbolSummary> = Vec::with_capacity(symbol_features.len());
@@ -382,17 +393,29 @@ impl ScanAccumulator {
             });
         }
 
-        list.sort_by(|a, b| {
-            profile_rank(b.min_profile)
-                .cmp(&profile_rank(a.min_profile))
-                .then_with(|| b.total_non_baseline.cmp(&a.total_non_baseline))
-                .then_with(|| b.feature_counts.len().cmp(&a.feature_counts.len()))
-                .then_with(|| a.member.cmp(&b.member))
-                .then_with(|| a.symbol.cmp(&b.symbol))
-                .then_with(|| a.section.cmp(&b.section))
-        });
-
-        (self, Some(list))
+        if let Some(limit) = top_symbols {
+            list.sort_by(|a, b| {
+                b.total_non_baseline
+                    .cmp(&a.total_non_baseline)
+                    .then_with(|| a.symbol.cmp(&b.symbol))
+                    .then_with(|| a.member.cmp(&b.member))
+                    .then_with(|| a.section.cmp(&b.section))
+            });
+            let truncated = list.len().saturating_sub(limit);
+            list.truncate(limit);
+            (self, Some(list), truncated)
+        } else {
+            list.sort_by(|a, b| {
+                profile_rank(b.min_profile)
+                    .cmp(&profile_rank(a.min_profile))
+                    .then_with(|| b.total_non_baseline.cmp(&a.total_non_baseline))
+                    .then_with(|| b.feature_counts.len().cmp(&a.feature_counts.len()))
+                    .then_with(|| a.member.cmp(&b.member))
+                    .then_with(|| a.symbol.cmp(&b.symbol))
+                    .then_with(|| a.section.cmp(&b.section))
+            });
+            (self, Some(list), 0)
+        }
     }
 }
 
@@ -432,7 +455,8 @@ fn audit_binary_inner(
     let mut acc = ScanAccumulator::new(track_suppressed);
     scan_elf_into(None, elf, opts, &mut acc);
 
-    let (acc, by_symbol) = acc.finish_by_symbol(elf.arch, opts.by_symbol);
+    let (acc, by_symbol, truncated_symbols) =
+        acc.finish_by_symbol(elf.arch, opts.track_by_symbol(), opts.top_symbols);
     let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
     let min_profile = infer_min_profile_for_arch(elf.arch, &observed);
     let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
@@ -458,6 +482,7 @@ fn audit_binary_inner(
         violations_truncated,
         findings: acc.findings,
         by_symbol,
+        truncated_symbols,
         feature_samples,
         show_bytes: opts.show_bytes,
     };
@@ -556,7 +581,8 @@ fn audit_archive_inner(
     let resolved_arch = archive_arch
         .or(opts.expected_arch)
         .unwrap_or(TargetArch::X86_64);
-    let (acc, by_symbol) = acc.finish_by_symbol(resolved_arch, opts.by_symbol);
+    let (acc, by_symbol, truncated_symbols) =
+        acc.finish_by_symbol(resolved_arch, opts.track_by_symbol(), opts.top_symbols);
     let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
     let min_profile = infer_min_profile_for_arch(resolved_arch, &observed);
     let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
@@ -582,6 +608,7 @@ fn audit_archive_inner(
         violations_truncated,
         findings: acc.findings,
         by_symbol,
+        truncated_symbols,
         feature_samples,
         show_bytes: opts.show_bytes,
     };
@@ -1034,7 +1061,7 @@ fn scan_boundary_slice(
 
     let baseline_idx = elf.arch.baseline_feature().index();
     let baseline_forbidden = (forbidden_mask & (1u128 << baseline_idx)) != 0;
-    let track_by_symbol = opts.by_symbol;
+    let track_by_symbol = opts.track_by_symbol();
     let sec_bytes = sec.bytes;
     let sec_vaddr = sec.vaddr;
 
@@ -1794,7 +1821,7 @@ fn scan_section(
             }
         }
 
-        if opts.by_symbol {
+        if opts.track_by_symbol() {
             for (sym_idx, counts) in res.local_sym_counts {
                 let entry = merged_sym_counts
                     .entry(sym_idx)
@@ -1821,7 +1848,7 @@ fn scan_section(
         }
     }
 
-    if opts.by_symbol {
+    if opts.track_by_symbol() {
         for (sym_idx, counts) in merged_sym_counts {
             let sym_name = match sym_idx {
                 Some(idx) => elf.symbols[idx].name.clone(),
