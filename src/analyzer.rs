@@ -9,6 +9,9 @@ use crate::elf::{try_load_selective_elf, ElfBinary, ExecSection, OwnedSelectiveE
 use crate::isa::{
     infer_min_profile_for_arch, parse_feature_list, profile_rank, IsaFeature, TargetArch,
 };
+use crate::macho::{
+    is_fat_header_magic, is_macho64, is_macho_magic, parse_macho64, FatBinary, MachOError,
+};
 
 const _: () = assert!(IsaFeature::COUNT <= 128);
 
@@ -151,6 +154,9 @@ pub struct AuditOptions {
     pub ignore_ifunc: bool,
     /// Optional architecture enforced by the active policy (e.g. from `--target`); mismatches error.
     pub expected_arch: Option<TargetArch>,
+    /// Optional explicit architecture selector (e.g. `--arch x86-64`), used to select a single
+    /// slice from Universal/Fat Mach-O binaries or assert target architecture.
+    pub arch_filter: Option<TargetArch>,
 }
 
 impl Default for AuditOptions {
@@ -163,6 +169,7 @@ impl Default for AuditOptions {
             allow_symbols: Vec::new(),
             ignore_ifunc: false,
             expected_arch: None,
+            arch_filter: None,
         }
     }
 }
@@ -229,8 +236,9 @@ impl AuditReport {
 }
 
 pub use crate::diff::{
-    diff_directories, diff_reports, diff_reports_with_options, validate_diff_arches, DiffOptions,
-    DiffReport, DirDiffEntry, DirDiffReport, FeatureDelta, SymbolFeatureAttribution,
+    diff_directories, diff_report_slices, diff_reports, diff_reports_with_options,
+    validate_diff_arches, DiffOptions, DiffReport, DirDiffEntry, DirDiffReport, FeatureDelta,
+    SymbolFeatureAttribution,
 };
 
 type SymbolKey = (Option<String>, String, String);
@@ -301,6 +309,13 @@ impl ScanAccumulator {
 }
 
 fn ensure_arch_matches(path: &str, arch: TargetArch, opts: &AuditOptions) -> Result<(), String> {
+    if let Some(req) = opts.arch_filter {
+        if req != arch {
+            return Err(format!(
+                "architecture mismatch for '{path}': binary is {arch}, but --arch requested {req}"
+            ));
+        }
+    }
     if let Some(expected) = opts.expected_arch {
         if expected != arch {
             return Err(format!(
@@ -389,15 +404,23 @@ pub fn audit_archive(
     let mut acc = ScanAccumulator::new();
 
     for member in &archive.members {
-        if !member.data.starts_with(b"\x7fELF") {
+        let elf = if member.data.starts_with(b"\x7fELF") {
+            ElfBinary::parse(member.data).map_err(|e| {
+                format!(
+                    "failed to parse ELF member '{}' in '{path_str}': {e}",
+                    member.name
+                )
+            })?
+        } else if is_macho64(member.data) {
+            parse_macho64(member.data).map_err(|e| {
+                format!(
+                    "failed to parse Mach-O member '{}' in '{path_str}': {e}",
+                    member.name
+                )
+            })?
+        } else {
             continue;
-        }
-        let elf = ElfBinary::parse(member.data).map_err(|e| {
-            format!(
-                "failed to parse ELF member '{}' in '{path_str}': {e}",
-                member.name
-            )
-        })?;
+        };
         ensure_arch_matches(&path_str, elf.arch, opts)?;
         if let Some(prev) = archive_arch {
             if prev != elf.arch {
@@ -445,39 +468,131 @@ pub fn audit_archive(
     })
 }
 
-/// Detects whether raw bytes are a Unix `.a` archive or standalone ELF64 binary and audits them.
-pub fn audit_input(
+/// Audits raw bytes of an ELF64 binary, 64-bit Mach-O binary, Mach-O Universal/Fat
+/// container, or Unix `.a` static archive, returning one `AuditReport` per audited slice.
+pub fn audit_input_multi(
     path: impl Into<String>,
     raw: &[u8],
     opts: &AuditOptions,
-) -> Result<AuditReport, String> {
+) -> Result<Vec<AuditReport>, String> {
     let path_str = path.into();
     if is_archive(raw) {
         let archive = Archive::parse(raw)
             .map_err(|e| format!("failed to parse archive '{path_str}': {e}"))?;
-        audit_archive(path_str, &archive, opts)
-    } else {
-        let elf =
-            ElfBinary::parse(raw).map_err(|e| format!("failed to parse ELF '{path_str}': {e}"))?;
-        ensure_arch_matches(&path_str, elf.arch, opts)?;
-        let report = audit_binary(path_str.clone(), &elf, opts);
+        return Ok(vec![audit_archive(path_str, &archive, opts)?]);
+    }
+    if is_fat_header_magic(raw) {
+        let fat = FatBinary::parse(raw)
+            .map_err(|e| format!("failed to parse Universal/Fat binary '{path_str}': {e}"))?;
+        let supported: Vec<_> = fat
+            .slices
+            .iter()
+            .filter_map(|s| s.arch.map(|arch| (arch, s)))
+            .collect();
+        if supported.is_empty() {
+            return Err(format!(
+                "failed to parse Universal/Fat binary '{path_str}': {}",
+                MachOError::NoSupportedSlices
+            ));
+        }
+
+        let selected: Vec<_> = if let Some(req_arch) = opts.arch_filter {
+            let matching: Vec<_> = supported
+                .iter()
+                .copied()
+                .filter(|&(arch, _)| arch == req_arch)
+                .collect();
+            if matching.is_empty() {
+                let avail: Vec<&str> = supported.iter().map(|(a, _)| a.as_str()).collect();
+                return Err(format!(
+                    "universal binary '{path_str}' contains no {req_arch} slice (available: {})",
+                    avail.join(", ")
+                ));
+            }
+            matching
+        } else {
+            supported
+        };
+
+        let multi_slice = selected.len() > 1;
+        let mut reports = Vec::with_capacity(selected.len());
+        for (arch, slice) in selected {
+            let slice_label = format!("{path_str}({})", arch.slice_label());
+            let mut slice_opts = opts.clone();
+            slice_opts.arch_filter = None;
+            let mut slice_reports = audit_input_multi(slice_label, slice.bytes, &slice_opts)
+                .map_err(|err| {
+                    if multi_slice && err.contains("architecture mismatch") {
+                        format!(
+                            "{err} (pass --arch <x86-64|aarch64> to select one slice of a universal binary)"
+                        )
+                    } else {
+                        err
+                    }
+                })?;
+            reports.append(&mut slice_reports);
+        }
+        return Ok(reports);
+    }
+    if is_macho_magic(raw) {
+        let macho =
+            parse_macho64(raw).map_err(|e| format!("failed to parse Mach-O '{path_str}': {e}"))?;
+        ensure_arch_matches(&path_str, macho.arch, opts)?;
+        let report = audit_binary(path_str.clone(), &macho, opts);
         let available_sections: BTreeSet<String> =
-            elf.exec_sections.iter().map(|s| s.name.clone()).collect();
+            macho.exec_sections.iter().map(|s| s.name.clone()).collect();
         ensure_section_filter_matched(
             &path_str,
             opts,
             &report.sections_scanned,
             &available_sections,
         )?;
-        Ok(report)
+        return Ok(vec![report]);
+    }
+
+    let elf =
+        ElfBinary::parse(raw).map_err(|e| format!("failed to parse ELF '{path_str}': {e}"))?;
+    ensure_arch_matches(&path_str, elf.arch, opts)?;
+    let report = audit_binary(path_str.clone(), &elf, opts);
+    let available_sections: BTreeSet<String> =
+        elf.exec_sections.iter().map(|s| s.name.clone()).collect();
+    ensure_section_filter_matched(
+        &path_str,
+        opts,
+        &report.sections_scanned,
+        &available_sections,
+    )?;
+    Ok(vec![report])
+}
+
+/// Detects whether raw bytes are a Unix `.a` archive, 64-bit Mach-O, single-slice Fat binary,
+/// or standalone ELF64 binary and audits them into a single `AuditReport`.
+pub fn audit_input(
+    path: impl Into<String>,
+    raw: &[u8],
+    opts: &AuditOptions,
+) -> Result<AuditReport, String> {
+    let path_str = path.into();
+    let mut reports = audit_input_multi(path_str.clone(), raw, opts)?;
+    if reports.len() == 1 {
+        Ok(reports.pop().unwrap())
+    } else {
+        Err(format!(
+            "universal binary '{path_str}' has {} architecture slices; pass --arch <x86-64|aarch64> or use audit_input_multi",
+            reports.len()
+        ))
     }
 }
 
 /// Minimum file size (1 MiB) before `audit_path` uses selective ELF64 section loading.
 const SELECTIVE_ELF_THRESHOLD: u64 = 1_048_576;
 
-/// Reads an ELF64 binary, standard `.a` archive, or GNU thin `.a` archive from disk and audits it.
-pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditReport, String> {
+/// Reads an ELF64 binary, 64-bit Mach-O binary, Universal/Fat Mach-O binary, standard `.a`
+/// archive, or GNU thin `.a` archive from disk and returns one `AuditReport` per slice.
+pub fn audit_path_multi(
+    path: impl AsRef<Path>,
+    opts: &AuditOptions,
+) -> Result<Vec<AuditReport>, String> {
     let path_ref = path.as_ref();
     let path_str = path_ref.to_string_lossy().into_owned();
 
@@ -519,7 +634,7 @@ pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditRe
                     &report.sections_scanned,
                     &available_sections,
                 )?;
-                return Ok(report);
+                return Ok(vec![report]);
             }
         }
     }
@@ -533,9 +648,24 @@ pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditRe
         let owned = OwnedArchive::from_thin_bytes(&raw, base_dir)
             .map_err(|e| format!("failed to parse thin archive '{path_str}': {e}"))?;
         let borrowed = owned.as_archive();
-        audit_archive(path_str, &borrowed, opts)
+        Ok(vec![audit_archive(path_str, &borrowed, opts)?])
     } else {
-        audit_input(path_str, &raw, opts)
+        audit_input_multi(path_str, &raw, opts)
+    }
+}
+
+/// Reads a single-architecture binary or `.a` archive from disk and audits it.
+pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditReport, String> {
+    let path_ref = path.as_ref();
+    let path_str = path_ref.to_string_lossy().into_owned();
+    let mut reports = audit_path_multi(path_ref, opts)?;
+    if reports.len() == 1 {
+        Ok(reports.pop().unwrap())
+    } else {
+        Err(format!(
+            "universal binary '{path_str}' has {} architecture slices; pass --arch <x86-64|aarch64> or use audit_path_multi",
+            reports.len()
+        ))
     }
 }
 

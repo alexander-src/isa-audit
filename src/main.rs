@@ -8,12 +8,15 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
-use isa_audit::analyzer::{audit_archive, audit_input, audit_path, AuditOptions, SymbolAllowRule};
+use isa_audit::analyzer::{
+    audit_archive, audit_input_multi, audit_path_multi, AuditOptions, SymbolAllowRule,
+};
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::completions::{render_completions, Shell};
 use isa_audit::config::PolicyConfig;
 use isa_audit::diff::{
-    diff_directories, diff_reports_with_options, validate_diff_arches, DiffOptions,
+    diff_directories, diff_report_slices, diff_reports_with_options, validate_diff_arches,
+    DiffOptions,
 };
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
@@ -69,12 +72,14 @@ enum Command {
         by_symbol: bool,
         recursive: bool,
         excludes: Vec<String>,
+        arch_filter: Option<TargetArch>,
         quiet: bool,
     },
     Bench {
         path: PathBuf,
         iterations: usize,
         section_filter: Option<String>,
+        arch_filter: Option<TargetArch>,
         format: ReportFormat,
         out: Option<PathBuf>,
     },
@@ -95,23 +100,24 @@ fn help_text(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Root => {
             "\
-isa-audit: x86-64/AArch64 ELF64 binary and Unix .a archive ISA feature auditor and CI gate
+isa-audit: x86-64/AArch64 ELF64, Mach-O 64-bit, Universal/Fat, and Unix .a ISA auditor and CI gate
 
 USAGE:
-  isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--exclude GLOB]...
-                                           [--format text|json|sarif|markdown|github]
+  isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64]
+                                           [--exclude GLOB]... [--format text|json|sarif|markdown|github]
                                            [--out FILE] [--section NAME] [--by-symbol] [--top N]
-  isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--allow FEAT,...]
-                                           [--forbid FEAT,...] [--allow-symbol GLOB[=FEAT,...]]...
-                                           [--ignore-ifunc] [-r] [--exclude GLOB]... [--fail-fast]
-                                           [-q] [--format text|json|sarif|markdown|github]
-                                           [--out FILE] [--section NAME] [--by-symbol]
-                                           [--max-findings N] [--top N]
-  isa-audit diff        <before> <after>   [-r] [--exclude GLOB]... [--ignore FEAT,...]...
-                                           [--by-symbol] [-q] [--format text|json|sarif|markdown|github]
-                                           [--out FILE] [--section NAME] [--fail-on-regression]
-  isa-audit bench       <binary|archive.a> [--iterations N] [--format text|json]
-                                           [--section NAME] [--out FILE]
+  isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64]
+                                           [--allow FEAT,...] [--forbid FEAT,...]
+                                           [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
+                                           [-r] [--exclude GLOB]... [--fail-fast] [-q]
+                                           [--format text|json|sarif|markdown|github] [--out FILE]
+                                           [--section NAME] [--by-symbol] [--max-findings N] [--top N]
+  isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64] [--exclude GLOB]...
+                                           [--ignore FEAT,...]... [--by-symbol] [-q]
+                                           [--format text|json|sarif|markdown|github] [--out FILE]
+                                           [--section NAME] [--fail-on-regression]
+  isa-audit bench       <binary|archive.a> [--iterations N] [--arch x86-64|aarch64]
+                                           [--format text|json] [--section NAME] [--out FILE]
   isa-audit profiles    [--format text|json|markdown] [--out FILE]
   isa-audit completions <bash|zsh|fish>    [--out FILE]
   isa-audit man         [--out FILE]
@@ -152,6 +158,7 @@ USAGE:
 
 OPTIONS:
   -c, --config <FILE>                             Load policy/walk defaults from TOML config file
+      --arch <x86-64|aarch64>                     Select one architecture slice (Universal/Fat Mach-O) or enforce arch
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
   -q, --quiet                                     Suppress stdout when exit code is 0
@@ -173,6 +180,7 @@ USAGE:
 OPTIONS:
   -c, --config <FILE>                             Load policy/walk defaults from TOML config file
   -t, --target <PROFILE>                          Enforce built-in profile (see 'isa-audit profiles')
+      --arch <x86-64|aarch64>                     Select one architecture slice (Universal/Fat Mach-O) or enforce arch
       --allow <FEAT,...>                          Permit specific ISA features on top of --target
       --forbid <FEAT,...>                         Forbid specific ISA features (overrides --allow)
       --allow-symbol <GLOB[=FEAT,...]>            Allow all or listed features inside matching symbols (repeatable)
@@ -201,6 +209,7 @@ USAGE:
 
 OPTIONS:
   -r, --recursive                                 Recursively diff two directories by relative path
+      --arch <x86-64|aarch64>                     Select one architecture slice when diffing Universal/Fat binaries
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
       --ignore <FEAT,...>                         Exclude expected added ISA features from regression failure (repeatable)
       --by-symbol                                 Attribute newly added and removed ISA features to ELF symbols
@@ -219,6 +228,7 @@ USAGE:
 
 OPTIONS:
   -n, --iterations <N>                     Number of decode passes to time (default: 50)
+      --arch <x86-64|aarch64>              Select one architecture slice in Universal/Fat binaries
   -f, --format <text|json>                 Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -s, --section <NAME>                     Benchmark only executable section NAME (errors if unmatched)
@@ -375,6 +385,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut cli_excludes: Vec<String> = Vec::new();
     let mut fail_fast = false;
     let mut cli_target_arch: Option<TargetArch> = None;
+    let mut cli_arch_filter: Option<TargetArch> = None;
     let mut cli_max_findings: Option<usize> = None;
     let mut top_n: usize = 25;
     let mut by_symbol = false;
@@ -410,6 +421,10 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             "-c" | "--config" => {
                 let v = take_value(rest, &mut i, "--config", inline)?;
                 config_path = Some(PathBuf::from(v));
+            }
+            "--arch" => {
+                let v = take_value(rest, &mut i, "--arch", inline)?;
+                cli_arch_filter = Some(TargetArch::from_str(&v)?);
             }
             "-r" | "--recursive" => {
                 reject_inline_value(flag, inline)?;
@@ -521,8 +536,18 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         );
     }
 
-    // Determine and validate policy target architecture across target/allow/forbid.
+    // Determine and validate policy target architecture across --arch/target/allow/forbid.
     let mut expected_arch = cli_target_arch.or_else(|| cfg.target.map(TargetProfile::arch));
+    if let (Some(req), Some(policy_arch)) = (cli_arch_filter, expected_arch) {
+        if req != policy_arch {
+            return Err(format!(
+                "architecture mismatch: --arch {req} conflicts with policy target architecture {policy_arch}"
+            ));
+        }
+    }
+    if expected_arch.is_none() {
+        expected_arch = cli_arch_filter;
+    }
     for (src_label, feats) in [
         ("config allow", &cfg.allow),
         ("config forbid", &cfg.forbid),
@@ -582,6 +607,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         allow_symbols,
         ignore_ifunc,
         expected_arch,
+        arch_filter: cli_arch_filter,
     };
 
     let audit_args = AuditArgs {
@@ -613,6 +639,7 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
     let mut by_symbol = false;
     let mut recursive = false;
     let mut excludes: Vec<String> = Vec::new();
+    let mut arch_filter: Option<TargetArch> = None;
     let mut quiet = false;
     let mut end_of_opts = false;
 
@@ -642,6 +669,10 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
             "-r" | "--recursive" => {
                 reject_inline_value(flag, inline)?;
                 recursive = true;
+            }
+            "--arch" => {
+                let v = take_value(rest, &mut i, "--arch", inline)?;
+                arch_filter = Some(TargetArch::from_str(&v)?);
             }
             "--exclude" => {
                 let v = take_value(rest, &mut i, "--exclude", inline)?;
@@ -691,6 +722,18 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
         return Err("diff requires two arguments: <before> <after>".to_string());
     }
 
+    if let Some(req_arch) = arch_filter {
+        for &feat in &ignore_features {
+            if feat.arch() != req_arch {
+                return Err(format!(
+                    "architecture mismatch in --ignore: feature '{}' belongs to {}, but --arch targets {req_arch}",
+                    feat.id(),
+                    feat.arch()
+                ));
+            }
+        }
+    }
+
     let mut iter = paths.into_iter();
     let before = iter.next().unwrap();
     let after = iter.next().unwrap();
@@ -705,6 +748,7 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
         by_symbol,
         recursive,
         excludes,
+        arch_filter,
         quiet,
     })
 }
@@ -713,6 +757,7 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
     let mut path: Option<PathBuf> = None;
     let mut iterations: usize = 50;
     let mut section_filter: Option<String> = None;
+    let mut arch_filter: Option<TargetArch> = None;
     let mut format = ReportFormat::Text;
     let mut out: Option<PathBuf> = None;
     let mut end_of_opts = false;
@@ -762,6 +807,10 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
             "--section" | "-s" => {
                 section_filter = Some(take_value(rest, &mut i, "--section", inline)?);
             }
+            "--arch" => {
+                let v = take_value(rest, &mut i, "--arch", inline)?;
+                arch_filter = Some(TargetArch::from_str(&v)?);
+            }
             _ => {
                 return Err(format!("unknown flag '{raw_arg}'"));
             }
@@ -774,6 +823,7 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
         path,
         iterations,
         section_filter,
+        arch_filter,
         format,
         out,
     })
@@ -902,16 +952,37 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     let is_batch = args.paths.len() > 1 || args.recursive || any_input_is_dir;
 
     if !is_batch {
-        let report = audit_path(&args.paths[0], &args.opts)?;
-        let exit_fail = is_check && !report.passed();
+        let reports = audit_path_multi(&args.paths[0], &args.opts)?;
+        if reports.len() == 1 {
+            let report = &reports[0];
+            let exit_fail = is_check && !report.passed();
 
+            if out.is_some() || !args.quiet || exit_fail {
+                let rendered = match args.format {
+                    ReportFormat::Text => render_text(report, args.top_n),
+                    ReportFormat::Json => render_json(report),
+                    ReportFormat::Sarif => render_sarif(report),
+                    ReportFormat::Markdown => render_markdown(report, args.top_n),
+                    ReportFormat::Github => render_github(report),
+                };
+                write_output(out, &rendered)?;
+            }
+
+            return Ok(if exit_fail {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
+
+        let exit_fail = is_check && reports.iter().any(|r| !r.passed());
         if out.is_some() || !args.quiet || exit_fail {
             let rendered = match args.format {
-                ReportFormat::Text => render_text(&report, args.top_n),
-                ReportFormat::Json => render_json(&report),
-                ReportFormat::Sarif => render_sarif(&report),
-                ReportFormat::Markdown => render_markdown(&report, args.top_n),
-                ReportFormat::Github => render_github(&report),
+                ReportFormat::Text => render_batch_text(&reports, 0, args.top_n),
+                ReportFormat::Json => render_batch_json(&reports, 0),
+                ReportFormat::Sarif => render_batch_sarif(&reports),
+                ReportFormat::Markdown => render_batch_markdown(&reports, 0, args.top_n),
+                ReportFormat::Github => render_batch_github(&reports),
             };
             write_output(out, &rendered)?;
         }
@@ -933,23 +1004,25 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     if discovered.files.is_empty() {
         if discovered.excluded > 0 {
             return Err(format!(
-                "no x86-64/AArch64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s), excluded {} by pattern)",
+                "no auditable ELF64/Mach-O binaries or .a archives found (skipped {} non-matching file(s), excluded {} by pattern)",
                 discovered.skipped_non_elf, discovered.excluded
             ));
         }
         return Err(format!(
-            "no x86-64/AArch64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s))",
+            "no auditable ELF64/Mach-O binaries or .a archives found (skipped {} non-matching file(s))",
             discovered.skipped_non_elf
         ));
     }
 
     let mut reports = Vec::with_capacity(discovered.files.len());
-    for file in &discovered.files {
-        let report = audit_path(file, &args.opts)?;
-        let failed = is_check && !report.passed();
-        reports.push(report);
-        if failed && args.fail_fast {
-            break;
+    'batch: for file in &discovered.files {
+        let file_reports = audit_path_multi(file, &args.opts)?;
+        for report in file_reports {
+            let failed = is_check && !report.passed();
+            reports.push(report);
+            if failed && args.fail_fast {
+                break 'batch;
+            }
         }
     }
 
@@ -999,6 +1072,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             by_symbol,
             recursive,
             excludes,
+            arch_filter,
             quiet,
         } => {
             let before_meta = fs::metadata(&before)
@@ -1016,6 +1090,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             let diff_opts = DiffOptions {
                 ignore_features,
                 by_symbol,
+                arch_filter,
             };
 
             if before_meta.is_dir() {
@@ -1054,21 +1129,51 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             let opts = AuditOptions {
                 section_filter,
                 by_symbol,
+                arch_filter,
                 ..AuditOptions::default()
             };
-            let before_rep = audit_path(&before, &opts)?;
-            let after_rep = audit_path(&after, &opts)?;
-            validate_diff_arches(&before_rep, &after_rep, &diff_opts.ignore_features)?;
-            let diff = diff_reports_with_options(&before_rep, &after_rep, &diff_opts);
+            let before_reps = audit_path_multi(&before, &opts)?;
+            let after_reps = audit_path_multi(&after, &opts)?;
+            if before_reps.len() == 1 && after_reps.len() == 1 {
+                let before_rep = &before_reps[0];
+                let after_rep = &after_reps[0];
+                validate_diff_arches(before_rep, after_rep, &diff_opts.ignore_features)?;
+                let diff = diff_reports_with_options(before_rep, after_rep, &diff_opts);
 
-            let exit_fail = fail_on_regression && diff.has_regression();
+                let exit_fail = fail_on_regression && diff.has_regression();
+                if out.is_some() || !quiet || exit_fail {
+                    let rendered = match format {
+                        ReportFormat::Text => render_diff_text(&diff),
+                        ReportFormat::Json => render_diff_json(&diff),
+                        ReportFormat::Sarif => render_diff_sarif(&diff),
+                        ReportFormat::Markdown => render_diff_markdown(&diff),
+                        ReportFormat::Github => render_diff_github(&diff),
+                    };
+                    write_output(out.as_deref(), &rendered)?;
+                }
+
+                return Ok(if exit_fail {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                });
+            }
+
+            let slice_diff = diff_report_slices(
+                &before.to_string_lossy(),
+                &after.to_string_lossy(),
+                &before_reps,
+                &after_reps,
+                &diff_opts,
+            )?;
+            let exit_fail = fail_on_regression && slice_diff.has_regression();
             if out.is_some() || !quiet || exit_fail {
                 let rendered = match format {
-                    ReportFormat::Text => render_diff_text(&diff),
-                    ReportFormat::Json => render_diff_json(&diff),
-                    ReportFormat::Sarif => render_diff_sarif(&diff),
-                    ReportFormat::Markdown => render_diff_markdown(&diff),
-                    ReportFormat::Github => render_diff_github(&diff),
+                    ReportFormat::Text => render_dir_diff_text(&slice_diff),
+                    ReportFormat::Json => render_dir_diff_json(&slice_diff),
+                    ReportFormat::Sarif => render_dir_diff_sarif(&slice_diff),
+                    ReportFormat::Markdown => render_dir_diff_markdown(&slice_diff),
+                    ReportFormat::Github => render_dir_diff_github(&slice_diff),
                 };
                 write_output(out.as_deref(), &rendered)?;
             }
@@ -1083,6 +1188,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             path,
             iterations,
             section_filter,
+            arch_filter,
             format,
             out,
         } => {
@@ -1092,6 +1198,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
 
             let opts = AuditOptions {
                 section_filter: section_filter.clone(),
+                arch_filter,
                 ..AuditOptions::default()
             };
             let owned_thin =
@@ -1106,25 +1213,29 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 } else {
                     None
                 };
-            let run_pass = || -> Result<_, String> {
+            let run_pass = || -> Result<(usize, u64), String> {
                 if let Some(ref owned) = owned_thin {
                     let borrowed = owned.as_archive();
-                    audit_archive(&binary_path, &borrowed, &opts)
+                    let r = audit_archive(&binary_path, &borrowed, &opts)?;
+                    Ok((r.total_bytes_scanned, r.total_instructions))
                 } else {
-                    audit_input(&binary_path, &raw, &opts)
+                    let reports = audit_input_multi(&binary_path, &raw, &opts)?;
+                    let bytes: usize = reports.iter().map(|r| r.total_bytes_scanned).sum();
+                    let insns: u64 = reports.iter().map(|r| r.total_instructions).sum();
+                    Ok((bytes, insns))
                 }
             };
 
             // Warmup pass
-            let warmup = run_pass()?;
+            let (warmup_bytes, warmup_insns) = run_pass()?;
 
             let start = Instant::now();
             let mut total_insns = 0u64;
             let mut total_bytes = 0usize;
             for _ in 0..iterations {
-                let r = run_pass()?;
-                total_insns += r.total_instructions;
-                total_bytes += r.total_bytes_scanned;
+                let (b, n) = run_pass()?;
+                total_bytes += b;
+                total_insns += n;
             }
             let elapsed_secs = start.elapsed().as_secs_f64().max(1e-9);
             let mib_per_sec = (total_bytes as f64 / (1024.0 * 1024.0)) / elapsed_secs;
@@ -1133,8 +1244,8 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             let bench = BenchReport {
                 path: binary_path,
                 section_filter,
-                executable_bytes: warmup.total_bytes_scanned,
-                instructions_per_pass: warmup.total_instructions,
+                executable_bytes: warmup_bytes,
+                instructions_per_pass: warmup_insns,
                 iterations,
                 elapsed_secs,
                 mib_per_sec,
@@ -1273,6 +1384,7 @@ mod tests {
                     allow_symbols: Vec::new(),
                     ignore_ifunc: false,
                     expected_arch: None,
+                    arch_filter: None,
                 },
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("report.txt")),
@@ -1331,6 +1443,7 @@ mod tests {
                     }],
                     ignore_ifunc: true,
                     expected_arch: Some(TargetArch::X86_64),
+                    arch_filter: None,
                 },
                 format: ReportFormat::Sarif,
                 out: None,
@@ -1399,6 +1512,7 @@ mod tests {
                 by_symbol: true,
                 recursive: true,
                 excludes: vec!["*.debug".to_string()],
+                arch_filter: None,
                 quiet: true,
             }
         );
@@ -1406,10 +1520,20 @@ mod tests {
         assert!(parse_args(&sv(&["diff", "a.elf", "b.elf", "c.elf"])).is_err());
         assert!(parse_args(&sv(&["diff", "--ignore=notreal", "a.elf", "b.elf"])).is_err());
         assert!(parse_args(&sv(&["diff", "--ignore=,", "a.elf", "b.elf"])).is_err());
+        assert!(parse_args(&sv(&[
+            "diff",
+            "--arch=x86-64",
+            "--ignore=arm-sve",
+            "a",
+            "b"
+        ]))
+        .is_err());
+        assert!(parse_args(&sv(&["check", "--target=x86-64-v3", "--arch=arm64", "a"])).is_err());
 
         let bench = parse_args(&sv(&[
             "bench",
             "--iterations=5",
+            "--arch=arm64",
             "--format=json",
             "--section=.text",
             "--out=bench.json",
@@ -1423,6 +1547,7 @@ mod tests {
                 path: PathBuf::from("-target.elf"),
                 iterations: 5,
                 section_filter: Some(".text".to_string()),
+                arch_filter: Some(TargetArch::AArch64),
                 format: ReportFormat::Json,
                 out: Some(PathBuf::from("bench.json")),
             }

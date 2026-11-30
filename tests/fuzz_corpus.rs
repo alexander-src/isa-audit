@@ -1,12 +1,15 @@
 use std::collections::BTreeSet;
 
-use isa_audit::analyzer::{audit_input, AuditOptions};
+use isa_audit::analyzer::{audit_input, audit_input_multi, AuditOptions};
 use isa_audit::archive::{Archive, ThinArchive, ARCHIVE_MAGIC, THIN_ARCHIVE_MAGIC};
 use isa_audit::config::PolicyConfig;
 use isa_audit::decoder::decode_one;
 use isa_audit::decoder_aarch64::decode_one_aarch64;
 use isa_audit::elf::ElfBinary;
 use isa_audit::isa::{IsaFeature, TargetArch};
+use isa_audit::macho::{
+    parse_macho64, FatBinary, CPU_TYPE_ARM64, CPU_TYPE_X86_64, FAT_MAGIC, FAT_MAGIC_64, MH_MAGIC_64,
+};
 
 /// Deterministic zero-dependency Xorshift64 PRNG for repeatable fuzz corpora.
 struct Xorshift64 {
@@ -688,5 +691,177 @@ ignore_ifunc = true\n\
     assert!(
         toml_ok > 0 && toml_err > 0,
         "TOML fuzz must hit both Ok and Err"
+    );
+}
+
+fn build_seed_macho64(cputype: u32, text: &[u8]) -> Vec<u8> {
+    let vmaddr: u64 = 0x1_0000_1000;
+    let seg_cmd_size: u32 = 72 + 80;
+    let sym_cmd_size: u32 = 24;
+    let sizeofcmds: u32 = seg_cmd_size + sym_cmd_size;
+    let text_off: u32 = (32 + sizeofcmds + 15) & !15;
+
+    let mut buf = vec![0u8; text_off as usize];
+    buf.extend_from_slice(text);
+    while buf.len() % 8 != 0 {
+        buf.push(0);
+    }
+    let symoff = buf.len() as u32;
+    let mut nlist = [0u8; 16];
+    nlist[0..4].copy_from_slice(&1u32.to_le_bytes());
+    nlist[4] = 0x0F; // N_SECT | N_EXT
+    nlist[5] = 1;
+    nlist[8..16].copy_from_slice(&vmaddr.to_le_bytes());
+    buf.extend_from_slice(&nlist);
+    let stroff = buf.len() as u32;
+    let strtab = b"\0_entry\0";
+    buf.extend_from_slice(strtab);
+
+    buf[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
+    buf[4..8].copy_from_slice(&cputype.to_le_bytes());
+    buf[12..16].copy_from_slice(&2u32.to_le_bytes());
+    buf[16..20].copy_from_slice(&2u32.to_le_bytes());
+    buf[20..24].copy_from_slice(&sizeofcmds.to_le_bytes());
+
+    let seg = 32;
+    buf[seg..seg + 4].copy_from_slice(&0x19u32.to_le_bytes()); // LC_SEGMENT_64
+    buf[seg + 4..seg + 8].copy_from_slice(&seg_cmd_size.to_le_bytes());
+    buf[seg + 8..seg + 14].copy_from_slice(b"__TEXT");
+    buf[seg + 60..seg + 64].copy_from_slice(&5u32.to_le_bytes());
+    buf[seg + 64..seg + 68].copy_from_slice(&1u32.to_le_bytes());
+
+    let sec = seg + 72;
+    buf[sec..sec + 6].copy_from_slice(b"__text");
+    buf[sec + 16..sec + 22].copy_from_slice(b"__TEXT");
+    buf[sec + 32..sec + 40].copy_from_slice(&vmaddr.to_le_bytes());
+    buf[sec + 40..sec + 48].copy_from_slice(&(text.len() as u64).to_le_bytes());
+    buf[sec + 48..sec + 52].copy_from_slice(&text_off.to_le_bytes());
+    buf[sec + 64..sec + 68].copy_from_slice(&0x8000_0400u32.to_le_bytes());
+
+    let sym = seg + seg_cmd_size as usize;
+    buf[sym..sym + 4].copy_from_slice(&0x02u32.to_le_bytes()); // LC_SYMTAB
+    buf[sym + 4..sym + 8].copy_from_slice(&sym_cmd_size.to_le_bytes());
+    buf[sym + 8..sym + 12].copy_from_slice(&symoff.to_le_bytes());
+    buf[sym + 12..sym + 16].copy_from_slice(&1u32.to_le_bytes());
+    buf[sym + 16..sym + 20].copy_from_slice(&stroff.to_le_bytes());
+    buf[sym + 20..sym + 24].copy_from_slice(&(strtab.len() as u32).to_le_bytes());
+    buf
+}
+
+fn build_seed_fat(x86: &[u8], arm: &[u8], fat64: bool) -> Vec<u8> {
+    let entry_size = if fat64 { 32 } else { 20 };
+    let mut out = vec![0u8; 8 + 2 * entry_size];
+    let magic = if fat64 { FAT_MAGIC_64 } else { FAT_MAGIC };
+    out[0..4].copy_from_slice(&magic.to_be_bytes());
+    out[4..8].copy_from_slice(&2u32.to_be_bytes());
+    for (i, &(cpu, slice)) in [(CPU_TYPE_X86_64, x86), (CPU_TYPE_ARM64, arm)]
+        .iter()
+        .enumerate()
+    {
+        while out.len() % 16 != 0 {
+            out.push(0);
+        }
+        let off = out.len() as u64;
+        out.extend_from_slice(slice);
+        let base = 8 + i * entry_size;
+        out[base..base + 4].copy_from_slice(&cpu.to_be_bytes());
+        if fat64 {
+            out[base + 8..base + 16].copy_from_slice(&off.to_be_bytes());
+            out[base + 16..base + 24].copy_from_slice(&(slice.len() as u64).to_be_bytes());
+            out[base + 24..base + 28].copy_from_slice(&4u32.to_be_bytes());
+        } else {
+            out[base + 8..base + 12].copy_from_slice(&(off as u32).to_be_bytes());
+            out[base + 12..base + 16].copy_from_slice(&(slice.len() as u32).to_be_bytes());
+            out[base + 16..base + 20].copy_from_slice(&4u32.to_be_bytes());
+        }
+    }
+    out
+}
+
+#[test]
+fn fuzz_macho64_and_fat_parsers_2400_mutated_inputs() {
+    let mut rng = Xorshift64::new(0xFEED_FACF_CAFE_BABE);
+    let x86_seed = build_seed_macho64(
+        CPU_TYPE_X86_64,
+        &[0xC5, 0xF4, 0x58, 0xC2, 0xC4, 0xE2, 0x71, 0xA8, 0xC2, 0xC3],
+    );
+    let arm_seed = build_seed_macho64(
+        CPU_TYPE_ARM64,
+        &[
+            0x1F, 0x24, 0x03, 0xD5, 0x20, 0x00, 0x20, 0x04, 0xC0, 0x03, 0x5F, 0xD6,
+        ],
+    );
+    let fat32_seed = build_seed_fat(&x86_seed, &arm_seed, false);
+    let fat64_seed = build_seed_fat(&x86_seed, &arm_seed, true);
+
+    let opts = AuditOptions {
+        by_symbol: true,
+        ..AuditOptions::default()
+    };
+
+    let mut macho_ok = 0usize;
+    let mut macho_err = 0usize;
+    for case in 0..1_200usize {
+        let mutated = if case % 10 == 0 {
+            let mut g = MH_MAGIC_64.to_le_bytes().to_vec();
+            let extra = rng.next_usize(160);
+            g.resize(4 + extra, 0);
+            rng.fill_bytes(&mut g[4..]);
+            g
+        } else {
+            let seed = if case < 600 { &x86_seed } else { &arm_seed };
+            mutate_bytes(seed, &mut rng)
+        };
+        match parse_macho64(&mutated) {
+            Ok(_) => macho_ok += 1,
+            Err(_) => macho_err += 1,
+        }
+        let _ = audit_input_multi("fuzz.macho", &mutated, &opts);
+    }
+    assert!(
+        macho_ok > 0 && macho_err > 0,
+        "Mach-O fuzz must hit both Ok and Err"
+    );
+
+    let mut fat_ok = 0usize;
+    let mut fat_err = 0usize;
+    for case in 0..1_200usize {
+        let mutated = match case % 4 {
+            0 => mutate_bytes(&fat32_seed, &mut rng),
+            1 => mutate_bytes(&fat64_seed, &mut rng),
+            2 => {
+                // Mutated Java .class stub starting with 0xCAFEBABE
+                let mut cls = vec![
+                    0xCA,
+                    0xFE,
+                    0xBA,
+                    0xBE,
+                    0x00,
+                    0x00,
+                    0x00,
+                    52 + (case as u8 % 16),
+                ];
+                let extra = rng.next_usize(180);
+                cls.resize(8 + extra, 0);
+                rng.fill_bytes(&mut cls[8..]);
+                cls
+            }
+            _ => {
+                let mut g = FAT_MAGIC.to_be_bytes().to_vec();
+                let extra = rng.next_usize(180);
+                g.resize(4 + extra, 0);
+                rng.fill_bytes(&mut g[4..]);
+                g
+            }
+        };
+        match FatBinary::parse(&mutated) {
+            Ok(_) => fat_ok += 1,
+            Err(_) => fat_err += 1,
+        }
+        let _ = audit_input_multi("fuzz.fat", &mutated, &opts);
+    }
+    assert!(
+        fat_ok > 0 && fat_err > 0,
+        "Fat Mach-O fuzz must hit both Ok and Err"
     );
 }

@@ -67,7 +67,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".SH NAME");
     let _ = writeln!(
         out,
-        "isa\\-audit \\- static x86\\-64 and AArch64 ELF64 binary and archive ISA feature auditor"
+        "isa\\-audit \\- static x86\\-64 and AArch64 ELF64, Mach\\-O, and archive ISA feature auditor"
     );
 
     // SYNOPSIS
@@ -118,12 +118,12 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(
         out,
-        "statically decodes every executable instruction in x86\\-64 (EM_X86_64) and AArch64 (EM_AARCH64) ELF64 executables, shared objects, relocatable object files, Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
+        "statically decodes every executable instruction in x86\\-64 and AArch64 ELF64 binaries (EM_X86_64, EM_AARCH64), little\\-endian 64\\-bit Mach\\-O binaries (MH_MAGIC_64), macOS Universal/Fat containers (FAT_MAGIC, FAT_MAGIC_64), Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
         out,
-        "It inspects all \\fBSHF_EXECINSTR\\fR sections (falling back to executable \\fBPT_LOAD\\fR segments on section\\-header\\-stripped binaries), resynchronizes decoding at \\fBSTT_FUNC\\fR and \\fBSTT_GNU_IFUNC\\fR symbol boundaries, determines the minimum required CPU microarchitecture profile, and enforces target ISA policies or checks for ISA regressions in CI."
+        "For ELF64 files it inspects all \\fBSHF_EXECINSTR\\fR sections (falling back to executable \\fBPT_LOAD\\fR segments on section\\-header\\-stripped binaries) and resynchronizes at \\fBSTT_FUNC\\fR and \\fBSTT_GNU_IFUNC\\fR symbol boundaries. For Mach\\-O 64\\-bit binaries it extracts executable \\fBLC_SEGMENT_64\\fR sections and \\fBLC_SYMTAB\\fR symbol spans; Universal/Fat slices are labeled \\fIpath\\fB(x86_64)\\fR and \\fIpath\\fB(arm64)\\fR while Java \\&.class files sharing the 0xCAFEBABE magic are skipped cleanly."
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
@@ -207,6 +207,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Enforce a built\\-in x86\\-64 or AArch64 microarchitecture profile (\\fBscan\\fR, \\fBcheck\\fR). Architecture mismatches between the target profile and scanned binaries fail with exit status 2."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-arch \" x86\\-64|aarch64\"");
+    let _ = writeln!(
+        out,
+        "Select a single architecture slice when auditing, diffing, or benchmarking a Mach\\-O Universal/Fat binary, or assert the architecture of a single\\-arch binary (aliases: \\fBx86_64\\fR, \\fBamd64\\fR, \\fBarm64\\fR)."
     );
 
     let _ = writeln!(out, ".TP");
@@ -496,6 +503,19 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Check only the x86\\-64 slice of a macOS Universal/Fat Mach\\-O binary against x86\\-64\\-v3:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit check ./dist/app.universal \\-\\-arch x86\\-64 \\-\\-target x86\\-64\\-v3"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -572,6 +592,7 @@ mod tests {
 
         for flag in [
             "\\-\\-config",
+            "\\-\\-arch",
             "\\-\\-allow\\-symbol",
             "\\-\\-ignore\\-ifunc",
             "\\-\\-ignore",
