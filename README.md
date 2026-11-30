@@ -28,8 +28,10 @@ isa-audit check ./dist/app-riscv64 --target rva22u64 --by-symbol
 isa-audit check ./dist/macos-universal --arch x86-64 --target x86-64-v3
 isa-audit check ./dist/native.dll --target x86-64-v3 --by-symbol
 
-# Load repository policy from TOML and exempt runtime-dispatched symbols or IFUNCs
-isa-audit check -c isa-audit.toml --ignore-ifunc --allow-symbol "*_avx2=avx,avx2" ./build/app
+# Load repository policy or custom fleet profiles from TOML and exempt runtime-dispatched symbols or IFUNCs
+isa-audit check -c isa-audit.toml --target prod-fleet --ignore-ifunc --allow-symbol "*_avx2=avx,avx2" ./build/app
+isa-audit profiles -c isa-audit.toml
+isa-audit explain prod-fleet -c isa-audit.toml
 
 # Fail CI if a new build or release directory introduces unexpected ISA extensions
 isa-audit diff ./build/before.elf ./build/after.elf --by-symbol --fail-on-regression
@@ -77,16 +79,20 @@ Use the composite action (`action.yml`) in CI to verify release checksums agains
 
 ## Configuration
 
-Pass `-c isa-audit.toml` (or `--config`) to `scan` or `check` to keep policy rules in version control. CLI flags override config scalar values (`target`, `section`, `max_findings`) and append to `allow_symbols` and `exclude`.
+Pass `-c isa-audit.toml` (or `--config`) to `scan`, `check`, `profiles`, or `explain` to keep policy rules and custom fleet profiles in version control. Define reusable fleet targets with `[profiles.<name>]` (`extends` another built-in or custom profile with cycle detection, or set `arch` to define a profile from scratch; `forbid` subtracts inherited extensions). CLI flags override config scalar values (`target`, `section`, `max_findings`) and append to `allow_symbols` and `exclude`.
 
 ```toml
-target = "x86-64-v2"
-allow = ["aes", "pclmulqdq"]
-forbid = ["avx512"]
+target = "prod-fleet"
 section = ".text"
 max_findings = 100
 exclude = ["*.debug", "tests/*"]
 ignore_ifunc = true
+
+[profiles.prod-fleet]
+extends = "x86-64-v3"
+allow = ["sha", "avx-vnni"]
+forbid = ["bmi2"]
+description = "Internal production server fleet"
 
 [allow_symbols]
 "*_avx2" = ["avx", "avx2", "fma3"]
@@ -140,6 +146,9 @@ Release build on Linux x86-64 (measured with `oa compare`, `pairs=11`, `warmup=2
   - `scan --by-symbol --format json`: **48.46 ms** multi-core (108.5 MiB peak RSS)
   - `check --target icelake --format json`: **34.08 ms** multi-core (100.1 MiB peak RSS)
 - 16 MiB AArch64 ELF `scan --format json` (single-core): **7.51 ms**
+- 16 MiB RISC-V 64 ELF (mixed 16-bit RVC and 32-bit RV64):
+  - `scan --format json` (single-core): **12.77 ms** (**1.93x** faster, identical SHA-256)
+  - `bench --iterations 20`: **41.79 ms** multi-core (**8,289 MiB/s**, **1.82x** faster); **191.53 ms** single-core (**2.21x** faster)
 
 ## Limitations
 

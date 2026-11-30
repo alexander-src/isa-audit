@@ -229,14 +229,14 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "        profiles)");
     let _ = writeln!(
         out,
-        "            COMPREPLY=( $(compgen -W \"-f --format -o --out -h --help\" -- \"$cur\") )"
+        "            COMPREPLY=( $(compgen -W \"-c --config -f --format -o --out -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        explain)");
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-l --list -f --format -o --out -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -l --list -f --format -o --out -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -531,6 +531,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                profiles)");
     let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-c --config)'{{-c,--config}}'[Load custom profiles from TOML config file]:file:_files' \\"
+    );
     let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({PROFILE_FORMATS})' \\");
     let _ = writeln!(
         out,
@@ -543,6 +547,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                explain)");
     let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-c --config)'{{-c,--config}}'[Load custom profiles from TOML config file]:file:_files' \\"
+    );
     let _ = writeln!(
         out,
         "                        '(-l --list)'{{-l,--list}}'[List all documented features and profiles]' \\"
@@ -651,7 +659,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     // scan & check shared flags
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s c -l config -r -F -d 'Load TOML policy config file'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check profiles explain' -s c -l config -r -F -d 'Load TOML policy config file'"
     );
     let _ = writeln!(
         out,
@@ -903,11 +911,11 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                'profiles' {{ $candidates = @('-f', '--format', '-o', '--out', '-h', '--help') }}"
+        "                'profiles' {{ $candidates = @('-c', '--config', '-f', '--format', '-o', '--out', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
-        "                'explain' {{ $candidates = if ($wordToComplete -like '-*') {{ @('-l', '--list', '-f', '--format', '-o', '--out', '-h', '--help') }} else {{ $profiles + $features }} }}"
+        "                'explain' {{ $candidates = if ($wordToComplete -like '-*') {{ @('-c', '--config', '-l', '--list', '-f', '--format', '-o', '--out', '-h', '--help') }} else {{ $profiles + $features }} }}"
     );
     let _ = writeln!(
         out,

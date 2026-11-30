@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::analyzer::{AuditReport, FeatureSample, Finding, SymbolSummary};
+use crate::config::CustomProfile;
 use crate::diff::{DiffReport, DirDiffEntry, DirDiffReport, SymbolFeatureAttribution};
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
 
@@ -1534,6 +1535,11 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
 
 /// Renders all built-in microarchitecture target profiles in human-readable text.
 pub fn render_profiles_text() -> String {
+    render_profiles_text_with_custom(&[])
+}
+
+/// Renders built-in microarchitecture profiles plus optional custom profiles from `isa-audit.toml`.
+pub fn render_profiles_text_with_custom(custom: &[CustomProfile]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "isa-audit target profiles:\n");
     for (heading, profiles) in [
@@ -1567,6 +1573,25 @@ pub fn render_profiles_text() -> String {
         }
     }
 
+    if !custom.is_empty() {
+        let _ = writeln!(out, "custom profiles:");
+        for profile in custom {
+            let feat_ids: Vec<&str> = profile.allowed_features.iter().map(|f| f.id()).collect();
+            let ext_part = match &profile.extends {
+                Some(parent) => format!(", extends: {parent}"),
+                None => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "  {:<15} (arch: {}{ext_part})\n    description : {}\n    features    : {}\n",
+                profile.name,
+                profile.arch,
+                profile.description,
+                feat_ids.join(", ")
+            );
+        }
+    }
+
     let v4_allowed = TargetProfile::X86_64V4.allowed_features();
     let extra: Vec<&str> = IsaFeature::ALL_EXTENSIONS
         .iter()
@@ -1584,6 +1609,11 @@ pub fn render_profiles_text() -> String {
 
 /// Renders all built-in microarchitecture target profiles as strict RFC 8259 JSON.
 pub fn render_profiles_json() -> String {
+    render_profiles_json_with_custom(&[])
+}
+
+/// Renders built-in profiles and optional custom config profiles as strict RFC 8259 JSON.
+pub fn render_profiles_json_with_custom(custom: &[CustomProfile]) -> String {
     let mut out = String::new();
     out.push_str("{\n");
     let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
@@ -1629,6 +1659,56 @@ pub fn render_profiles_json() -> String {
     }
     out.push_str("  ],\n");
 
+    if !custom.is_empty() {
+        out.push_str("  \"custom_profiles\": [\n");
+        for (idx, profile) in custom.iter().enumerate() {
+            let comma = if idx + 1 < custom.len() { "," } else { "" };
+            let extends_json = match &profile.extends {
+                Some(parent) => json_escape(parent),
+                None => "null".to_string(),
+            };
+            let _ = writeln!(out, "    {{");
+            let _ = writeln!(out, "      \"id\": {},", json_escape(&profile.name));
+            let _ = writeln!(
+                out,
+                "      \"arch\": {},",
+                json_escape(profile.arch.as_str())
+            );
+            let _ = writeln!(out, "      \"extends\": {extends_json},");
+            let _ = writeln!(
+                out,
+                "      \"description\": {},",
+                json_escape(&profile.description)
+            );
+            out.push_str("      \"allow\": [");
+            for (f_idx, feat) in profile.allow.iter().enumerate() {
+                if f_idx > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&json_escape(feat.id()));
+            }
+            out.push_str("],\n");
+            out.push_str("      \"forbid\": [");
+            for (f_idx, feat) in profile.forbid.iter().enumerate() {
+                if f_idx > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&json_escape(feat.id()));
+            }
+            out.push_str("],\n");
+            out.push_str("      \"features\": [");
+            for (f_idx, feat) in profile.allowed_features.iter().enumerate() {
+                if f_idx > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&json_escape(feat.id()));
+            }
+            out.push_str("]\n");
+            let _ = writeln!(out, "    }}{comma}");
+        }
+        out.push_str("  ],\n");
+    }
+
     let v4_allowed = TargetProfile::X86_64V4.allowed_features();
     let extra: Vec<IsaFeature> = IsaFeature::ALL_EXTENSIONS
         .iter()
@@ -1648,6 +1728,11 @@ pub fn render_profiles_json() -> String {
 
 /// Renders all built-in microarchitecture target profiles as GitHub-flavored Markdown.
 pub fn render_profiles_markdown() -> String {
+    render_profiles_markdown_with_custom(&[])
+}
+
+/// Renders built-in profiles plus optional custom config profiles as GitHub-flavored Markdown.
+pub fn render_profiles_markdown_with_custom(custom: &[CustomProfile]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "### isa-audit Target Profiles");
     for (heading, profiles) in [
@@ -1669,6 +1754,32 @@ pub fn render_profiles_markdown() -> String {
                 md_code_span(profile.id()),
                 aliases.join(", "),
                 profile.description(),
+                feats.join(", ")
+            );
+        }
+    }
+
+    if !custom.is_empty() {
+        let _ = writeln!(out, "\n#### custom\n");
+        let _ = writeln!(out, "| Profile | Arch | Extends | Description | Features |");
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+        for profile in custom {
+            let ext_cell = match &profile.extends {
+                Some(p) => md_code_span(p),
+                None => "-".to_string(),
+            };
+            let feats: Vec<String> = profile
+                .allowed_features
+                .iter()
+                .map(|f| md_code_span(f.id()))
+                .collect();
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | {} | {} | {} |",
+                md_code_span(&profile.name),
+                profile.arch.as_str(),
+                ext_cell,
+                profile.description.replace('|', "\\|"),
                 feats.join(", ")
             );
         }

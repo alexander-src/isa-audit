@@ -20,8 +20,9 @@ use isa_audit::diff::{
     DiffReport, DirDiffReport,
 };
 use isa_audit::explain::{
-    render_explain_json, render_explain_list_json, render_explain_list_text, render_explain_text,
-    resolve_explain_target,
+    render_explain_custom_profile_json, render_explain_custom_profile_text, render_explain_json,
+    render_explain_list_json_with_custom, render_explain_list_text_with_custom,
+    render_explain_text, resolve_explain_target,
 };
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
@@ -31,9 +32,9 @@ use isa_audit::report::{
     render_diff_github, render_diff_html, render_diff_json, render_diff_markdown,
     render_diff_sarif, render_diff_text, render_dir_diff_github, render_dir_diff_html,
     render_dir_diff_json, render_dir_diff_markdown, render_dir_diff_sarif, render_dir_diff_text,
-    render_github, render_html, render_json, render_markdown, render_profiles_json,
-    render_profiles_markdown, render_profiles_text, render_sarif, render_text, BenchReport,
-    ReportFormat,
+    render_github, render_html, render_json, render_markdown, render_profiles_json_with_custom,
+    render_profiles_markdown_with_custom, render_profiles_text_with_custom, render_sarif,
+    render_text, BenchReport, ReportFormat,
 };
 use isa_audit::snapshot::{is_json_snapshot_path, load_json_snapshot, JsonSnapshot};
 use isa_audit::walk::{discover_targets, DiscoverOptions};
@@ -93,10 +94,12 @@ enum Command {
         out: Option<PathBuf>,
     },
     Profiles {
+        config: Option<PathBuf>,
         format: ReportFormat,
         out: Option<PathBuf>,
     },
     Explain {
+        config: Option<PathBuf>,
         target: Option<String>,
         list: bool,
         format: ReportFormat,
@@ -135,8 +138,8 @@ USAGE:
                                            [--section NAME] [--fail-on-regression]
   isa-audit bench       <binary|archive.a> [--iterations N] [--arch x86-64|aarch64|riscv64]
                                            [--format text|json] [--section NAME] [--out FILE]
-  isa-audit profiles    [--format text|json|markdown] [--out FILE]
-  isa-audit explain     <FEAT|PROFILE>|--list [--format text|json] [--out FILE]
+  isa-audit profiles    [-c FILE] [--format text|json|markdown] [--out FILE]
+  isa-audit explain     <FEAT|PROFILE>|--list [-c FILE] [--format text|json] [--out FILE]
   isa-audit completions <bash|zsh|fish|powershell> [--out FILE]
   isa-audit man         [--out FILE]
 
@@ -274,6 +277,7 @@ USAGE:
   isa-audit profiles [OPTIONS]
 
 OPTIONS:
+  -c, --config <FILE>                      Include custom [profiles.<name>] definitions from TOML config
   -f, --format <text|json|markdown>        Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
@@ -286,6 +290,7 @@ USAGE:
   isa-audit explain --list [OPTIONS]
 
 OPTIONS:
+  -c, --config <FILE>                      Load custom [profiles.<name>] definitions from TOML config
   -l, --list                               List all documented x86-64, AArch64, and RISC-V 64 features and profiles
   -f, --format <text|json>                 Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
@@ -426,14 +431,13 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut format = ReportFormat::Text;
     let mut out: Option<PathBuf> = None;
     let mut cli_section: Option<String> = None;
-    let mut cli_target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut cli_targets: Vec<String> = Vec::new();
     let mut cli_allow: BTreeSet<IsaFeature> = BTreeSet::new();
     let mut cli_forbid: BTreeSet<IsaFeature> = BTreeSet::new();
     let mut cli_allow_symbols: Vec<SymbolAllowRule> = Vec::new();
     let mut cli_ignore_ifunc = false;
     let mut cli_excludes: Vec<String> = Vec::new();
     let mut fail_fast = false;
-    let mut cli_target_arch: Option<TargetArch> = None;
     let mut cli_arch_filter: Option<TargetArch> = None;
     let mut cli_max_findings: Option<usize> = None;
     let mut top_n: usize = 25;
@@ -498,19 +502,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             }
             "--target" | "-t" | "--profile" => {
                 let v = take_value(rest, &mut i, "--target", inline)?;
-                let profile = TargetProfile::from_str(&v)?;
-                if let Some(prev_arch) = cli_target_arch {
-                    if prev_arch != profile.arch() {
-                        return Err(format!(
-                            "conflicting --target architectures: cannot combine {prev_arch} with {} ({})",
-                            profile.id(),
-                            profile.arch()
-                        ));
-                    }
-                } else {
-                    cli_target_arch = Some(profile.arch());
-                }
-                cli_target_forbidden.extend(profile.forbidden_features());
+                cli_targets.push(v);
             }
             "--allow" => {
                 if cmd != "check" {
@@ -597,8 +589,46 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         None => PolicyConfig::default(),
     };
 
+    let mut cli_target_arch: Option<TargetArch> = None;
+    let mut cli_target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
+    for raw_target in &cli_targets {
+        let (target_label, target_arch, target_forbid) =
+            if let Ok(profile) = TargetProfile::from_str(raw_target) {
+                (
+                    profile.id().to_string(),
+                    profile.arch(),
+                    profile.forbidden_features(),
+                )
+            } else if let Some(custom) = cfg.get_custom_profile(raw_target) {
+                (
+                    custom.name.clone(),
+                    custom.arch,
+                    custom.forbidden_features(),
+                )
+            } else {
+                return Err(TargetProfile::from_str(raw_target).unwrap_err());
+            };
+        if let Some(prev_arch) = cli_target_arch {
+            if prev_arch != target_arch {
+                return Err(format!(
+                    "conflicting --target architectures: cannot combine {prev_arch} with {target_label} ({target_arch})"
+                ));
+            }
+        } else {
+            cli_target_arch = Some(target_arch);
+        }
+        cli_target_forbidden.extend(target_forbid);
+    }
+
+    let cfg_target_arch = cfg.target.map(TargetProfile::arch).or_else(|| {
+        cfg.custom_target
+            .as_deref()
+            .and_then(|name| cfg.get_custom_profile(name))
+            .map(|p| p.arch)
+    });
+
     let has_cli_target = cli_target_arch.is_some();
-    let has_effective_target = has_cli_target || cfg.target.is_some();
+    let has_effective_target = has_cli_target || cfg.has_target();
     let has_effective_forbid = !cli_forbid.is_empty() || !cfg.forbid.is_empty();
     if cmd == "check" && !has_effective_target && !has_effective_forbid {
         return Err(
@@ -608,7 +638,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     }
 
     // Determine and validate policy target architecture across --arch/target/allow/forbid.
-    let mut expected_arch = cli_target_arch.or_else(|| cfg.target.map(TargetProfile::arch));
+    let mut expected_arch = cli_target_arch.or(cfg_target_arch);
     if let (Some(req), Some(policy_arch)) = (cli_arch_filter, expected_arch) {
         if req != policy_arch {
             return Err(format!(
@@ -648,6 +678,10 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         cli_target_forbidden
     } else if let Some(profile) = cfg.target {
         profile.forbidden_features()
+    } else if let Some(custom_name) = cfg.custom_target.as_deref() {
+        cfg.get_custom_profile(custom_name)
+            .map(isa_audit::config::CustomProfile::forbidden_features)
+            .unwrap_or_default()
     } else {
         BTreeSet::new()
     };
@@ -904,6 +938,7 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
 }
 
 fn parse_profiles(rest: &[String]) -> Result<Command, String> {
+    let mut config: Option<PathBuf> = None;
     let mut format = ReportFormat::Text;
     let mut out: Option<PathBuf> = None;
 
@@ -918,6 +953,9 @@ fn parse_profiles(rest: &[String]) -> Result<Command, String> {
             "-h" | "--help" => {
                 reject_inline_value(flag, inline)?;
                 return Ok(Command::Help(HelpTopic::Profiles));
+            }
+            "-c" | "--config" => {
+                config = Some(PathBuf::from(take_value(rest, &mut i, "--config", inline)?));
             }
             "--format" | "-f" => {
                 let v = take_value(rest, &mut i, "--format", inline)?;
@@ -942,10 +980,15 @@ fn parse_profiles(rest: &[String]) -> Result<Command, String> {
         i += 1;
     }
 
-    Ok(Command::Profiles { format, out })
+    Ok(Command::Profiles {
+        config,
+        format,
+        out,
+    })
 }
 
 fn parse_explain(rest: &[String]) -> Result<Command, String> {
+    let mut config: Option<PathBuf> = None;
     let mut target: Option<String> = None;
     let mut list = false;
     let mut format = ReportFormat::Text;
@@ -974,6 +1017,9 @@ fn parse_explain(rest: &[String]) -> Result<Command, String> {
             "-h" | "--help" => {
                 reject_inline_value(flag, inline)?;
                 return Ok(Command::Help(HelpTopic::Explain));
+            }
+            "-c" | "--config" => {
+                config = Some(PathBuf::from(take_value(rest, &mut i, "--config", inline)?));
             }
             "-l" | "--list" => {
                 reject_inline_value(flag, inline)?;
@@ -1007,6 +1053,7 @@ fn parse_explain(rest: &[String]) -> Result<Command, String> {
     }
 
     Ok(Command::Explain {
+        config,
         target,
         list,
         format,
@@ -1517,34 +1564,57 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Profiles { format, out } => {
+        Command::Profiles {
+            config,
+            format,
+            out,
+        } => {
+            let custom: Vec<_> = match config {
+                Some(ref path) => PolicyConfig::load(path)?.profiles.into_values().collect(),
+                None => Vec::new(),
+            };
             let rendered = match format {
-                ReportFormat::Text => render_profiles_text(),
-                ReportFormat::Json => render_profiles_json(),
-                ReportFormat::Markdown => render_profiles_markdown(),
+                ReportFormat::Text => render_profiles_text_with_custom(&custom),
+                ReportFormat::Json => render_profiles_json_with_custom(&custom),
+                ReportFormat::Markdown => render_profiles_markdown_with_custom(&custom),
                 _ => unreachable!(),
             };
             write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Explain {
+            config,
             target,
             list,
             format,
             out,
         } => {
+            let cfg = match config {
+                Some(ref path) => PolicyConfig::load(path)?,
+                None => PolicyConfig::default(),
+            };
             let rendered = if list {
+                let custom: Vec<_> = cfg.profiles.into_values().collect();
                 match format {
-                    ReportFormat::Text => render_explain_list_text(),
-                    ReportFormat::Json => render_explain_list_json(),
+                    ReportFormat::Text => render_explain_list_text_with_custom(&custom),
+                    ReportFormat::Json => render_explain_list_json_with_custom(&custom),
                     _ => unreachable!(),
                 }
             } else {
-                let resolved = resolve_explain_target(target.as_deref().unwrap_or(""))?;
-                match format {
-                    ReportFormat::Text => render_explain_text(resolved),
-                    ReportFormat::Json => render_explain_json(resolved),
-                    _ => unreachable!(),
+                let query = target.as_deref().unwrap_or("");
+                if let Some(custom) = cfg.get_custom_profile(query) {
+                    match format {
+                        ReportFormat::Text => render_explain_custom_profile_text(custom),
+                        ReportFormat::Json => render_explain_custom_profile_json(custom),
+                        _ => unreachable!(),
+                    }
+                } else {
+                    let resolved = resolve_explain_target(query)?;
+                    match format {
+                        ReportFormat::Text => render_explain_text(resolved),
+                        ReportFormat::Json => render_explain_json(resolved),
+                        _ => unreachable!(),
+                    }
                 }
             };
             write_output(out.as_deref(), &rendered)?;
@@ -1878,8 +1948,17 @@ mod tests {
         assert_eq!(
             profiles,
             Command::Profiles {
+                config: None,
                 format: ReportFormat::Markdown,
                 out: Some(PathBuf::from("p.md")),
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["profiles", "-c", "isa-audit.toml", "--format=json"])).unwrap(),
+            Command::Profiles {
+                config: Some(PathBuf::from("isa-audit.toml")),
+                format: ReportFormat::Json,
+                out: None,
             }
         );
         assert!(parse_args(&sv(&["profiles", "--format=github"])).is_err());
@@ -1934,9 +2013,26 @@ mod tests {
         assert_eq!(
             parse_args(&sv(&["explain", "avx2"])).unwrap(),
             Command::Explain {
+                config: None,
                 target: Some("avx2".to_string()),
                 list: false,
                 format: ReportFormat::Text,
+                out: None,
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&[
+                "explain",
+                "prod-fleet",
+                "--config=isa-audit.toml",
+                "--format=json"
+            ]))
+            .unwrap(),
+            Command::Explain {
+                config: Some(PathBuf::from("isa-audit.toml")),
+                target: Some("prod-fleet".to_string()),
+                list: false,
+                format: ReportFormat::Json,
                 out: None,
             }
         );
@@ -1949,6 +2045,7 @@ mod tests {
             ]))
             .unwrap(),
             Command::Explain {
+                config: None,
                 target: None,
                 list: true,
                 format: ReportFormat::Json,

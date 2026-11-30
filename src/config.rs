@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 
 use crate::analyzer::SymbolAllowRule;
-use crate::isa::{parse_feature_list, IsaFeature, TargetProfile};
+use crate::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 
 /// Typed error returned while parsing an `isa-audit.toml` policy configuration file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,11 +33,43 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// A user-defined fleet compatibility profile declared via `[profiles.<name>]` in `isa-audit.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomProfile {
+    /// Canonical lowercase profile name.
+    pub name: String,
+    /// Target CPU architecture (inferred from `extends` or set via `arch`).
+    pub arch: TargetArch,
+    /// Optional parent profile ID (built-in or another custom profile).
+    pub extends: Option<String>,
+    /// Human-readable description shown by `isa-audit profiles` and `isa-audit explain`.
+    pub description: String,
+    /// Features explicitly added on top of the parent profile (or baseline).
+    pub allow: BTreeSet<IsaFeature>,
+    /// Features explicitly removed from the parent profile (or baseline extensions).
+    pub forbid: BTreeSet<IsaFeature>,
+    /// Resolved complete set of allowed ISA features (including the architecture baseline).
+    pub allowed_features: BTreeSet<IsaFeature>,
+}
+
+impl CustomProfile {
+    /// Returns all ISA extensions of `self.arch` disallowed by this custom profile.
+    pub fn forbidden_features(&self) -> BTreeSet<IsaFeature> {
+        IsaFeature::ALL_EXTENSIONS
+            .iter()
+            .copied()
+            .filter(|f| f.arch() == self.arch && !self.allowed_features.contains(f))
+            .collect()
+    }
+}
+
 /// Policy configuration parsed from an `isa-audit.toml` file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolicyConfig {
-    /// Optional target microarchitecture profile (`target = "x86-64-v2"`).
+    /// Optional built-in target microarchitecture profile (`target = "x86-64-v2"`).
     pub target: Option<TargetProfile>,
+    /// Optional custom target profile name declared in `[profiles.<name>]`.
+    pub custom_target: Option<String>,
     /// Globally allowed feature exceptions (`allow = ["aes", "pclmulqdq"]`).
     pub allow: BTreeSet<IsaFeature>,
     /// Explicitly forbidden features (`forbid = ["avx512f"]`).
@@ -52,6 +84,8 @@ pub struct PolicyConfig {
     pub ignore_ifunc: Option<bool>,
     /// Scoped per-symbol allowlist rules from `[allow_symbols]`.
     pub allow_symbols: Vec<SymbolAllowRule>,
+    /// User-defined named fleet profiles declared via `[profiles.<name>]`.
+    pub profiles: BTreeMap<String, CustomProfile>,
 }
 
 impl PolicyConfig {
@@ -68,12 +102,49 @@ impl PolicyConfig {
             .map_err(|e| format!("failed to read config '{}': {e}", path.display()))?;
         Self::parse(&raw).map_err(|e| format!("invalid config '{}': {e}", path.display()))
     }
+
+    /// Looks up a custom profile by name (case-insensitive).
+    pub fn get_custom_profile(&self, name: &str) -> Option<&CustomProfile> {
+        let norm = name.trim().to_ascii_lowercase();
+        self.profiles.get(&norm)
+    }
+
+    /// Returns true if either a built-in `target` or a custom `target` profile is configured.
+    pub fn has_target(&self) -> bool {
+        self.target.is_some() || self.custom_target.is_some()
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Section {
     Root,
     AllowSymbols,
+    Profile(String),
+}
+
+#[derive(Debug, Clone)]
+struct RawCustomProfile {
+    header_line: usize,
+    extends: Option<(usize, String)>,
+    arch: Option<(usize, TargetArch)>,
+    description: Option<String>,
+    allow: Vec<(usize, IsaFeature)>,
+    forbid: Vec<(usize, IsaFeature)>,
+    seen_keys: BTreeSet<String>,
+}
+
+impl RawCustomProfile {
+    fn new(header_line: usize) -> Self {
+        Self {
+            header_line,
+            extends: None,
+            arch: None,
+            description: None,
+            allow: Vec::new(),
+            forbid: Vec::new(),
+            seen_keys: BTreeSet::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +250,8 @@ impl<'a> TomlParser<'a> {
         let mut seen_root_keys: BTreeSet<String> = BTreeSet::new();
         let mut seen_sym_keys: BTreeSet<String> = BTreeSet::new();
         let mut seen_allow_symbols_table = false;
+        let mut raw_target: Option<(usize, String)> = None;
+        let mut raw_profiles: BTreeMap<String, RawCustomProfile> = BTreeMap::new();
 
         loop {
             self.skip_ws_and_comments();
@@ -188,7 +261,8 @@ impl<'a> TomlParser<'a> {
 
             let key_line = self.line;
             if b == b'[' {
-                section = self.parse_table_header(&mut seen_allow_symbols_table)?;
+                section =
+                    self.parse_table_header(&mut seen_allow_symbols_table, &mut raw_profiles)?;
                 self.expect_eol_or_comment()?;
                 continue;
             }
@@ -208,7 +282,7 @@ impl<'a> TomlParser<'a> {
             let value = self.parse_value()?;
             self.expect_eol_or_comment()?;
 
-            match section {
+            match &section {
                 Section::Root => {
                     if !seen_root_keys.insert(key.clone()) {
                         return Err(ConfigError::new(
@@ -216,7 +290,14 @@ impl<'a> TomlParser<'a> {
                             format!("duplicate top-level key '{key}'"),
                         ));
                     }
-                    self.apply_root_entry(&mut cfg, &key, value, key_line, val_line)?;
+                    self.apply_root_entry(
+                        &mut cfg,
+                        &mut raw_target,
+                        &key,
+                        value,
+                        key_line,
+                        val_line,
+                    )?;
                 }
                 Section::AllowSymbols => {
                     if key.trim().is_empty() {
@@ -234,6 +315,34 @@ impl<'a> TomlParser<'a> {
                     let rule = parse_symbol_rule_value(key, value, val_line)?;
                     cfg.allow_symbols.push(rule);
                 }
+                Section::Profile(prof_name) => {
+                    let entry = raw_profiles
+                        .get_mut(prof_name)
+                        .expect("profile table registered before entries");
+                    if !entry.seen_keys.insert(key.clone()) {
+                        return Err(ConfigError::new(
+                            key_line,
+                            format!("duplicate key '{key}' in [profiles.{prof_name}]"),
+                        ));
+                    }
+                    apply_profile_entry(prof_name, entry, &key, value, key_line, val_line)?;
+                }
+            }
+        }
+
+        cfg.profiles = resolve_custom_profiles(&raw_profiles)?;
+
+        if let Some((target_line, target_name)) = raw_target {
+            if let Ok(builtin) = TargetProfile::from_str(&target_name) {
+                cfg.target = Some(builtin);
+            } else {
+                let norm = target_name.trim().to_ascii_lowercase();
+                if cfg.profiles.contains_key(&norm) {
+                    cfg.custom_target = Some(norm);
+                } else {
+                    let err_msg = TargetProfile::from_str(&target_name).unwrap_err();
+                    return Err(ConfigError::new(target_line, err_msg));
+                }
             }
         }
 
@@ -243,12 +352,74 @@ impl<'a> TomlParser<'a> {
     fn parse_table_header(
         &mut self,
         seen_allow_symbols_table: &mut bool,
+        raw_profiles: &mut BTreeMap<String, RawCustomProfile>,
     ) -> Result<Section, ConfigError> {
         let start_line = self.line;
         self.pos += 1; // consume '['
         self.skip_hws();
         let name = self.parse_key()?;
         self.skip_hws();
+
+        if self.peek() == Some(b'.') {
+            self.pos += 1; // consume '.'
+            self.skip_hws();
+            let sub = self.parse_key()?;
+            self.skip_hws();
+            if self.peek() == Some(b'.') {
+                return Err(ConfigError::new(
+                    start_line,
+                    format!(
+                        "nested table '[{name}.{sub}...]' is not supported (expected [profiles.<name>])"
+                    ),
+                ));
+            }
+            if self.peek() != Some(b']') {
+                return Err(ConfigError::new(
+                    start_line,
+                    format!("unterminated table header '[{name}.{sub}' (expected ']')"),
+                ));
+            }
+            self.pos += 1; // consume ']'
+            if name != "profiles" {
+                return Err(ConfigError::new(
+                    start_line,
+                    format!(
+                        "unknown table '[{name}.{sub}]' (only [allow_symbols] and [profiles.<name>] are supported)"
+                    ),
+                ));
+            }
+            let trimmed = sub.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('-')
+                || trimmed.chars().any(char::is_whitespace)
+            {
+                return Err(ConfigError::new(
+                    start_line,
+                    format!(
+                        "invalid custom profile name '{sub}' (must be non-empty, contain no whitespace, and not start with '-')"
+                    ),
+                ));
+            }
+            let norm = trimmed.to_ascii_lowercase();
+            if let Ok(builtin) = TargetProfile::from_str(&norm) {
+                return Err(ConfigError::new(
+                    start_line,
+                    format!(
+                        "custom profile '{trimmed}' collides with built-in target profile '{}'",
+                        builtin.id()
+                    ),
+                ));
+            }
+            if raw_profiles.contains_key(&norm) {
+                return Err(ConfigError::new(
+                    start_line,
+                    format!("duplicate [profiles.{norm}] table header"),
+                ));
+            }
+            raw_profiles.insert(norm.clone(), RawCustomProfile::new(start_line));
+            return Ok(Section::Profile(norm));
+        }
+
         if self.peek() != Some(b']') {
             return Err(ConfigError::new(
                 start_line,
@@ -267,9 +438,15 @@ impl<'a> TomlParser<'a> {
                 *seen_allow_symbols_table = true;
                 Ok(Section::AllowSymbols)
             }
+            "profiles" => Err(ConfigError::new(
+                start_line,
+                "table '[profiles]' requires a profile name (use [profiles.<name>])",
+            )),
             other => Err(ConfigError::new(
                 start_line,
-                format!("unknown table '[{other}]' (only [allow_symbols] is supported)"),
+                format!(
+                    "unknown table '[{other}]' (only [allow_symbols] and [profiles.<name>] are supported)"
+                ),
             )),
         }
     }
@@ -521,6 +698,7 @@ impl<'a> TomlParser<'a> {
     fn apply_root_entry(
         &self,
         cfg: &mut PolicyConfig,
+        raw_target: &mut Option<(usize, String)>,
         key: &str,
         value: Value,
         key_line: usize,
@@ -529,9 +707,13 @@ impl<'a> TomlParser<'a> {
         match key {
             "target" => match value {
                 Value::Str(s) => {
-                    let profile = TargetProfile::from_str(&s)
-                        .map_err(|e| ConfigError::new(val_line, e))?;
-                    cfg.target = Some(profile);
+                    if s.trim().is_empty() {
+                        return Err(ConfigError::new(
+                            val_line,
+                            "key 'target' cannot be an empty string",
+                        ));
+                    }
+                    *raw_target = Some((val_line, s));
                     Ok(())
                 }
                 _ => Err(ConfigError::new(
@@ -629,6 +811,255 @@ impl<'a> TomlParser<'a> {
             )),
         }
     }
+}
+
+fn apply_profile_entry(
+    prof_name: &str,
+    raw: &mut RawCustomProfile,
+    key: &str,
+    value: Value,
+    key_line: usize,
+    val_line: usize,
+) -> Result<(), ConfigError> {
+    match key {
+        "extends" => match value {
+            Value::Str(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Err(ConfigError::new(
+                        val_line,
+                        format!("key 'extends' in [profiles.{prof_name}] cannot be empty"),
+                    ));
+                }
+                raw.extends = Some((val_line, trimmed.to_string()));
+                Ok(())
+            }
+            _ => Err(ConfigError::new(
+                val_line,
+                format!("key 'extends' in [profiles.{prof_name}] expects a profile name string"),
+            )),
+        },
+        "arch" => match value {
+            Value::Str(s) => {
+                let arch = TargetArch::from_str(&s).map_err(|e| ConfigError::new(val_line, e))?;
+                raw.arch = Some((val_line, arch));
+                Ok(())
+            }
+            _ => Err(ConfigError::new(
+                val_line,
+                format!(
+                    "key 'arch' in [profiles.{prof_name}] expects an architecture string (x86-64, aarch64, or riscv64)"
+                ),
+            )),
+        },
+        "description" => match value {
+            Value::Str(s) => {
+                raw.description = Some(s);
+                Ok(())
+            }
+            _ => Err(ConfigError::new(
+                val_line,
+                format!("key 'description' in [profiles.{prof_name}] expects a string"),
+            )),
+        },
+        "allow" => match value {
+            Value::Array(items) => {
+                for (item_line, item) in items {
+                    let parsed =
+                        parse_feature_list(&item).map_err(|e| ConfigError::new(item_line, e))?;
+                    for feat in parsed {
+                        raw.allow.push((item_line, feat));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(ConfigError::new(
+                val_line,
+                format!(
+                    "key 'allow' in [profiles.{prof_name}] expects an array of ISA feature strings"
+                ),
+            )),
+        },
+        "forbid" => match value {
+            Value::Array(items) => {
+                for (item_line, item) in items {
+                    let parsed =
+                        parse_feature_list(&item).map_err(|e| ConfigError::new(item_line, e))?;
+                    for feat in parsed {
+                        raw.forbid.push((item_line, feat));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(ConfigError::new(
+                val_line,
+                format!(
+                    "key 'forbid' in [profiles.{prof_name}] expects an array of ISA feature strings"
+                ),
+            )),
+        },
+        other => Err(ConfigError::new(
+            key_line,
+            format!(
+                "unknown key '{other}' in [profiles.{prof_name}] (expected extends, arch, allow, forbid, or description)"
+            ),
+        )),
+    }
+}
+
+fn resolve_one_profile(
+    name: &str,
+    raw_map: &BTreeMap<String, RawCustomProfile>,
+    resolved: &mut BTreeMap<String, CustomProfile>,
+    visiting: &mut Vec<String>,
+) -> Result<(), ConfigError> {
+    if resolved.contains_key(name) {
+        return Ok(());
+    }
+    let raw = &raw_map[name];
+    if let Some(cycle_pos) = visiting.iter().position(|n| n == name) {
+        let mut chain: Vec<&str> = visiting[cycle_pos..].iter().map(String::as_str).collect();
+        chain.push(name);
+        return Err(ConfigError::new(
+            raw.extends
+                .as_ref()
+                .map_or(raw.header_line, |(line, _)| *line),
+            format!(
+                "cyclic profile inheritance in [profiles.{name}]: {}",
+                chain.join(" -> ")
+            ),
+        ));
+    }
+
+    visiting.push(name.to_string());
+
+    let (arch, mut allowed_features, extends_canonical) = match &raw.extends {
+        Some((ext_line, parent_raw)) => {
+            if let Ok(builtin) = TargetProfile::from_str(parent_raw) {
+                (
+                    builtin.arch(),
+                    builtin.allowed_features(),
+                    Some(builtin.id().to_string()),
+                )
+            } else {
+                let parent_norm = parent_raw.to_ascii_lowercase();
+                if !raw_map.contains_key(&parent_norm) {
+                    return Err(ConfigError::new(
+                        *ext_line,
+                        format!("unknown parent profile '{parent_raw}' in [profiles.{name}]"),
+                    ));
+                }
+                resolve_one_profile(&parent_norm, raw_map, resolved, visiting)?;
+                let parent = &resolved[&parent_norm];
+                (
+                    parent.arch,
+                    parent.allowed_features.clone(),
+                    Some(parent.name.clone()),
+                )
+            }
+        }
+        None => match raw.arch {
+            Some((_, explicit_arch)) => (
+                explicit_arch,
+                BTreeSet::from([explicit_arch.baseline_feature()]),
+                None,
+            ),
+            None => {
+                return Err(ConfigError::new(
+                    raw.header_line,
+                    format!(
+                        "custom profile [profiles.{name}] must specify either 'extends' or 'arch'"
+                    ),
+                ));
+            }
+        },
+    };
+
+    if let Some((arch_line, explicit_arch)) = raw.arch {
+        if explicit_arch != arch {
+            return Err(ConfigError::new(
+                arch_line,
+                format!(
+                    "architecture mismatch in [profiles.{name}]: arch '{explicit_arch}' conflicts with parent profile architecture '{arch}'"
+                ),
+            ));
+        }
+    }
+
+    let mut allow_set = BTreeSet::new();
+    for &(line, feat) in &raw.allow {
+        if feat.arch() != arch {
+            return Err(ConfigError::new(
+                line,
+                format!(
+                    "architecture mismatch in [profiles.{name}] allow: feature '{}' belongs to {}, but profile targets {arch}",
+                    feat.id(),
+                    feat.arch()
+                ),
+            ));
+        }
+        allow_set.insert(feat);
+        allowed_features.insert(feat);
+    }
+
+    let mut forbid_set = BTreeSet::new();
+    for &(line, feat) in &raw.forbid {
+        if feat.arch() != arch {
+            return Err(ConfigError::new(
+                line,
+                format!(
+                    "architecture mismatch in [profiles.{name}] forbid: feature '{}' belongs to {}, but profile targets {arch}",
+                    feat.id(),
+                    feat.arch()
+                ),
+            ));
+        }
+        if feat.is_baseline() {
+            return Err(ConfigError::new(
+                line,
+                format!(
+                    "custom profile [profiles.{name}] cannot forbid mandatory baseline feature '{}'",
+                    feat.id()
+                ),
+            ));
+        }
+        forbid_set.insert(feat);
+        allowed_features.remove(&feat);
+    }
+
+    let description = match &raw.description {
+        Some(desc) if !desc.trim().is_empty() => desc.clone(),
+        _ => match &extends_canonical {
+            Some(parent) => format!("Custom {arch} profile extending {parent}"),
+            None => format!("Custom {arch} profile"),
+        },
+    };
+
+    visiting.pop();
+    resolved.insert(
+        name.to_string(),
+        CustomProfile {
+            name: name.to_string(),
+            arch,
+            extends: extends_canonical,
+            description,
+            allow: allow_set,
+            forbid: forbid_set,
+            allowed_features,
+        },
+    );
+    Ok(())
+}
+
+fn resolve_custom_profiles(
+    raw_map: &BTreeMap<String, RawCustomProfile>,
+) -> Result<BTreeMap<String, CustomProfile>, ConfigError> {
+    let mut resolved = BTreeMap::new();
+    let mut visiting = Vec::new();
+    for name in raw_map.keys() {
+        resolve_one_profile(name, raw_map, &mut resolved, &mut visiting)?;
+    }
+    Ok(resolved)
 }
 
 fn parse_symbol_rule_value(

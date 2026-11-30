@@ -173,14 +173,14 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B profiles");
     let _ = writeln!(
         out,
-        "List all built\\-in x86\\-64, AArch64, and RISC\\-V 64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, or markdown format."
+        "List all built\\-in x86\\-64, AArch64, and RISC\\-V 64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, or markdown format. Pass \\fB\\-c\\fR/\\fB\\-\\-config\\fR to include custom \\fB[profiles.<name>]\\fR definitions from an \\fBisa\\-audit.toml\\fR file."
     );
 
     let _ = writeln!(out, ".TP");
     let _ = writeln!(out, ".B explain");
     let _ = writeln!(
         out,
-        "Display a concise systems reference for any tracked x86\\-64, AArch64, or RISC\\-V 64 ISA feature or target profile (minimum profile, example CPU generations, \\fBgcc\\fR/\\fBclang\\fR and \\fBrustc\\fR flags, and representative instructions). Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
+        "Display a concise systems reference for any tracked x86\\-64, AArch64, or RISC\\-V 64 ISA feature, built\\-in target profile, or custom \\fB[profiles.<name>]\\fR profile (with \\fB\\-c\\fR/\\fB\\-\\-config\\fR). Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
     );
 
     let _ = writeln!(out, ".TP");
@@ -213,14 +213,14 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-c \", \" \\-\\-config \" \" \\fIFILE\\fR");
     let _ = writeln!(
         out,
-        "Load policy and directory\\-walk defaults from a TOML configuration file (\\fBscan\\fR, \\fBcheck\\fR). CLI flags override config values; \\fB\\-\\-allow\\-symbol\\fR and \\fB\\-\\-exclude\\fR append to config lists."
+        "Load policy defaults and custom \\fB[profiles.<name>]\\fR definitions from a TOML configuration file (\\fBscan\\fR, \\fBcheck\\fR, \\fBprofiles\\fR, \\fBexplain\\fR). CLI flags override config values; \\fB\\-\\-allow\\-symbol\\fR and \\fB\\-\\-exclude\\fR append to config lists."
     );
 
     let _ = writeln!(out, ".TP");
     let _ = writeln!(out, ".BR \\-t \", \" \\-\\-target \" \" \\fIPROFILE\\fR");
     let _ = writeln!(
         out,
-        "Enforce a built\\-in x86\\-64, AArch64, or RISC\\-V 64 microarchitecture profile (alias: \\fB\\-\\-profile\\fR; \\fBscan\\fR, \\fBcheck\\fR). Architecture mismatches between the target profile and scanned binaries fail with exit status 2."
+        "Enforce a built\\-in or custom (\\fB[profiles.<name>]\\fR) x86\\-64, AArch64, or RISC\\-V 64 microarchitecture profile (alias: \\fB\\-\\-profile\\fR; \\fBscan\\fR, \\fBcheck\\fR). Architecture mismatches between the target profile and scanned binaries fail with exit status 2."
     );
 
     let _ = writeln!(out, ".TP");
@@ -465,18 +465,27 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".SH CONFIGURATION FILE");
     let _ = writeln!(
         out,
-        "Pass \\fB\\-c isa\\-audit.toml\\fR (or \\fB\\-\\-config\\fR) to \\fBscan\\fR or \\fBcheck\\fR to load repository\\-wide ISA policy defaults. Supported top\\-level keys are \\fBtarget\\fR, \\fBallow\\fR, \\fBforbid\\fR, \\fBsection\\fR, \\fBmax_findings\\fR, \\fBexclude\\fR, and \\fBignore_ifunc\\fR, plus the optional \\fB[allow_symbols]\\fR table:"
+        "Pass \\fB\\-c isa\\-audit.toml\\fR (or \\fB\\-\\-config\\fR) to \\fBscan\\fR, \\fBcheck\\fR, \\fBprofiles\\fR, or \\fBexplain\\fR to load repository\\-wide ISA policy defaults and custom named fleet profiles. Supported top\\-level keys are \\fBtarget\\fR (built\\-in or custom profile name), \\fBallow\\fR, \\fBforbid\\fR, \\fBsection\\fR, \\fBmax_findings\\fR, \\fBexclude\\fR, and \\fBignore_ifunc\\fR, plus optional \\fB[allow_symbols]\\fR and \\fB[profiles.<name>]\\fR tables."
+    );
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Each \\fB[profiles.<name>]\\fR table supports \\fBextends\\fR (a built\\-in profile or another custom profile, with cycle detection), \\fBarch\\fR (inferred from \\fBextends\\fR or required when defining a profile from scratch), \\fBallow\\fR, \\fBforbid\\fR (subtracted from inherited extensions), and optional \\fBdescription\\fR:"
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
-    let _ = writeln!(out, "target = \"x86\\-64\\-v2\"");
-    let _ = writeln!(out, "allow = [\"aes\", \"pclmulqdq\"]");
-    let _ = writeln!(out, "forbid = [\"avx512\"]");
+    let _ = writeln!(out, "target = \"prod\\-fleet\"");
     let _ = writeln!(out, "section = \".text\"");
     let _ = writeln!(out, "max_findings = 100");
     let _ = writeln!(out, "exclude = [\"*.debug\", \"tests/*\"]");
     let _ = writeln!(out, "ignore_ifunc = true");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[profiles.prod\\-fleet]");
+    let _ = writeln!(out, "extends = \"x86\\-64\\-v3\"");
+    let _ = writeln!(out, "allow = [\"sha\", \"avx\\-vnni\"]");
+    let _ = writeln!(out, "forbid = [\"bmi2\"]");
+    let _ = writeln!(out, "description = \"Internal production server fleet\"");
     let _ = writeln!(out);
     let _ = writeln!(out, "[allow_symbols]");
     let _ = writeln!(out, "\"*_avx2\" = [\"avx\", \"avx2\", \"fma3\"]");
@@ -624,6 +633,24 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "List or explain custom fleet profiles defined in \\fBisa\\-audit.toml\\fR and enforce one on a binary:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(out, "isa\\-audit profiles \\-c isa\\-audit.toml");
+    let _ = writeln!(
+        out,
+        "isa\\-audit explain prod\\-fleet \\-c isa\\-audit.toml"
+    );
+    let _ = writeln!(
+        out,
+        "isa\\-audit check \\-c isa\\-audit.toml \\-\\-target prod\\-fleet ./build/app"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -724,6 +751,7 @@ mod tests {
             "json",
             "text",
             "PE32+",
+            "[profiles.",
         ] {
             assert!(page.contains(flag), "manpage missing '{flag}'");
         }
