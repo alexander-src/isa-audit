@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 use crate::isa::TargetArch;
 
@@ -109,6 +112,335 @@ pub struct ElfBinary<'a> {
     pub entry_point: u64,
     pub exec_sections: Vec<ExecSection<'a>>,
     pub symbols: Vec<SymbolSpan>,
+}
+
+/// Selectively loaded ELF64 binary holding only executable sections and parsed symbols.
+/// Avoids reading large non-executable sections (such as `.rodata`, `.eh_frame`, and `.data`)
+/// from disk, reducing both I/O time and peak RSS on large binaries.
+pub(crate) struct OwnedSelectiveElf {
+    pub arch: TargetArch,
+    pub elf_type: u16,
+    pub entry_point: u64,
+    pub available_exec_names: Vec<String>,
+    pub exec_sections: Vec<(u32, String, u64, u64, Vec<u8>)>,
+    pub symbols: Vec<SymbolSpan>,
+}
+
+fn read_exact_at(file: &mut File, offset: u64, len: usize) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn parse_symtab_into(
+    elf_type: u16,
+    sym_bytes: &[u8],
+    entsize: u64,
+    strtab: &[u8],
+    symtab_shndx: Option<&[u8]>,
+    symbols: &mut Vec<SymbolSpan>,
+) {
+    let step = entsize as usize;
+    if step < ELF64_SYM_SIZE {
+        return;
+    }
+    let approx = (sym_bytes.len() / step) / 2;
+    symbols.reserve(approx.min(262_144));
+    let mut pos = 0usize;
+    let mut sym_idx = 0usize;
+    while pos + ELF64_SYM_SIZE <= sym_bytes.len() {
+        let st_info = sym_bytes[pos + 4];
+        let st_type = st_info & 0x0F;
+        // Fast reject non-function symbols before reading name/value/size.
+        if matches!(st_type, STT_FUNC | STT_GNU_IFUNC) {
+            let st_shndx = u16::from_le_bytes([sym_bytes[pos + 6], sym_bytes[pos + 7]]);
+            let resolved_shndx = if st_shndx == SHN_XINDEX {
+                symtab_shndx.and_then(|table| {
+                    let off = sym_idx.checked_mul(ELF64_SHNDX_SIZE)?;
+                    let end = off.checked_add(ELF64_SHNDX_SIZE)?;
+                    let slice = table.get(off..end)?;
+                    let idx = u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
+                    (idx != u32::from(SHN_UNDEF)).then_some(idx)
+                })
+            } else if st_shndx == SHN_UNDEF || st_shndx >= SHN_LORESERVE {
+                None
+            } else {
+                Some(u32::from(st_shndx))
+            };
+
+            if let Some(section_index) = resolved_shndx {
+                let st_value = u64::from_le_bytes([
+                    sym_bytes[pos + 8],
+                    sym_bytes[pos + 9],
+                    sym_bytes[pos + 10],
+                    sym_bytes[pos + 11],
+                    sym_bytes[pos + 12],
+                    sym_bytes[pos + 13],
+                    sym_bytes[pos + 14],
+                    sym_bytes[pos + 15],
+                ]);
+                // In ET_REL object files, the first function in a section legitimately
+                // lives at st_value == 0, so we filter undefined imports via st_shndx.
+                if elf_type == ET_REL || st_value != 0 {
+                    let st_name = u32::from_le_bytes([
+                        sym_bytes[pos],
+                        sym_bytes[pos + 1],
+                        sym_bytes[pos + 2],
+                        sym_bytes[pos + 3],
+                    ]);
+                    let name = read_cstr(strtab, st_name);
+                    if !name.is_empty() {
+                        let st_size = u64::from_le_bytes([
+                            sym_bytes[pos + 16],
+                            sym_bytes[pos + 17],
+                            sym_bytes[pos + 18],
+                            sym_bytes[pos + 19],
+                            sym_bytes[pos + 20],
+                            sym_bytes[pos + 21],
+                            sym_bytes[pos + 22],
+                            sym_bytes[pos + 23],
+                        ]);
+                        symbols.push(SymbolSpan {
+                            name,
+                            section_index,
+                            addr: st_value,
+                            size: st_size,
+                            is_ifunc: st_type == STT_GNU_IFUNC,
+                        });
+                    }
+                }
+            }
+        }
+        sym_idx += 1;
+        pos = match pos.checked_add(step) {
+            Some(next) => next,
+            None => break,
+        };
+    }
+}
+
+fn sort_and_dedup_symbols(symbols: &mut Vec<SymbolSpan>) {
+    symbols.sort_by(|a, b| {
+        a.section_index
+            .cmp(&b.section_index)
+            .then_with(|| a.addr.cmp(&b.addr))
+            .then_with(|| b.size.cmp(&a.size))
+            .then_with(|| b.is_ifunc.cmp(&a.is_ifunc))
+    });
+    symbols.dedup_by(|later, kept| {
+        if later.section_index == kept.section_index
+            && later.addr == kept.addr
+            && later.size == kept.size
+        {
+            kept.is_ifunc |= later.is_ifunc;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+/// Attempts to selectively load only executable sections and symbol tables from a large
+/// standalone ELF64 file on disk. Returns `None` on any non-ELF, stripped, or malformed
+/// input so the caller falls back to full `fs::read` + `ElfBinary::parse` with identical errors.
+pub(crate) fn try_load_selective_elf(
+    path: &Path,
+    file_len: u64,
+    section_filter: Option<&str>,
+) -> Option<OwnedSelectiveElf> {
+    if file_len < ELF64_EHDR_SIZE as u64 {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let mut ehdr = [0u8; ELF64_EHDR_SIZE];
+    file.read_exact(&mut ehdr).ok()?;
+
+    if ehdr[0..4] != ELF_MAGIC || ehdr[4] != ELFCLASS64 || ehdr[5] != ELFDATA2LSB {
+        return None;
+    }
+    let elf_type = u16::from_le_bytes([ehdr[16], ehdr[17]]);
+    let machine = u16::from_le_bytes([ehdr[18], ehdr[19]]);
+    let arch = match machine {
+        EM_X86_64 => TargetArch::X86_64,
+        EM_AARCH64 => TargetArch::AArch64,
+        _ => return None,
+    };
+    let entry_point = u64::from_le_bytes(ehdr[24..32].try_into().ok()?);
+    let e_shoff = u64::from_le_bytes(ehdr[40..48].try_into().ok()?);
+    let e_shentsize = u16::from_le_bytes([ehdr[58], ehdr[59]]) as usize;
+    let e_shnum_raw = u16::from_le_bytes([ehdr[60], ehdr[61]]);
+    let e_shstrndx_raw = u16::from_le_bytes([ehdr[62], ehdr[63]]);
+
+    if e_shoff == 0 || e_shentsize < ELF64_SHDR_SIZE {
+        return None;
+    }
+
+    let (e_shnum, e_shstrndx) = if e_shnum_raw == 0 || e_shstrndx_raw == SHN_XINDEX {
+        let sh0_end = e_shoff.checked_add(e_shentsize as u64)?;
+        if sh0_end > file_len {
+            return None;
+        }
+        let sh0 = read_exact_at(&mut file, e_shoff, e_shentsize)?;
+        let sh0_size = u64::from_le_bytes(sh0[32..40].try_into().ok()?);
+        let sh0_link = u32::from_le_bytes(sh0[40..44].try_into().ok()?);
+        let shnum = if e_shnum_raw == 0 {
+            if sh0_size == 0 {
+                return None;
+            }
+            usize::try_from(sh0_size).ok()?
+        } else {
+            e_shnum_raw as usize
+        };
+        let shstrndx = if e_shstrndx_raw == SHN_XINDEX {
+            sh0_link as usize
+        } else {
+            e_shstrndx_raw as usize
+        };
+        (shnum, shstrndx)
+    } else {
+        (e_shnum_raw as usize, e_shstrndx_raw as usize)
+    };
+
+    if u32::try_from(e_shnum).is_err() {
+        return None;
+    }
+    let total_sh_bytes = e_shentsize.checked_mul(e_shnum)?;
+    let sh_end = e_shoff.checked_add(total_sh_bytes as u64)?;
+    if sh_end > file_len {
+        return None;
+    }
+
+    let sh_table = read_exact_at(&mut file, e_shoff, total_sh_bytes)?;
+    let mut raw_sections = Vec::with_capacity(e_shnum);
+    for idx in 0..e_shnum {
+        let base = idx * e_shentsize;
+        raw_sections.push(RawSectionHeader {
+            sh_name: read_u32_le(&sh_table, base, "sh_name").ok()?,
+            sh_type: read_u32_le(&sh_table, base + 4, "sh_type").ok()?,
+            sh_flags: read_u64_le(&sh_table, base + 8, "sh_flags").ok()?,
+            sh_addr: read_u64_le(&sh_table, base + 16, "sh_addr").ok()?,
+            sh_offset: read_u64_le(&sh_table, base + 24, "sh_offset").ok()?,
+            sh_size: read_u64_le(&sh_table, base + 32, "sh_size").ok()?,
+            sh_link: read_u32_le(&sh_table, base + 40, "sh_link").ok()?,
+            sh_entsize: read_u64_le(&sh_table, base + 56, "sh_entsize").ok()?,
+        });
+    }
+
+    let check_bounds = |off: u64, sz: u64| -> Option<usize> {
+        let len = usize::try_from(sz).ok()?;
+        let end = off.checked_add(sz)?;
+        (end <= file_len).then_some(len)
+    };
+
+    let shstrtab: Vec<u8> = if e_shstrndx < raw_sections.len() {
+        let sh = raw_sections[e_shstrndx];
+        if sh.sh_type == SHT_STRTAB {
+            let len = check_bounds(sh.sh_offset, sh.sh_size)?;
+            read_exact_at(&mut file, sh.sh_offset, len)?
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    // Load optional SHT_SYMTAB_SHNDX tables (typically absent unless >65k sections).
+    let mut symtab_shndx_map: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    for sh in &raw_sections {
+        if sh.sh_type == SHT_SYMTAB_SHNDX
+            && sh.sh_size > 0
+            && (sh.sh_entsize == 0 || sh.sh_entsize >= ELF64_SHNDX_SIZE as u64)
+        {
+            if let Some(len) = check_bounds(sh.sh_offset, sh.sh_size) {
+                if let Some(bytes) = read_exact_at(&mut file, sh.sh_offset, len) {
+                    symtab_shndx_map.insert(sh.sh_link, bytes);
+                }
+            }
+        }
+    }
+
+    // Parse symbols FIRST and immediately drop temporary symtab/strtab buffers before reading .text,
+    // minimizing peak live RSS!
+    let mut strtab_cache: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+    let mut symbols = Vec::new();
+    for (sec_idx, sh) in raw_sections.iter().enumerate() {
+        if matches!(sh.sh_type, SHT_SYMTAB | SHT_DYNSYM) && sh.sh_size > 0 {
+            let entsize = if sh.sh_entsize == 0 {
+                ELF64_SYM_SIZE as u64
+            } else {
+                sh.sh_entsize
+            };
+            if entsize < ELF64_SYM_SIZE as u64 {
+                continue;
+            }
+            let Some(sym_len) = check_bounds(sh.sh_offset, sh.sh_size) else {
+                continue;
+            };
+            let Some(sym_bytes) = read_exact_at(&mut file, sh.sh_offset, sym_len) else {
+                continue;
+            };
+            let link = sh.sh_link as usize;
+            let strtab_slice: &[u8] = if let Some(str_sh) = raw_sections.get(link) {
+                if str_sh.sh_type == SHT_STRTAB {
+                    strtab_cache
+                        .entry(link)
+                        .or_insert_with(|| {
+                            check_bounds(str_sh.sh_offset, str_sh.sh_size)
+                                .and_then(|l| read_exact_at(&mut file, str_sh.sh_offset, l))
+                                .unwrap_or_default()
+                        })
+                        .as_slice()
+                } else {
+                    &[]
+                }
+            } else {
+                &[]
+            };
+            let shndx = symtab_shndx_map.get(&(sec_idx as u32)).map(Vec::as_slice);
+            parse_symtab_into(
+                elf_type,
+                &sym_bytes,
+                entsize,
+                strtab_slice,
+                shndx,
+                &mut symbols,
+            );
+        }
+    }
+    drop(strtab_cache);
+    drop(symtab_shndx_map);
+    sort_and_dedup_symbols(&mut symbols);
+
+    // Now load executable SHT_PROGBITS sections (validating bounds of all exec sections first).
+    let mut available_exec_names = Vec::new();
+    let mut exec_sections = Vec::new();
+    for (sec_idx, sh) in raw_sections.iter().enumerate() {
+        if sh.sh_type == SHT_PROGBITS && (sh.sh_flags & SHF_EXECINSTR) != 0 && sh.sh_size > 0 {
+            let len = check_bounds(sh.sh_offset, sh.sh_size)?;
+            let mut name = read_cstr(&shstrtab, sh.sh_name);
+            if name.is_empty() {
+                name = format!("<exec@0x{:x}>", sh.sh_addr);
+            }
+            available_exec_names.push(name.clone());
+            if let Some(req) = section_filter {
+                if name != req {
+                    continue;
+                }
+            }
+            let bytes = read_exact_at(&mut file, sh.sh_offset, len)?;
+            exec_sections.push((sec_idx as u32, name, sh.sh_addr, sh.sh_offset, bytes));
+        }
+    }
+
+    Some(OwnedSelectiveElf {
+        arch,
+        elf_type,
+        entry_point,
+        available_exec_names,
+        exec_sections,
+        symbols,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -397,101 +729,19 @@ impl<'a> ElfBinary<'a> {
                 };
                 let symtab_shndx = symtab_shndx_map.get(&sec_idx_u32).copied();
                 if let Ok(sym_bytes) = slice_range(data, sh.sh_offset, sh.sh_size, "symtab") {
-                    let step = entsize as usize;
-                    let mut pos = 0usize;
-                    let mut sym_idx = 0usize;
-                    while pos + ELF64_SYM_SIZE <= sym_bytes.len() {
-                        let st_name = u32::from_le_bytes([
-                            sym_bytes[pos],
-                            sym_bytes[pos + 1],
-                            sym_bytes[pos + 2],
-                            sym_bytes[pos + 3],
-                        ]);
-                        let st_info = sym_bytes[pos + 4];
-                        let st_type = st_info & 0x0F;
-                        let st_shndx = u16::from_le_bytes([sym_bytes[pos + 6], sym_bytes[pos + 7]]);
-                        let st_value = u64::from_le_bytes([
-                            sym_bytes[pos + 8],
-                            sym_bytes[pos + 9],
-                            sym_bytes[pos + 10],
-                            sym_bytes[pos + 11],
-                            sym_bytes[pos + 12],
-                            sym_bytes[pos + 13],
-                            sym_bytes[pos + 14],
-                            sym_bytes[pos + 15],
-                        ]);
-                        let st_size = u64::from_le_bytes([
-                            sym_bytes[pos + 16],
-                            sym_bytes[pos + 17],
-                            sym_bytes[pos + 18],
-                            sym_bytes[pos + 19],
-                            sym_bytes[pos + 20],
-                            sym_bytes[pos + 21],
-                            sym_bytes[pos + 22],
-                            sym_bytes[pos + 23],
-                        ]);
-
-                        let resolved_shndx = if st_shndx == SHN_XINDEX {
-                            symtab_shndx.and_then(|table| {
-                                let off = sym_idx.checked_mul(ELF64_SHNDX_SIZE)?;
-                                let end = off.checked_add(ELF64_SHNDX_SIZE)?;
-                                let slice = table.get(off..end)?;
-                                let idx =
-                                    u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
-                                (idx != u32::from(SHN_UNDEF)).then_some(idx)
-                            })
-                        } else if st_shndx == SHN_UNDEF || st_shndx >= SHN_LORESERVE {
-                            None
-                        } else {
-                            Some(u32::from(st_shndx))
-                        };
-
-                        // In ET_REL object files, the first function in a section legitimately
-                        // lives at st_value == 0, so we filter undefined imports via st_shndx.
-                        if matches!(st_type, STT_FUNC | STT_GNU_IFUNC) {
-                            if let Some(section_index) = resolved_shndx {
-                                if elf_type == ET_REL || st_value != 0 {
-                                    let name = read_cstr(strtab, st_name);
-                                    if !name.is_empty() {
-                                        symbols.push(SymbolSpan {
-                                            name,
-                                            section_index,
-                                            addr: st_value,
-                                            size: st_size,
-                                            is_ifunc: st_type == STT_GNU_IFUNC,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        sym_idx += 1;
-                        pos = match pos.checked_add(step) {
-                            Some(next) => next,
-                            None => break,
-                        };
-                    }
+                    parse_symtab_into(
+                        elf_type,
+                        sym_bytes,
+                        entsize,
+                        strtab,
+                        symtab_shndx,
+                        &mut symbols,
+                    );
                 }
             }
         }
 
-        symbols.sort_by(|a, b| {
-            a.section_index
-                .cmp(&b.section_index)
-                .then_with(|| a.addr.cmp(&b.addr))
-                .then_with(|| b.size.cmp(&a.size))
-                .then_with(|| b.is_ifunc.cmp(&a.is_ifunc))
-        });
-        symbols.dedup_by(|later, kept| {
-            if later.section_index == kept.section_index
-                && later.addr == kept.addr
-                && later.size == kept.size
-            {
-                kept.is_ifunc |= later.is_ifunc;
-                true
-            } else {
-                false
-            }
-        });
+        sort_and_dedup_symbols(&mut symbols);
 
         Ok(ElfBinary {
             arch,
@@ -550,6 +800,55 @@ impl<'a> ElfBinary<'a> {
         let nearest = &slice[idx - 1];
         if nearest.size == 0 && vaddr - nearest.addr < 0x1000 {
             let global_idx = sec_start + (idx - 1);
+            let valid_end = nearest.addr.saturating_add(0x1000).min(next_addr);
+            return (Some(global_idx), valid_end);
+        }
+        (None, next_addr)
+    }
+
+    /// Monotonic-cursor variant of `resolve_symbol_cached` operating on a pre-sliced
+    /// section symbol range `sec_lo..sec_hi`.
+    ///
+    /// Callers must pass non-decreasing `vaddr` values within the same `section_index`.
+    #[inline]
+    pub(crate) fn resolve_symbol_monotonic(
+        &self,
+        sec_lo: usize,
+        sec_hi: usize,
+        cursor: &mut usize,
+        vaddr: u64,
+    ) -> (Option<usize>, u64) {
+        let slice = &self.symbols[sec_lo..sec_hi];
+        if slice.is_empty() {
+            return (None, u64::MAX);
+        }
+        let mut idx = *cursor;
+        if idx < slice.len() && slice[idx].addr <= vaddr {
+            let mut steps = 0usize;
+            while idx < slice.len() && slice[idx].addr <= vaddr && steps < 8 {
+                idx += 1;
+                steps += 1;
+            }
+            if idx < slice.len() && slice[idx].addr <= vaddr {
+                idx += slice[idx..].partition_point(|s| s.addr <= vaddr);
+            }
+            *cursor = idx;
+        }
+        let next_addr = slice.get(idx).map(|s| s.addr).unwrap_or(u64::MAX);
+        if idx == 0 {
+            return (None, next_addr);
+        }
+        for (rev_off, sym) in slice[..idx].iter().rev().take(8).enumerate() {
+            let offset = vaddr - sym.addr;
+            if sym.size > 0 && offset < sym.size {
+                let global_idx = sec_lo + (idx - 1 - rev_off);
+                let valid_end = sym.addr.saturating_add(sym.size).min(next_addr);
+                return (Some(global_idx), valid_end);
+            }
+        }
+        let nearest = &slice[idx - 1];
+        if nearest.size == 0 && vaddr - nearest.addr < 0x1000 {
+            let global_idx = sec_lo + (idx - 1);
             let valid_end = nearest.addr.saturating_add(0x1000).min(next_addr);
             return (Some(global_idx), valid_end);
         }
@@ -688,5 +987,49 @@ mod tests {
             Some(("high_sec_b", 4))
         );
         assert_eq!(elf.resolve_symbol(70_000 & 0xFFFF, 0x500004), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn selective_elf_loader_matches_full_parse_on_current_test_binary() {
+        let exe = std::env::current_exe().expect("current test executable path");
+        let raw = std::fs::read(&exe).expect("read test executable");
+        let full = ElfBinary::parse(&raw).expect("full ElfBinary::parse");
+        let selective = try_load_selective_elf(&exe, raw.len() as u64, None)
+            .expect("selective loader must accept native ELF64 test binary");
+
+        assert_eq!(selective.arch, full.arch);
+        assert_eq!(selective.elf_type, full.elf_type);
+        assert_eq!(selective.entry_point, full.entry_point);
+        assert_eq!(selective.symbols, full.symbols);
+        assert_eq!(selective.exec_sections.len(), full.exec_sections.len());
+        for (sel, full_sec) in selective
+            .exec_sections
+            .iter()
+            .zip(full.exec_sections.iter())
+        {
+            assert_eq!(sel.0, full_sec.index);
+            assert_eq!(sel.1, full_sec.name);
+            assert_eq!(sel.2, full_sec.vaddr);
+            assert_eq!(sel.3, full_sec.offset);
+            assert_eq!(sel.4.as_slice(), full_sec.bytes);
+        }
+
+        // Also test monotonic symbol cursor equivalence against resolve_symbol_cached
+        if let Some(text) = full.exec_sections.iter().find(|s| s.name == ".text") {
+            let sym_lo = full
+                .symbols
+                .partition_point(|s| s.section_index < text.index);
+            let sym_hi = full
+                .symbols
+                .partition_point(|s| s.section_index <= text.index);
+            let mut cursor = 0usize;
+            for step in (0..text.bytes.len()).step_by(257) {
+                let vaddr = text.vaddr + step as u64;
+                let a = full.resolve_symbol_cached(text.index, vaddr);
+                let b = full.resolve_symbol_monotonic(sym_lo, sym_hi, &mut cursor, vaddr);
+                assert_eq!(a, b, "monotonic cursor mismatch at vaddr 0x{vaddr:x}");
+            }
+        }
     }
 }

@@ -42,50 +42,306 @@ fn invalid_step() -> DecodedInsn {
     }
 }
 
+/// Legacy prefix classification table indexed by raw byte value (`0` = not a legacy prefix).
+const LEGACY_PREFIX_KIND: [u8; 256] = {
+    let mut t = [0u8; 256];
+    t[0x26] = 1;
+    t[0x2E] = 1;
+    t[0x36] = 1;
+    t[0x3E] = 1;
+    t[0x64] = 1;
+    t[0x65] = 1;
+    t[0x66] = 2;
+    t[0x67] = 3;
+    t[0xF0] = 4;
+    t[0xF2] = 5;
+    t[0xF3] = 6;
+    t
+};
+
+/// Precomputed ModRM+SIB+disp byte length for all 256 ModRM bytes.
+/// `0` is a sentinel exclusively for `mod == 0 && rm == 4` (`(m & 0xC7) == 0x04`),
+/// which requires inspecting the following SIB byte for `base == 5` (`disp32`).
+const MODRM_LEN: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut m = 0usize;
+    while m < 256 {
+        let mod_bits = m >> 6;
+        let rm = m & 0x07;
+        t[m] = match mod_bits {
+            0 => {
+                if rm == 4 {
+                    0 // SIB with potential disp32
+                } else if rm == 5 {
+                    5 // ModRM + disp32
+                } else {
+                    1
+                }
+            }
+            1 => {
+                if rm == 4 {
+                    3 // ModRM + SIB + disp8
+                } else {
+                    2 // ModRM + disp8
+                }
+            }
+            2 => {
+                if rm == 4 {
+                    6 // ModRM + SIB + disp32
+                } else {
+                    5 // ModRM + disp32
+                }
+            }
+            _ => 1, // mod == 3 (register-direct)
+        };
+        m += 1;
+    }
+    t
+};
+
+const OP1_INVALID: u8 = 0;
+const OP1_IMM0: u8 = 1;
+const OP1_IMM1: u8 = 2;
+const OP1_IMM2: u8 = 3;
+const OP1_IMM3: u8 = 4;
+const OP1_IMMZ: u8 = 5;
+const OP1_CALL_JMP: u8 = 6;
+const OP1_MOV_IMM: u8 = 7;
+const OP1_MOV_MOFFS: u8 = 8;
+const OP1_MODRM_IMM0: u8 = 9;
+const OP1_MODRM_IMM1: u8 = 10;
+const OP1_MODRM_IMMZ: u8 = 11;
+const OP1_MODRM_F6: u8 = 12;
+const OP1_MODRM_F7: u8 = 13;
+const OP1_ESCAPE_0F: u8 = 14;
+
+/// 1-byte primary opcode classification table matching `decode_1byte` exactly.
+const OP1_CLASS: [u8; 256] = {
+    let mut t = [OP1_MODRM_IMM0; 256];
+    let mut op = 0usize;
+    while op < 256 {
+        t[op] = match op as u8 {
+            0x06 | 0x07 | 0x0E | 0x16 | 0x17 | 0x1E | 0x1F | 0x27 | 0x2F | 0x37 | 0x3F | 0x60
+            | 0x61 | 0x62 | 0x82 | 0x9A | 0xC4 | 0xC5 | 0xCE | 0xD4 | 0xD5 | 0xD6 | 0xEA => {
+                OP1_INVALID
+            }
+            0x0F => OP1_ESCAPE_0F,
+            0x50..=0x5F
+            | 0x90..=0x99
+            | 0x9B..=0x9F
+            | 0xA4..=0xA7
+            | 0xAA..=0xAF
+            | 0xC3
+            | 0xC9
+            | 0xCB
+            | 0xCC
+            | 0xCF
+            | 0xD7
+            | 0xEC..=0xEF
+            | 0xF1
+            | 0xF4
+            | 0xF5
+            | 0xF8..=0xFD => OP1_IMM0,
+            0x04
+            | 0x0C
+            | 0x14
+            | 0x1C
+            | 0x24
+            | 0x2C
+            | 0x34
+            | 0x3C
+            | 0x6A
+            | 0x70..=0x7F
+            | 0xA8
+            | 0xB0..=0xB7
+            | 0xCD
+            | 0xE0..=0xE7
+            | 0xEB => OP1_IMM1,
+            0xC2 | 0xCA => OP1_IMM2,
+            0xC8 => OP1_IMM3,
+            0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D | 0x68 | 0xA9 => OP1_IMMZ,
+            0xE8 | 0xE9 => OP1_CALL_JMP,
+            0xB8..=0xBF => OP1_MOV_IMM,
+            0xA0..=0xA3 => OP1_MOV_MOFFS,
+            0x6B | 0x80 | 0x83 | 0xC0 | 0xC1 | 0xC6 => OP1_MODRM_IMM1,
+            0x69 | 0x81 | 0xC7 => OP1_MODRM_IMMZ,
+            0xF6 => OP1_MODRM_F6,
+            0xF7 => OP1_MODRM_F7,
+            _ => OP1_MODRM_IMM0,
+        };
+        op += 1;
+    }
+    t
+};
+
+const OP0F_SLOW: u8 = 0x80;
+const OP0F_NO_MODRM_IMM0: u8 = 0x00;
+const OP0F_JCC_REL32: u8 = 0x04;
+const OP0F_MODRM_IMM0: u8 = 0x10;
+const OP0F_MODRM_IMM1: u8 = 0x11;
+
+/// Packed 1-byte fast-path table for unprefixed (optional REX) baseline x86-64 opcodes.
+/// - Bit 7 (`0x80`): special/slow (0x0F, 0xB8..=0xBF, 0xF6, 0xF7, VEX/EVEX, invalid 64-bit).
+/// - Bit 4 (`0x10`): has ModRM byte.
+/// - Bits 3..=0 (`0x0F`): fixed immediate byte length (`0`, `1`, `2`, `3`, `4`, or `8`).
+const OP1_PACKED: [u8; 256] = {
+    let mut t = [0x80u8; 256];
+    let mut op = 0usize;
+    while op < 256 {
+        t[op] = match OP1_CLASS[op] {
+            OP1_IMM0 => 0x00,
+            OP1_IMM1 => 0x01,
+            OP1_IMM2 => 0x02,
+            OP1_IMM3 => 0x03,
+            OP1_IMMZ | OP1_CALL_JMP => 0x04,
+            OP1_MOV_MOFFS => 0x08,
+            OP1_MODRM_IMM0 => 0x10,
+            OP1_MODRM_IMM1 => 0x11,
+            OP1_MODRM_IMMZ => 0x14,
+            _ => 0x80,
+        };
+        op += 1;
+    }
+    t
+};
+
+/// Packed classification table for unprefixed `0F <op2>` opcodes guaranteed `IsaFeature::Baseline`.
+/// Uses the same bit layout as `OP1_PACKED`: bit 7 = slow (`0x38`, `0x3A`, `0xC7`),
+/// bit 4 = has ModRM, bits 3..=0 = fixed immediate length (`0`, `1`, or `4`).
+const OP0F_NO_PREF: [u8; 256] = {
+    let mut t = [OP0F_MODRM_IMM0; 256];
+    let mut op2 = 0usize;
+    while op2 < 256 {
+        t[op2] = match op2 as u8 {
+            0x38 | 0x3A | 0xC7 => OP0F_SLOW,
+            0x80..=0x8F => OP0F_JCC_REL32,
+            0x05
+            | 0x06
+            | 0x07
+            | 0x08
+            | 0x09
+            | 0x0B
+            | 0x0E
+            | 0x30..=0x35
+            | 0x37
+            | 0x77
+            | 0xA0
+            | 0xA1
+            | 0xA2
+            | 0xA8
+            | 0xA9
+            | 0xAA
+            | 0xC8..=0xCF => OP0F_NO_MODRM_IMM0,
+            0x70 | 0x71 | 0x72 | 0x73 | 0xA4 | 0xAC | 0xBA | 0xC2 | 0xC4 | 0xC5 | 0xC6 => {
+                OP0F_MODRM_IMM1
+            }
+            _ => OP0F_MODRM_IMM0,
+        };
+        op2 += 1;
+    }
+    t
+};
+
 /// Computes the byte length consumed by ModRM + optional SIB + displacement in 64-bit mode.
 /// Returns `None` if `bytes` does not have enough remaining bytes.
-#[inline]
+#[inline(always)]
 fn modrm_len(bytes: &[u8], pos: usize) -> Option<usize> {
     let modrm = *bytes.get(pos)?;
-    let mod_bits = modrm >> 6;
-    let rm = modrm & 0x07;
-
-    let mut extra = 1usize; // ModRM byte itself
-    match mod_bits {
-        0 => {
-            if rm == 4 {
-                let sib = *bytes.get(pos + 1)?;
-                extra += 1;
-                if (sib & 0x07) == 5 {
-                    extra += 4;
-                }
-            } else if rm == 5 {
-                extra += 4; // RIP-relative disp32
-            }
+    let base = MODRM_LEN[modrm as usize] as usize;
+    let extra = if base != 0 {
+        base
+    } else {
+        let sib = *bytes.get(pos + 1)?;
+        if (sib & 0x07) == 5 {
+            6
+        } else {
+            2
         }
-        1 => {
-            if rm == 4 {
-                extra += 2; // SIB + disp8
-            } else {
-                extra += 1; // disp8
-            }
-        }
-        2 => {
-            if rm == 4 {
-                extra += 5; // SIB + disp32
-            } else {
-                extra += 4; // disp32
-            }
-        }
-        3 => {}
-        _ => unreachable!(),
-    }
+    };
 
     if pos + extra <= bytes.len() {
         Some(extra)
     } else {
         None
     }
+}
+
+/// Branchless ModRM length helper for a 16-byte instruction window with `pos <= 3`.
+#[inline(always)]
+fn modrm_len_win(win: &[u8; 16], pos: usize) -> usize {
+    let base = MODRM_LEN[win[pos] as usize] as usize;
+    let sib_len = if (win[pos + 1] & 0x07) == 5 {
+        6usize
+    } else {
+        2usize
+    };
+    if base != 0 {
+        base
+    } else {
+        sib_len
+    }
+}
+
+/// Fast-path branchless decoder for guaranteed-valid `IsaFeature::Baseline` x86-64 instructions
+/// inside a 16-byte window (`>= 16` remaining bytes).
+///
+/// Returns `len` in `1..=15` if and only if `decode_one(win)` is guaranteed to return
+/// `DecodedInsn { len, feature: IsaFeature::Baseline, invalid: false, .. }`.
+/// Returns `0` when the caller should fall back to `decode_one`.
+#[inline(always)]
+pub(crate) fn decode_fast_baseline_x86(win: &[u8; 16]) -> usize {
+    let b0 = win[0];
+    if LEGACY_PREFIX_KIND[b0 as usize] != 0 {
+        return 0;
+    }
+
+    // Branchless REX decode: `is_rex` is 0 or 1, never mispredicting the ~40/60 REX split.
+    let is_rex = usize::from((b0 & 0xF0) == 0x40);
+    let op = win[is_rex];
+    let op_end = 1 + is_rex;
+
+    // Branchless fast path covering ~86% of x86-64 instructions (all common 1-byte ops).
+    let entry = OP1_PACKED[op as usize];
+    if entry < 0x80 {
+        let imm = (entry & 0x0F) as usize;
+        let has_modrm_mask = 0usize.wrapping_sub(((entry >> 4) & 1) as usize);
+        let mlen = modrm_len_win(win, op_end) & has_modrm_mask;
+        return op_end + mlen + imm;
+    }
+
+    // Branchless fast path for unprefixed 2-byte `0F <op2>` baseline opcodes (Jcc, CMOV, SETcc, MOVZX, NOP, SSE/SSE2).
+    if op == 0x0F {
+        let op2 = win[op_end];
+        let e2 = OP0F_NO_PREF[op2 as usize];
+        if e2 < 0x80 {
+            let after_op2 = op_end + 1;
+            let imm = (e2 & 0x0F) as usize;
+            let has_modrm_mask = 0usize.wrapping_sub(((e2 >> 4) & 1) as usize);
+            let mlen = modrm_len_win(win, after_op2) & has_modrm_mask;
+            return after_op2 + mlen + imm;
+        }
+        return 0;
+    }
+
+    // Remaining baseline 1-byte opcodes: MOV r, imm32/64 (0xB8..=0xBF) and F6/F7.
+    if (0xB8..=0xBF).contains(&op) {
+        let rex_w = is_rex != 0 && (b0 & 0x08) != 0;
+        return op_end + if rex_w { 8 } else { 4 };
+    }
+    if op == 0xF6 {
+        let imm = usize::from(((win[op_end] >> 3) & 0x07) <= 1);
+        return op_end + modrm_len_win(win, op_end) + imm;
+    }
+    if op == 0xF7 {
+        let imm = if ((win[op_end] >> 3) & 0x07) <= 1 {
+            4
+        } else {
+            0
+        };
+        return op_end + modrm_len_win(win, op_end) + imm;
+    }
+
+    0
 }
 
 #[inline]
@@ -124,44 +380,48 @@ pub fn decode_one(bytes: &[u8]) -> DecodedInsn {
     let mut pos = 0usize;
     let mut pref = LegacyPrefixes::default();
 
-    // 1. Consume legacy prefixes (up to MAX_INSN_LEN - 1 bytes).
-    while pos < bytes.len() && pos < MAX_INSN_LEN - 1 {
-        match bytes[pos] {
-            0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 => pos += 1,
-            0x66 => {
-                pref.has_66 = true;
-                pos += 1;
+    // 1. Consume legacy prefixes only when byte 0 is a legacy prefix (~8% of instructions).
+    if LEGACY_PREFIX_KIND[bytes[0] as usize] != 0 {
+        let limit = bytes.len().min(MAX_INSN_LEN - 1);
+        while pos < limit {
+            match LEGACY_PREFIX_KIND[bytes[pos] as usize] {
+                0 => break,
+                1 => pos += 1,
+                2 => {
+                    pref.has_66 = true;
+                    pos += 1;
+                }
+                3 => {
+                    pref.has_67 = true;
+                    pos += 1;
+                }
+                4 => {
+                    pref.has_f0 = true;
+                    pos += 1;
+                }
+                5 => {
+                    pref.has_f2 = true;
+                    pref.last_rep = 0xF2;
+                    pos += 1;
+                }
+                6 => {
+                    pref.has_f3 = true;
+                    pref.last_rep = 0xF3;
+                    pos += 1;
+                }
+                _ => unreachable!(),
             }
-            0x67 => {
-                pref.has_67 = true;
-                pos += 1;
-            }
-            0xF0 => {
-                pref.has_f0 = true;
-                pos += 1;
-            }
-            0xF2 => {
-                pref.has_f2 = true;
-                pref.last_rep = 0xF2;
-                pos += 1;
-            }
-            0xF3 => {
-                pref.has_f3 = true;
-                pref.last_rep = 0xF3;
-                pos += 1;
-            }
-            _ => break,
         }
-    }
-
-    if pos >= bytes.len() {
-        return invalid_step();
+        if pos >= bytes.len() {
+            return invalid_step();
+        }
     }
 
     // 2. Check VEX2 (0xC5), VEX3 (0xC4), EVEX (0x62) in 64-bit mode.
     // VEX/EVEX cannot combine with legacy 66/F0/F2/F3 prefixes or REX.
+    let first_non_pref = bytes[pos];
     if !pref.has_simd_conflicting_prefix() {
-        match bytes[pos] {
+        match first_non_pref {
             0xC5 => return decode_vex2(bytes, pos),
             0xC4 => return decode_vex3(bytes, pos),
             0x62 => return decode_evex(bytes, pos),
@@ -170,20 +430,18 @@ pub fn decode_one(bytes: &[u8]) -> DecodedInsn {
     }
 
     // 3. Optional single REX prefix (0x40..=0x4F).
-    let mut rex = 0u8;
-    if (0x40..=0x4F).contains(&bytes[pos]) {
-        rex = bytes[pos];
+    let (op, rex_w) = if (first_non_pref & 0xF0) == 0x40 {
         pos += 1;
         if pos >= bytes.len() {
             return invalid_step();
         }
-    }
-    let rex_w = (rex & 0x08) != 0;
-
-    // 4. Primary opcode dispatch.
-    let op = bytes[pos];
+        (bytes[pos], (first_non_pref & 0x08) != 0)
+    } else {
+        (first_non_pref, false)
+    };
     pos += 1;
 
+    // 4. Primary opcode dispatch.
     if op == 0x0F {
         return decode_0f(bytes, pos, pref, rex_w);
     }
@@ -1133,70 +1391,42 @@ fn decode_1byte(
     pref: LegacyPrefixes,
     rex_w: bool,
 ) -> DecodedInsn {
-    let imm_z: usize = if pref.has_66 && !rex_w { 2 } else { 4 };
-
-    // Primary 1-byte opcodes without ModRM
-    match op {
-        // Invalid in 64-bit mode
-        0x06 | 0x07 | 0x0E | 0x16 | 0x17 | 0x1E | 0x1F | 0x27 | 0x2F | 0x37 | 0x3F | 0x60
-        | 0x61 | 0x62 | 0x82 | 0x9A | 0xC4 | 0xC5 | 0xCE | 0xD4 | 0xD5 | 0xD6 | 0xEA => {
-            return invalid_step();
+    match OP1_CLASS[op as usize] {
+        OP1_MODRM_IMM0 => {
+            let Some(m_len) = modrm_len(bytes, pos) else {
+                return invalid_step();
+            };
+            finalize(pos + m_len, IsaFeature::Baseline, "x86", bytes.len())
         }
-        // Single-byte no-operand ops
-        0x50..=0x5F
-        | 0x90..=0x99
-        | 0x9B..=0x9F
-        | 0xA4..=0xA7
-        | 0xAA..=0xAF
-        | 0xC3
-        | 0xC9
-        | 0xCB
-        | 0xCC
-        | 0xCF
-        | 0xD7
-        | 0xEC..=0xEF
-        | 0xF1
-        | 0xF4
-        | 0xF5
-        | 0xF8..=0xFD => {
-            return finalize(pos, IsaFeature::Baseline, "x86", bytes.len());
+        OP1_IMM0 => finalize(pos, IsaFeature::Baseline, "x86", bytes.len()),
+        OP1_IMM1 => finalize(pos + 1, IsaFeature::Baseline, "x86", bytes.len()),
+        OP1_MODRM_IMM1 => {
+            let Some(m_len) = modrm_len(bytes, pos) else {
+                return invalid_step();
+            };
+            finalize(pos + m_len + 1, IsaFeature::Baseline, "x86", bytes.len())
         }
-        // Immediate 8-bit, no ModRM
-        0x04
-        | 0x0C
-        | 0x14
-        | 0x1C
-        | 0x24
-        | 0x2C
-        | 0x34
-        | 0x3C
-        | 0x6A
-        | 0x70..=0x7F
-        | 0xA8
-        | 0xB0..=0xB7
-        | 0xCD
-        | 0xE0..=0xE7
-        | 0xEB => {
-            return finalize(pos + 1, IsaFeature::Baseline, "x86", bytes.len());
+        OP1_CALL_JMP => {
+            let imm_z = if pref.has_66 && !rex_w { 2 } else { 4 };
+            finalize(pos + imm_z, IsaFeature::Baseline, "call/jmp", bytes.len())
         }
-        // Immediate 16-bit, no ModRM (RET imm16)
-        0xC2 | 0xCA => {
-            return finalize(pos + 2, IsaFeature::Baseline, "ret", bytes.len());
+        OP1_IMMZ => {
+            let imm_z = if pref.has_66 && !rex_w { 2 } else { 4 };
+            finalize(pos + imm_z, IsaFeature::Baseline, "x86", bytes.len())
         }
-        // ENTER imm16, imm8
-        0xC8 => {
-            return finalize(pos + 3, IsaFeature::Baseline, "enter", bytes.len());
+        OP1_MODRM_IMMZ => {
+            let Some(m_len) = modrm_len(bytes, pos) else {
+                return invalid_step();
+            };
+            let imm_z = if pref.has_66 && !rex_w { 2 } else { 4 };
+            finalize(
+                pos + m_len + imm_z,
+                IsaFeature::Baseline,
+                "x86",
+                bytes.len(),
+            )
         }
-        // Immediate z (16 if 66 && !REX.W else 32), no ModRM
-        0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D | 0x68 | 0xA9 => {
-            return finalize(pos + imm_z, IsaFeature::Baseline, "x86", bytes.len());
-        }
-        // CALL / JMP rel32 (rel16 if 66)
-        0xE8 | 0xE9 => {
-            return finalize(pos + imm_z, IsaFeature::Baseline, "call/jmp", bytes.len());
-        }
-        // MOV r64/r32/r16, imm (imm64 when REX.W, imm16 when 66 && !REX.W, else imm32)
-        0xB8..=0xBF => {
+        OP1_MOV_IMM => {
             let imm = if rex_w {
                 8
             } else if pref.has_66 {
@@ -1204,39 +1434,118 @@ fn decode_1byte(
             } else {
                 4
             };
-            return finalize(pos + imm, IsaFeature::Baseline, "mov-imm", bytes.len());
+            finalize(pos + imm, IsaFeature::Baseline, "mov-imm", bytes.len())
         }
-        // MOV moffs (8 bytes in 64-bit mode, 4 bytes with 0x67 address-size override)
-        0xA0..=0xA3 => {
+        OP1_MODRM_F6 => {
+            let Some(m_len) = modrm_len(bytes, pos) else {
+                return invalid_step();
+            };
+            let imm = usize::from(((bytes[pos] >> 3) & 0x07) <= 1);
+            finalize(pos + m_len + imm, IsaFeature::Baseline, "x86", bytes.len())
+        }
+        OP1_MODRM_F7 => {
+            let Some(m_len) = modrm_len(bytes, pos) else {
+                return invalid_step();
+            };
+            let imm = if ((bytes[pos] >> 3) & 0x07) <= 1 {
+                if pref.has_66 && !rex_w {
+                    2
+                } else {
+                    4
+                }
+            } else {
+                0
+            };
+            finalize(pos + m_len + imm, IsaFeature::Baseline, "x86", bytes.len())
+        }
+        OP1_IMM2 => finalize(pos + 2, IsaFeature::Baseline, "ret", bytes.len()),
+        OP1_IMM3 => finalize(pos + 3, IsaFeature::Baseline, "enter", bytes.len()),
+        OP1_MOV_MOFFS => {
             let addr_len = if pref.has_67 { 4 } else { 8 };
-            return finalize(
+            finalize(
                 pos + addr_len,
                 IsaFeature::Baseline,
                 "mov-moffs",
                 bytes.len(),
-            );
+            )
         }
-        _ => {}
+        _ => invalid_step(),
     }
+}
 
-    // All remaining 1-byte opcodes require ModRM
-    let Some(m_len) = modrm_len(bytes, pos) else {
-        return invalid_step();
-    };
-    let reg_field = (bytes[pos] >> 3) & 0x07;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let imm_len = match op {
-        0x6B | 0x80 | 0x83 | 0xC0 | 0xC1 | 0xC6 => 1,
-        0x69 | 0x81 | 0xC7 => imm_z,
-        0xF6 if reg_field <= 1 => 1,
-        0xF7 if reg_field <= 1 => imm_z,
-        _ => 0,
-    };
+    #[test]
+    fn fast_baseline_decoder_matches_decode_one_across_all_byte_pairs_and_patterns() {
+        // 1. Exhaustive sweep over all 65,536 (b0, b1) pairs across representative ModRM/SIB tails.
+        let tails: &[[u8; 4]] = &[
+            [0xC0, 0x00, 0x00, 0x00], // mod=3 reg=0 rm=0
+            [0x04, 0x25, 0x00, 0x00], // mod=0 rm=4 SIB base=5 (disp32)
+            [0x04, 0x20, 0x00, 0x00], // mod=0 rm=4 SIB base=0 (no disp)
+            [0x45, 0x10, 0x00, 0x00], // mod=1 disp8
+            [0x84, 0x24, 0x00, 0x00], // mod=2 SIB disp32
+            [0x0D, 0x00, 0x00, 0x00], // mod=0 reg=1 rm=5 (RIP-rel, tests F6/F7 reg<=1)
+            [0x15, 0x00, 0x00, 0x00], // mod=0 reg=2 rm=5 (tests F6/F7 reg>1)
+        ];
+        let mut fast_hits = 0usize;
+        let mut fallbacks = 0usize;
+        let mut win = [0u8; 16];
+        for b0 in 0u8..=255 {
+            win[0] = b0;
+            for b1 in 0u8..=255 {
+                win[1] = b1;
+                let tail = tails[((b0 as usize) + (b1 as usize)) % tails.len()];
+                win[2..6].copy_from_slice(&tail);
+                win[6..10].copy_from_slice(&tail);
 
-    finalize(
-        pos + m_len + imm_len,
-        IsaFeature::Baseline,
-        "x86",
-        bytes.len(),
-    )
+                let fast_len = decode_fast_baseline_x86(&win);
+                if fast_len != 0 {
+                    fast_hits += 1;
+                    let ref_dec = decode_one(&win);
+                    assert_eq!(
+                        ref_dec.len as usize,
+                        fast_len,
+                        "len mismatch for {:02x?}: fast={fast_len} ref={ref_dec:?}",
+                        &win[..8]
+                    );
+                    assert_eq!(
+                        ref_dec.feature,
+                        IsaFeature::Baseline,
+                        "feature mismatch for {:02x?}: ref={ref_dec:?}",
+                        &win[..8]
+                    );
+                    assert!(
+                        !ref_dec.invalid,
+                        "invalid mismatch for {:02x?}: ref={ref_dec:?}",
+                        &win[..8]
+                    );
+                } else {
+                    fallbacks += 1;
+                }
+            }
+        }
+        assert!(fast_hits > 50_000, "expected majority fast-path hits");
+        assert!(fallbacks > 4_000, "expected non-baseline/prefix fallbacks");
+
+        // 2. Specifically verify all REX (0x40..=0x4F) + 0x0F + all 256 op2 values.
+        for rex in 0x40u8..=0x4F {
+            for op2 in 0u8..=255 {
+                let mut w = [0u8; 16];
+                w[0] = rex;
+                w[1] = 0x0F;
+                w[2] = op2;
+                w[3] = 0x04; // SIB mod=0
+                w[4] = 0x25; // base=5 disp32
+                let fast_len = decode_fast_baseline_x86(&w);
+                if fast_len != 0 {
+                    let ref_dec = decode_one(&w);
+                    assert_eq!(ref_dec.len as usize, fast_len);
+                    assert_eq!(ref_dec.feature, IsaFeature::Baseline);
+                    assert!(!ref_dec.invalid);
+                }
+            }
+        }
+    }
 }

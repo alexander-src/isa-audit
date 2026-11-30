@@ -3,9 +3,9 @@ use std::fs;
 use std::path::Path;
 
 use crate::archive::{is_archive, is_thin_archive, Archive, OwnedArchive};
-use crate::decoder::decode_one;
-use crate::decoder_aarch64::decode_one_aarch64;
-use crate::elf::{ElfBinary, ExecSection};
+use crate::decoder::{decode_fast_baseline_x86, decode_one, DecodedInsn};
+use crate::decoder_aarch64::{decode_one_aarch64, A64_TOP_BYTE_FLAGS};
+use crate::elf::{try_load_selective_elf, ElfBinary, ExecSection, OwnedSelectiveElf};
 use crate::isa::{
     infer_min_profile_for_arch, parse_feature_list, profile_rank, IsaFeature, TargetArch,
 };
@@ -263,30 +263,28 @@ impl ScanAccumulator {
     }
 
     fn finish_by_symbol(
-        self,
+        mut self,
         arch: TargetArch,
         enabled: bool,
     ) -> (Self, Option<Vec<SymbolSummary>>) {
         if !enabled {
             return (self, None);
         }
-        let mut list: Vec<SymbolSummary> = self
-            .symbol_features
-            .iter()
-            .map(|((member, section, symbol), counts)| {
-                let total_non_baseline = counts.values().sum();
-                let observed: BTreeSet<IsaFeature> = counts.keys().copied().collect();
-                let min_profile = infer_min_profile_for_arch(arch, &observed);
-                SymbolSummary {
-                    member: member.clone(),
-                    symbol: symbol.clone(),
-                    section: section.clone(),
-                    min_profile,
-                    feature_counts: counts.clone(),
-                    total_non_baseline,
-                }
-            })
-            .collect();
+        let symbol_features = std::mem::take(&mut self.symbol_features);
+        let mut list: Vec<SymbolSummary> = Vec::with_capacity(symbol_features.len());
+        for ((member, section, symbol), counts) in symbol_features {
+            let total_non_baseline = counts.values().sum();
+            let observed: BTreeSet<IsaFeature> = counts.keys().copied().collect();
+            let min_profile = infer_min_profile_for_arch(arch, &observed);
+            list.push(SymbolSummary {
+                member,
+                symbol,
+                section,
+                min_profile,
+                feature_counts: counts,
+                total_non_baseline,
+            });
+        }
 
         list.sort_by(|a, b| {
             profile_rank(b.min_profile)
@@ -475,10 +473,57 @@ pub fn audit_input(
     }
 }
 
+/// Minimum file size (1 MiB) before `audit_path` uses selective ELF64 section loading.
+const SELECTIVE_ELF_THRESHOLD: u64 = 1_048_576;
+
 /// Reads an ELF64 binary, standard `.a` archive, or GNU thin `.a` archive from disk and audits it.
 pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditReport, String> {
     let path_ref = path.as_ref();
     let path_str = path_ref.to_string_lossy().into_owned();
+
+    if let Ok(meta) = fs::metadata(path_ref) {
+        if meta.is_file() && meta.len() >= SELECTIVE_ELF_THRESHOLD {
+            if let Some(OwnedSelectiveElf {
+                arch,
+                elf_type,
+                entry_point,
+                available_exec_names,
+                exec_sections: owned_exec,
+                symbols,
+            }) = try_load_selective_elf(path_ref, meta.len(), opts.section_filter.as_deref())
+            {
+                ensure_arch_matches(&path_str, arch, opts)?;
+                let available_sections: BTreeSet<String> =
+                    available_exec_names.into_iter().collect();
+                let exec_sections: Vec<ExecSection<'_>> = owned_exec
+                    .iter()
+                    .map(|(index, name, vaddr, offset, bytes)| ExecSection {
+                        index: *index,
+                        name: name.clone(),
+                        vaddr: *vaddr,
+                        offset: *offset,
+                        bytes: bytes.as_slice(),
+                    })
+                    .collect();
+                let elf_view = ElfBinary {
+                    arch,
+                    elf_type,
+                    entry_point,
+                    exec_sections,
+                    symbols,
+                };
+                let report = audit_binary(path_str.clone(), &elf_view, opts);
+                ensure_section_filter_matched(
+                    &path_str,
+                    opts,
+                    &report.sections_scanned,
+                    &available_sections,
+                )?;
+                return Ok(report);
+            }
+        }
+    }
+
     let raw = fs::read(path_ref).map_err(|e| format!("failed to read '{path_str}': {e}"))?;
     if is_thin_archive(&raw) {
         let base_dir = path_ref
@@ -576,6 +621,433 @@ fn scan_elf_into(
     }
 }
 
+struct ChunkScanResult {
+    insns: u64,
+    invalid: u64,
+    local_counts: [u64; IsaFeature::COUNT],
+    local_sym_counts: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]>,
+    total_violations: u64,
+    suppressed_violations: u64,
+    findings: Vec<Finding>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_boundary_slice(
+    member: Option<&str>,
+    elf: &ElfBinary<'_>,
+    sec: &ExecSection<'_>,
+    boundaries: &[usize],
+    sym_lo: usize,
+    sym_hi: usize,
+    opts: &AuditOptions,
+    forbidden_mask: u128,
+    compiled_rules: &[(&str, u128)],
+    has_suppression: bool,
+    finding_budget: usize,
+) -> ChunkScanResult {
+    let mut sec_insns = 0u64;
+    let mut sec_invalid = 0u64;
+    let mut local_counts = [0u64; IsaFeature::COUNT];
+    let mut local_sym_counts: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]> = BTreeMap::new();
+    let mut total_violations = 0u64;
+    let mut suppressed_violations = 0u64;
+    let mut findings: Vec<Finding> = Vec::new();
+
+    let mut sym_cache: (u64, u64, Option<usize>, u128) = (0, 0, None, 0);
+    let start_vaddr = sec
+        .vaddr
+        .saturating_add(boundaries.first().copied().unwrap_or(0) as u64);
+    let mut sym_cursor = elf.symbols[sym_lo..sym_hi].partition_point(|s| s.addr <= start_vaddr);
+    let mut hot_sym: Option<(Option<usize>, [u64; IsaFeature::COUNT])> = None;
+
+    let baseline_idx = elf.arch.baseline_feature().index();
+    let baseline_forbidden = (forbidden_mask & (1u128 << baseline_idx)) != 0;
+    let track_by_symbol = opts.by_symbol;
+    let sec_bytes = sec.bytes;
+    let sec_vaddr = sec.vaddr;
+
+    // Helper closure-style macro/inline recording for decoded non-fast-path instructions.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn record_special(
+        member: Option<&str>,
+        elf: &ElfBinary<'_>,
+        sec: &ExecSection<'_>,
+        sym_lo: usize,
+        sym_hi: usize,
+        opts: &AuditOptions,
+        compiled_rules: &[(&str, u128)],
+        has_suppression: bool,
+        finding_budget: usize,
+        pos: usize,
+        step: usize,
+        range_end: usize,
+        insn: DecodedInsn,
+        feat_idx: usize,
+        feat_bit: u128,
+        track_sym: bool,
+        is_forbidden: bool,
+        sym_cache: &mut (u64, u64, Option<usize>, u128),
+        sym_cursor: &mut usize,
+        hot_sym: &mut Option<(Option<usize>, [u64; IsaFeature::COUNT])>,
+        local_sym_counts: &mut BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]>,
+        total_violations: &mut u64,
+        suppressed_violations: &mut u64,
+        findings: &mut Vec<Finding>,
+    ) {
+        let need_resolve =
+            track_sym || (is_forbidden && (has_suppression || findings.len() < finding_budget));
+        if !need_resolve {
+            *total_violations += 1;
+            return;
+        }
+
+        let vaddr = sec.vaddr.saturating_add(pos as u64);
+        let (sym_idx, suppressed_mask) = if vaddr >= sym_cache.0 && vaddr < sym_cache.1 {
+            (sym_cache.2, sym_cache.3)
+        } else {
+            let (resolved_idx, valid_end) =
+                elf.resolve_symbol_monotonic(sym_lo, sym_hi, sym_cursor, vaddr);
+            let sup_mask = if has_suppression {
+                compute_symbol_suppression_mask(
+                    elf,
+                    resolved_idx,
+                    opts.ignore_ifunc,
+                    compiled_rules,
+                )
+            } else {
+                0
+            };
+            *sym_cache = (vaddr, valid_end, resolved_idx, sup_mask);
+            (resolved_idx, sup_mask)
+        };
+
+        if track_sym {
+            if let Some((cached_sym, ref mut cached_counts)) = *hot_sym {
+                if cached_sym == sym_idx {
+                    cached_counts[feat_idx] += 1;
+                } else {
+                    let prev_counts = *cached_counts;
+                    let entry = local_sym_counts
+                        .entry(cached_sym)
+                        .or_insert([0u64; IsaFeature::COUNT]);
+                    for (dst, &src) in entry.iter_mut().zip(prev_counts.iter()) {
+                        *dst += src;
+                    }
+                    let mut fresh = [0u64; IsaFeature::COUNT];
+                    fresh[feat_idx] = 1;
+                    *hot_sym = Some((sym_idx, fresh));
+                }
+            } else {
+                let mut fresh = [0u64; IsaFeature::COUNT];
+                fresh[feat_idx] = 1;
+                *hot_sym = Some((sym_idx, fresh));
+            }
+        }
+
+        if is_forbidden {
+            if has_suppression && (suppressed_mask & feat_bit) != 0 {
+                *suppressed_violations += 1;
+            } else {
+                *total_violations += 1;
+                if findings.len() < finding_budget {
+                    let (symbol, symbol_offset) = match sym_idx {
+                        Some(idx) => {
+                            let sym = &elf.symbols[idx];
+                            (Some(sym.name.clone()), vaddr - sym.addr)
+                        }
+                        None => (None, 0),
+                    };
+                    let end = (pos + step).min(range_end);
+                    findings.push(Finding {
+                        member: member.map(str::to_string),
+                        feature: insn.feature,
+                        mnemonic: insn.mnemonic,
+                        section: sec.name.clone(),
+                        vaddr,
+                        symbol,
+                        symbol_offset,
+                        bytes: sec.bytes[pos..end].to_vec(),
+                    });
+                }
+            }
+        }
+    }
+
+    match elf.arch {
+        TargetArch::X86_64 => {
+            let mut fast_baseline = 0u64;
+            for window in boundaries.windows(2) {
+                let (range_start, range_end) = (window[0], window[1]);
+                let mut pos = range_start;
+                if !baseline_forbidden {
+                    while pos + 16 <= range_end {
+                        if let Ok(win) = <&[u8; 16]>::try_from(&sec_bytes[pos..pos + 16]) {
+                            let step = decode_fast_baseline_x86(win);
+                            if step != 0 {
+                                fast_baseline += 1;
+                                pos += step;
+                                continue;
+                            }
+                        }
+                        let insn = decode_one(&sec_bytes[pos..range_end]);
+                        let step = (insn.len as usize).max(1);
+                        if insn.invalid {
+                            sec_invalid += 1;
+                        } else {
+                            let feat_idx = insn.feature.index();
+                            if feat_idx == baseline_idx {
+                                fast_baseline += 1;
+                            } else {
+                                sec_insns += 1;
+                                local_counts[feat_idx] += 1;
+                                let feat_bit = 1u128 << feat_idx;
+                                let is_forbidden = (forbidden_mask & feat_bit) != 0;
+                                if track_by_symbol || is_forbidden {
+                                    record_special(
+                                        member,
+                                        elf,
+                                        sec,
+                                        sym_lo,
+                                        sym_hi,
+                                        opts,
+                                        compiled_rules,
+                                        has_suppression,
+                                        finding_budget,
+                                        pos,
+                                        step,
+                                        range_end,
+                                        insn,
+                                        feat_idx,
+                                        feat_bit,
+                                        track_by_symbol,
+                                        is_forbidden,
+                                        &mut sym_cache,
+                                        &mut sym_cursor,
+                                        &mut hot_sym,
+                                        &mut local_sym_counts,
+                                        &mut total_violations,
+                                        &mut suppressed_violations,
+                                        &mut findings,
+                                    );
+                                }
+                            }
+                        }
+                        pos += step;
+                    }
+                }
+
+                while pos < range_end {
+                    let insn = decode_one(&sec_bytes[pos..range_end]);
+                    let step = (insn.len as usize).max(1);
+                    if insn.invalid {
+                        sec_invalid += 1;
+                    } else {
+                        sec_insns += 1;
+                        let feat_idx = insn.feature.index();
+                        local_counts[feat_idx] += 1;
+
+                        let track_sym = track_by_symbol && feat_idx != baseline_idx;
+                        let feat_bit = 1u128 << feat_idx;
+                        let is_forbidden = (forbidden_mask & feat_bit) != 0;
+
+                        if track_sym || is_forbidden {
+                            record_special(
+                                member,
+                                elf,
+                                sec,
+                                sym_lo,
+                                sym_hi,
+                                opts,
+                                compiled_rules,
+                                has_suppression,
+                                finding_budget,
+                                pos,
+                                step,
+                                range_end,
+                                insn,
+                                feat_idx,
+                                feat_bit,
+                                track_sym,
+                                is_forbidden,
+                                &mut sym_cache,
+                                &mut sym_cursor,
+                                &mut hot_sym,
+                                &mut local_sym_counts,
+                                &mut total_violations,
+                                &mut suppressed_violations,
+                                &mut findings,
+                            );
+                        }
+                    }
+                    pos += step;
+                }
+            }
+            sec_insns += fast_baseline;
+            local_counts[baseline_idx] += fast_baseline;
+        }
+        TargetArch::AArch64 => {
+            let mut fast_baseline = 0u64;
+            for window in boundaries.windows(2) {
+                let (range_start, range_end) = (window[0], window[1]);
+                let slice = &sec_bytes[range_start..range_end];
+                let chunks = slice.chunks_exact(4);
+                let rem = chunks.remainder();
+
+                if !baseline_forbidden {
+                    let mut pos = range_start;
+                    for chunk in chunks {
+                        if A64_TOP_BYTE_FLAGS[chunk[3] as usize] == 0 {
+                            fast_baseline += 1;
+                            pos += 4;
+                            continue;
+                        }
+                        let insn = decode_one_aarch64(chunk);
+                        let feat_idx = insn.feature.index();
+                        if feat_idx == baseline_idx {
+                            fast_baseline += 1;
+                        } else {
+                            sec_insns += 1;
+                            local_counts[feat_idx] += 1;
+                            let feat_bit = 1u128 << feat_idx;
+                            let is_forbidden = (forbidden_mask & feat_bit) != 0;
+                            if track_by_symbol || is_forbidden {
+                                record_special(
+                                    member,
+                                    elf,
+                                    sec,
+                                    sym_lo,
+                                    sym_hi,
+                                    opts,
+                                    compiled_rules,
+                                    has_suppression,
+                                    finding_budget,
+                                    pos,
+                                    4,
+                                    range_end,
+                                    insn,
+                                    feat_idx,
+                                    feat_bit,
+                                    track_by_symbol,
+                                    is_forbidden,
+                                    &mut sym_cache,
+                                    &mut sym_cursor,
+                                    &mut hot_sym,
+                                    &mut local_sym_counts,
+                                    &mut total_violations,
+                                    &mut suppressed_violations,
+                                    &mut findings,
+                                );
+                            }
+                        }
+                        pos += 4;
+                    }
+                } else {
+                    let mut pos = range_start;
+                    for chunk in chunks {
+                        let insn = decode_one_aarch64(chunk);
+                        sec_insns += 1;
+                        let feat_idx = insn.feature.index();
+                        local_counts[feat_idx] += 1;
+                        let track_sym = track_by_symbol && feat_idx != baseline_idx;
+                        let feat_bit = 1u128 << feat_idx;
+                        let is_forbidden = (forbidden_mask & feat_bit) != 0;
+                        if track_sym || is_forbidden {
+                            record_special(
+                                member,
+                                elf,
+                                sec,
+                                sym_lo,
+                                sym_hi,
+                                opts,
+                                compiled_rules,
+                                has_suppression,
+                                finding_budget,
+                                pos,
+                                4,
+                                range_end,
+                                insn,
+                                feat_idx,
+                                feat_bit,
+                                track_sym,
+                                is_forbidden,
+                                &mut sym_cache,
+                                &mut sym_cursor,
+                                &mut hot_sym,
+                                &mut local_sym_counts,
+                                &mut total_violations,
+                                &mut suppressed_violations,
+                                &mut findings,
+                            );
+                        }
+                        pos += 4;
+                    }
+                }
+
+                if !rem.is_empty() {
+                    let _ = sec_vaddr;
+                    sec_invalid += 1;
+                }
+            }
+            sec_insns += fast_baseline;
+            local_counts[baseline_idx] += fast_baseline;
+        }
+    }
+
+    if let Some((cached_sym, cached_counts)) = hot_sym {
+        let entry = local_sym_counts
+            .entry(cached_sym)
+            .or_insert([0u64; IsaFeature::COUNT]);
+        for (dst, &src) in entry.iter_mut().zip(cached_counts.iter()) {
+            *dst += src;
+        }
+    }
+
+    ChunkScanResult {
+        insns: sec_insns,
+        invalid: sec_invalid,
+        local_counts,
+        local_sym_counts,
+        total_violations,
+        suppressed_violations,
+        findings,
+    }
+}
+
+/// Minimum executable section size (1 MiB) before splitting symbol-aligned chunks across threads.
+const PARALLEL_MIN_BYTES: usize = 1_048_576;
+const PARALLEL_MAX_THREADS: usize = 8;
+
+/// Deterministically partitions `boundaries` into at most `max_chunks` byte-balanced
+/// contiguous inclusive index spans `(start_idx, end_idx)` such that every adjacent
+/// window in `boundaries.windows(2)` belongs to exactly one chunk in ascending order.
+fn partition_boundaries(boundaries: &[usize], max_chunks: usize) -> Vec<(usize, usize)> {
+    let last = match boundaries.len().checked_sub(1) {
+        Some(l) if l > 0 => l,
+        _ => return Vec::new(),
+    };
+    let total_bytes = boundaries[last];
+    if max_chunks <= 1 || last <= 1 || total_bytes == 0 {
+        return vec![(0, last)];
+    }
+    let chunks = max_chunks.min(last);
+    let mut spans = Vec::with_capacity(chunks);
+    let mut start_idx = 0usize;
+    for c in 1..chunks {
+        let target_byte = (total_bytes / chunks).saturating_mul(c);
+        let rel = boundaries[start_idx..].partition_point(|&b| b < target_byte);
+        let split_idx = (start_idx + rel).min(last);
+        if split_idx > start_idx && split_idx < last {
+            spans.push((start_idx, split_idx));
+            start_idx = split_idx;
+        }
+    }
+    if start_idx < last {
+        spans.push((start_idx, last));
+    }
+    spans
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_section(
     member: Option<&str>,
@@ -592,15 +1064,17 @@ fn scan_section(
 
     // Build sorted resynchronization slices from all symbol boundaries inside this section,
     // including nested inner functions and zero-size assembly labels.
+    let sym_lo = elf.symbols.partition_point(|s| s.section_index < sec.index);
+    let sym_hi = elf
+        .symbols
+        .partition_point(|s| s.section_index <= sec.index);
     let mut boundaries: Vec<usize> = Vec::new();
     if !sec.bytes.is_empty() {
+        let sec_syms = &elf.symbols[sym_lo..sym_hi];
+        boundaries.reserve(sec_syms.len().saturating_mul(2).saturating_add(2));
         boundaries.push(0);
         boundaries.push(sec.bytes.len());
-        let sym_lo = elf.symbols.partition_point(|s| s.section_index < sec.index);
-        let sym_hi = elf
-            .symbols
-            .partition_point(|s| s.section_index <= sec.index);
-        for s in &elf.symbols[sym_lo..sym_hi] {
+        for s in sec_syms {
             if s.addr >= sec_start && s.addr < sec_end {
                 let start = (s.addr - sec_start) as usize;
                 boundaries.push(start);
@@ -616,110 +1090,104 @@ fn scan_section(
         boundaries.dedup();
     }
 
+    let remaining_budget = opts.max_findings.saturating_sub(acc.findings.len());
+    let parallel_threads = if sec.bytes.len() >= PARALLEL_MIN_BYTES && boundaries.len() >= 16 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(PARALLEL_MAX_THREADS)
+    } else {
+        1
+    };
+
+    let chunk_spans = if parallel_threads > 1 {
+        partition_boundaries(&boundaries, parallel_threads)
+    } else {
+        Vec::new()
+    };
+
+    let chunk_results: Vec<ChunkScanResult> = if chunk_spans.len() > 1 {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(chunk_spans.len());
+            for &(b_start, b_end) in &chunk_spans {
+                let slice = &boundaries[b_start..=b_end];
+                handles.push(scope.spawn(move || {
+                    scan_boundary_slice(
+                        member,
+                        elf,
+                        sec,
+                        slice,
+                        sym_lo,
+                        sym_hi,
+                        opts,
+                        forbidden_mask,
+                        compiled_rules,
+                        has_suppression,
+                        remaining_budget,
+                    )
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("section scan worker panicked"))
+                .collect()
+        })
+    } else {
+        vec![scan_boundary_slice(
+            member,
+            elf,
+            sec,
+            &boundaries,
+            sym_lo,
+            sym_hi,
+            opts,
+            forbidden_mask,
+            compiled_rules,
+            has_suppression,
+            remaining_budget,
+        )]
+    };
+
     let mut sec_insns = 0u64;
     let mut sec_invalid = 0u64;
-    let mut local_counts = [0u64; IsaFeature::COUNT];
-    let mut local_sym_counts: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]> = BTreeMap::new();
-    let mut sym_cache: (u64, u64, Option<usize>, u128) = (0, 0, None, 0);
-    let baseline_idx = elf.arch.baseline_feature().index();
+    let mut merged_counts = [0u64; IsaFeature::COUNT];
+    let mut merged_sym_counts: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]> = BTreeMap::new();
 
-    for window in boundaries.windows(2) {
-        let (range_start, range_end) = (window[0], window[1]);
-        let mut pos = range_start;
-        while pos < range_end {
-            let insn = match elf.arch {
-                TargetArch::X86_64 => decode_one(&sec.bytes[pos..range_end]),
-                TargetArch::AArch64 => decode_one_aarch64(&sec.bytes[pos..range_end]),
-            };
-            let step = (insn.len as usize).max(1);
-            if insn.invalid {
-                sec_invalid += 1;
-            } else {
-                sec_insns += 1;
-                let feat_idx = insn.feature.index();
-                local_counts[feat_idx] += 1;
+    for res in chunk_results {
+        sec_insns += res.insns;
+        sec_invalid += res.invalid;
+        acc.total_violations += res.total_violations;
+        acc.suppressed_violations += res.suppressed_violations;
 
-                let track_sym = opts.by_symbol && feat_idx != baseline_idx;
-                let feat_bit = 1u128 << feat_idx;
-                let is_forbidden = (forbidden_mask & feat_bit) != 0;
+        let space = opts.max_findings.saturating_sub(acc.findings.len());
+        if space > 0 {
+            acc.findings.extend(res.findings.into_iter().take(space));
+        }
 
-                if track_sym || is_forbidden {
-                    let need_resolve = track_sym
-                        || (is_forbidden
-                            && (has_suppression || acc.findings.len() < opts.max_findings));
-                    if need_resolve {
-                        let vaddr = sec.vaddr.saturating_add(pos as u64);
-                        let (sym_idx, suppressed_mask) =
-                            if vaddr >= sym_cache.0 && vaddr < sym_cache.1 {
-                                (sym_cache.2, sym_cache.3)
-                            } else {
-                                let (resolved_idx, valid_end) =
-                                    elf.resolve_symbol_cached(sec.index, vaddr);
-                                let sup_mask = if has_suppression {
-                                    compute_symbol_suppression_mask(
-                                        elf,
-                                        resolved_idx,
-                                        opts.ignore_ifunc,
-                                        compiled_rules,
-                                    )
-                                } else {
-                                    0
-                                };
-                                sym_cache = (vaddr, valid_end, resolved_idx, sup_mask);
-                                (resolved_idx, sup_mask)
-                            };
+        for (idx, &count) in res.local_counts.iter().enumerate() {
+            merged_counts[idx] += count;
+        }
 
-                        if track_sym {
-                            let entry = local_sym_counts
-                                .entry(sym_idx)
-                                .or_insert([0u64; IsaFeature::COUNT]);
-                            entry[feat_idx] += 1;
-                        }
-
-                        if is_forbidden {
-                            if has_suppression && (suppressed_mask & feat_bit) != 0 {
-                                acc.suppressed_violations += 1;
-                            } else {
-                                acc.total_violations += 1;
-                                if acc.findings.len() < opts.max_findings {
-                                    let (symbol, symbol_offset) = match sym_idx {
-                                        Some(idx) => {
-                                            let sym = &elf.symbols[idx];
-                                            (Some(sym.name.clone()), vaddr - sym.addr)
-                                        }
-                                        None => (None, 0),
-                                    };
-                                    let end = (pos + step).min(range_end);
-                                    acc.findings.push(Finding {
-                                        member: member.map(str::to_string),
-                                        feature: insn.feature,
-                                        mnemonic: insn.mnemonic,
-                                        section: sec.name.clone(),
-                                        vaddr,
-                                        symbol,
-                                        symbol_offset,
-                                        bytes: sec.bytes[pos..end].to_vec(),
-                                    });
-                                }
-                            }
-                        }
-                    } else {
-                        acc.total_violations += 1;
-                    }
+        if opts.by_symbol {
+            for (sym_idx, counts) in res.local_sym_counts {
+                let entry = merged_sym_counts
+                    .entry(sym_idx)
+                    .or_insert([0u64; IsaFeature::COUNT]);
+                for (dst, &src) in entry.iter_mut().zip(counts.iter()) {
+                    *dst += src;
                 }
             }
-            pos += step;
         }
     }
 
-    for (idx, &count) in local_counts.iter().enumerate() {
+    for (idx, &count) in merged_counts.iter().enumerate() {
         if count > 0 {
             *acc.feature_counts.entry(IsaFeature::ALL[idx]).or_insert(0) += count;
         }
     }
 
     if opts.by_symbol {
-        for (sym_idx, counts) in local_sym_counts {
+        for (sym_idx, counts) in merged_sym_counts {
             let sym_name = match sym_idx {
                 Some(idx) => elf.symbols[idx].name.clone(),
                 None => "<unknown>".to_string(),
@@ -1084,5 +1552,132 @@ mod tests {
         assert_eq!(rep2.suppressed_violations, 4);
         assert_eq!(rep2.total_violations, 1);
         assert!(rep2.violations_truncated);
+    }
+
+    #[test]
+    fn partition_boundaries_and_chunk_scan_match_sequential_on_x86_and_aarch64() {
+        // 1. Verify partition_boundaries covers every window exactly once with zero overlap/gaps.
+        let bounds = vec![0usize, 10, 40, 100, 120, 500, 520, 900, 1000];
+        for max_chunks in [1usize, 2, 3, 4, 8, 16] {
+            let spans = partition_boundaries(&bounds, max_chunks);
+            assert!(!spans.is_empty());
+            assert_eq!(spans[0].0, 0);
+            assert_eq!(spans.last().unwrap().1, bounds.len() - 1);
+            for pair in spans.windows(2) {
+                assert_eq!(pair[0].1, pair[1].0);
+            }
+            for &(lo, hi) in &spans {
+                assert!(lo < hi);
+            }
+        }
+
+        // 2. Verify chunked scan matches sequential scan bit-for-bit (findings order, truncation, by_symbol).
+        let mut x86_code = Vec::new();
+        let mut syms = Vec::new();
+        let base = 0x40_1000u64;
+        for idx in 0..32usize {
+            let start = x86_code.len();
+            // Mix baseline + AVX + FMA3 + AVX2 across 32 symbols
+            x86_code.extend_from_slice(&[0x55, 0x48, 0x89, 0xE5]); // push rbp; mov rbp, rsp
+            x86_code.extend_from_slice(&[0xC5, 0xF4, 0x58, 0xC2]); // vaddps (AVX)
+            if idx % 3 == 0 {
+                x86_code.extend_from_slice(&[0xC4, 0xE2, 0x71, 0xA8, 0xC2]); // vfmadd213ps (FMA3)
+            }
+            if idx % 5 == 0 {
+                x86_code.extend_from_slice(&[0xC4, 0xE3, 0xFD, 0x00, 0xC1, 0x1B]);
+                // vpermq (AVX2)
+            }
+            x86_code.extend_from_slice(&[0x5D, 0xC3]); // pop rbp; ret
+            let size = (x86_code.len() - start) as u64;
+            syms.push(SymbolSpan {
+                name: format!("fn_{idx:02}"),
+                section_index: 1,
+                addr: base + start as u64,
+                size,
+                is_ifunc: false,
+            });
+        }
+        let elf = ElfBinary {
+            arch: TargetArch::X86_64,
+            elf_type: 2,
+            entry_point: base,
+            exec_sections: vec![ExecSection {
+                index: 1,
+                name: ".text".to_string(),
+                vaddr: base,
+                offset: 0,
+                bytes: &x86_code,
+            }],
+            symbols: syms,
+        };
+        let opts = AuditOptions {
+            forbidden: BTreeSet::from([IsaFeature::Fma3, IsaFeature::Avx2]),
+            max_findings: 7,
+            by_symbol: true,
+            ..AuditOptions::default()
+        };
+        let forbidden_mask = build_forbidden_mask(&opts.forbidden);
+        let mut all_bounds = vec![0usize, x86_code.len()];
+        for s in &elf.symbols {
+            all_bounds.push((s.addr - base) as usize);
+            all_bounds.push((s.addr + s.size - base) as usize);
+        }
+        all_bounds.sort_unstable();
+        all_bounds.dedup();
+
+        let seq = scan_boundary_slice(
+            None,
+            &elf,
+            &elf.exec_sections[0],
+            &all_bounds,
+            0,
+            elf.symbols.len(),
+            &opts,
+            forbidden_mask,
+            &[],
+            false,
+            opts.max_findings,
+        );
+
+        let spans = partition_boundaries(&all_bounds, 4);
+        assert!(spans.len() >= 2);
+        let mut merged_counts = [0u64; IsaFeature::COUNT];
+        let mut merged_syms: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]> = BTreeMap::new();
+        let mut merged_findings = Vec::new();
+        let mut merged_viols = 0u64;
+        let mut merged_insns = 0u64;
+        for (lo, hi) in spans {
+            let chunk = scan_boundary_slice(
+                None,
+                &elf,
+                &elf.exec_sections[0],
+                &all_bounds[lo..=hi],
+                0,
+                elf.symbols.len(),
+                &opts,
+                forbidden_mask,
+                &[],
+                false,
+                opts.max_findings,
+            );
+            merged_insns += chunk.insns;
+            merged_viols += chunk.total_violations;
+            for (dst, &src) in merged_counts.iter_mut().zip(chunk.local_counts.iter()) {
+                *dst += src;
+            }
+            let space = opts.max_findings.saturating_sub(merged_findings.len());
+            merged_findings.extend(chunk.findings.into_iter().take(space));
+            for (k, v) in chunk.local_sym_counts {
+                let entry = merged_syms.entry(k).or_insert([0u64; IsaFeature::COUNT]);
+                for (dst, &src) in entry.iter_mut().zip(v.iter()) {
+                    *dst += src;
+                }
+            }
+        }
+        assert_eq!(merged_insns, seq.insns);
+        assert_eq!(merged_viols, seq.total_violations);
+        assert_eq!(merged_counts, seq.local_counts);
+        assert_eq!(merged_findings, seq.findings);
+        assert_eq!(merged_syms, seq.local_sym_counts);
     }
 }
