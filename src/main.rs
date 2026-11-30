@@ -46,7 +46,8 @@ use isa_audit::report::{
     render_dir_diff_markdown, render_dir_diff_sarif, render_dir_diff_text, render_github,
     render_html, render_json, render_junit, render_markdown, render_profiles_json_with_custom,
     render_profiles_markdown_with_custom, render_profiles_text_with_custom, render_sarif,
-    render_text, BenchReport, ReportFormat,
+    render_summary_csv, render_summary_json, render_summary_markdown, render_summary_text,
+    render_text, BenchReport, FleetSummary, ReportFormat,
 };
 use isa_audit::snapshot::{is_json_snapshot_path, load_json_snapshot, JsonSnapshot};
 use isa_audit::walk::{discover_targets, DiscoverOptions};
@@ -78,6 +79,7 @@ struct AuditArgs {
     excludes: Vec<String>,
     fail_fast: bool,
     quiet: bool,
+    summary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,14 +156,15 @@ isa-audit: x86-64/AArch64/RISC-V 64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+/C
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64|riscv64]
                                            [--exclude GLOB]... [--member GLOB]... [--exclude-member GLOB]...
-                                           [--format text|json|sarif|markdown|github|html|junit|csv]
+                                           [--summary] [--format text|json|sarif|markdown|github|html|junit|csv]
                                            [--out FILE] [--section NAME] [--by-symbol] [--top-symbols N]
                                            [--show-offsets] [--show-bytes] [--max-samples N] [--top N]
   isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64|riscv64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--member GLOB]... [--exclude-member GLOB]...
-                                           [--fail-fast] [-q] [--format text|json|sarif|markdown|github|html|junit|csv]
+                                           [--fail-fast] [-q] [--summary]
+                                           [--format text|json|sarif|markdown|github|html|junit|csv]
                                            [--out FILE] [--section NAME] [--by-symbol] [--top-symbols N]
                                            [--show-offsets] [--show-bytes] [--max-samples N]
                                            [--max-findings N] [--top N]
@@ -237,6 +240,7 @@ OPTIONS:
       --ignore-ifunc                              Suppress violations inside STT_GNU_IFUNC symbols
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
       --top-symbols <N>                           Keep only the top N symbols ranked by instruction count (implies --by-symbol)
+      --summary                                   Render fleet-wide counts, profile histogram, and feature frequency (text/json/markdown/csv)
       --show-offsets                              Record sample section, vaddr, file offset, and symbol per detected extension
       --show-bytes                                Include lowercase hex instruction bytes in sample sites (implies --show-offsets)
       --max-samples <N>                           Maximum sample sites per detected ISA feature (default: 5)
@@ -268,6 +272,7 @@ OPTIONS:
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
       --top-symbols <N>                           Keep only the top N symbols ranked by instruction count (implies --by-symbol)
+      --summary                                   Render fleet-wide counts, profile histogram, and feature frequency (text/json/markdown/csv)
       --show-offsets                              Record sample section, vaddr, file offset, and symbol per detected extension
       --show-bytes                                Include lowercase hex instruction bytes in sample sites (implies --show-offsets)
       --max-samples <N>                           Maximum sample sites per detected ISA feature (default: 5)
@@ -544,6 +549,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut max_samples: usize = 5;
     let mut recursive = false;
     let mut quiet = false;
+    let mut summary = false;
     let mut end_of_opts = false;
 
     let mut i = 0;
@@ -586,6 +592,10 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             "-q" | "--quiet" => {
                 reject_inline_value(flag, inline)?;
                 quiet = true;
+            }
+            "--summary" => {
+                reject_inline_value(flag, inline)?;
+                summary = true;
             }
             "--format" | "-f" => {
                 let v = take_value(rest, &mut i, "--format", inline)?;
@@ -705,6 +715,27 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
 
     if paths.is_empty() {
         return Err(format!("missing <path> argument for '{cmd}'"));
+    }
+
+    if summary {
+        match format {
+            ReportFormat::Text
+            | ReportFormat::Json
+            | ReportFormat::Markdown
+            | ReportFormat::Csv => {}
+            other => {
+                let name = match other {
+                    ReportFormat::Sarif => "sarif",
+                    ReportFormat::Github => "github",
+                    ReportFormat::Html => "html",
+                    ReportFormat::Junit => "junit",
+                    _ => unreachable!(),
+                };
+                return Err(format!(
+                    "unsupported --summary --format '{name}' (expected text, json, markdown, or csv)"
+                ));
+            }
+        }
     }
 
     let cfg = match config_path {
@@ -866,6 +897,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         excludes,
         fail_fast,
         quiet,
+        summary,
     };
 
     if cmd == "check" {
@@ -1599,6 +1631,25 @@ impl DiffFileInput {
     }
 }
 
+fn render_fleet_summary(
+    format: ReportFormat,
+    reports: &[AuditReport],
+    is_check: bool,
+    skipped_non_elf: usize,
+    top_n: usize,
+    top_explicit: bool,
+) -> String {
+    let summary = FleetSummary::from_reports(reports, is_check, skipped_non_elf);
+    let explicit_limit = if top_explicit { Some(top_n) } else { None };
+    match format {
+        ReportFormat::Text => render_summary_text(&summary, top_n),
+        ReportFormat::Json => render_summary_json(&summary, explicit_limit),
+        ReportFormat::Markdown => render_summary_markdown(&summary, top_n),
+        ReportFormat::Csv => render_summary_csv(&summary, explicit_limit),
+        _ => unreachable!(),
+    }
+}
+
 fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     let out = args.out.as_deref();
     let any_input_is_dir = args
@@ -1624,6 +1675,25 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
 
     if !is_batch {
         let reports = audit_path_multi(&args.paths[0], &args.opts)?;
+        if args.summary {
+            let exit_fail = is_check && reports.iter().any(|r| !r.passed());
+            if out.is_some() || !args.quiet || exit_fail {
+                let rendered = render_fleet_summary(
+                    args.format,
+                    &reports,
+                    is_check,
+                    0,
+                    args.top_n,
+                    args.top_explicit,
+                );
+                write_output(out, &rendered)?;
+            }
+            return Ok(if exit_fail {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
         if reports.len() == 1 {
             let report = &reports[0];
             let exit_fail = is_check && !report.passed();
@@ -1688,13 +1758,24 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
 
     let exit_fail = is_check && reports.iter().any(|r| !r.passed());
     if out.is_some() || !args.quiet || exit_fail {
-        let rendered = render_batch_audit(
-            args.format,
-            &reports,
-            discovered.skipped_non_elf,
-            args.top_n,
-            batch_top_symbols,
-        );
+        let rendered = if args.summary {
+            render_fleet_summary(
+                args.format,
+                &reports,
+                is_check,
+                discovered.skipped_non_elf,
+                args.top_n,
+                args.top_explicit,
+            )
+        } else {
+            render_batch_audit(
+                args.format,
+                &reports,
+                discovered.skipped_non_elf,
+                args.top_n,
+                batch_top_symbols,
+            )
+        };
         write_output(out, &rendered)?;
     }
 
@@ -2304,6 +2385,7 @@ mod tests {
                 excludes: Vec::new(),
                 fail_fast: false,
                 quiet: true,
+                summary: false,
             })
         );
 
@@ -2321,6 +2403,28 @@ mod tests {
         assert!(parse_args(&sv(&["scan", "--exclude-member=", "a.a"])).is_err());
         assert!(parse_args(&sv(&["matrix", "--member", "", "a.a"])).is_err());
         assert!(parse_args(&sv(&["matrix", "--exclude-member", " ", "a.a"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--summary=true", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--summary", "--format=sarif", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--summary", "--format=html", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--summary", "--format=junit", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--summary", "--format=github", "a.elf"])).is_err());
+        assert!(matches!(
+            parse_args(&sv(&[
+                "scan",
+                "--summary",
+                "--format=csv",
+                "--top=3",
+                "a.elf"
+            ]))
+            .unwrap(),
+            Command::Scan(AuditArgs {
+                summary: true,
+                format: ReportFormat::Csv,
+                top_n: 3,
+                top_explicit: true,
+                ..
+            })
+        ));
         assert!(matches!(
             parse_args(&sv(&[
                 "scan",
@@ -2424,6 +2528,7 @@ mod tests {
                 excludes: vec!["*.debug".to_string(), "tests/*".to_string()],
                 fail_fast: true,
                 quiet: false,
+                summary: false,
             })
         );
 

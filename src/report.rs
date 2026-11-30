@@ -14,6 +14,10 @@ pub use crate::html::{
 pub use crate::junit::{
     render_batch_junit, render_diff_junit, render_dir_diff_junit, render_junit,
 };
+pub use crate::summary::{
+    render_summary_csv, render_summary_json, render_summary_markdown, render_summary_text,
+    FeatureFrequencyEntry, FleetSummary, ProfileHistogramEntry,
+};
 
 /// Output report format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

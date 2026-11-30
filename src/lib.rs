@@ -22,4 +22,5 @@ pub mod matrix;
 pub mod pe;
 pub mod report;
 pub mod snapshot;
+pub mod summary;
 pub mod walk;
