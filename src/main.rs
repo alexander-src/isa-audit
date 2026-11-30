@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -14,6 +14,10 @@ use isa_audit::analyzer::{
     AuditReport, SymbolAllowRule,
 };
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
+use isa_audit::baseline_diff::{
+    compare_baseline_reports, render_baseline_diff_csv, render_baseline_diff_json,
+    render_baseline_diff_markdown, render_baseline_diff_text, BaselineDiffOptions, MatchBy,
+};
 use isa_audit::bench::{
     compute_ns_per_insn, run_synthetic_bench_all, run_synthetic_bench_single, BenchArchTarget,
 };
@@ -49,7 +53,9 @@ use isa_audit::report::{
     render_summary_csv, render_summary_json, render_summary_markdown, render_summary_text,
     render_text, BenchReport, FleetSummary, ReportFormat,
 };
-use isa_audit::snapshot::{is_json_snapshot_path, load_json_snapshot, JsonSnapshot};
+use isa_audit::snapshot::{
+    is_json_snapshot_path, load_json_snapshot, parse_json_snapshot, JsonSnapshot,
+};
 use isa_audit::walk::{discover_targets, DiscoverOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +65,7 @@ enum HelpTopic {
     Check,
     Matrix,
     Diff,
+    BaselineDiff,
     Bench,
     Profiles,
     Explain,
@@ -111,6 +118,17 @@ enum Command {
         recursive: bool,
         excludes: Vec<String>,
         arch_filter: Option<TargetArch>,
+        quiet: bool,
+    },
+    BaselineDiff {
+        old: PathBuf,
+        new: PathBuf,
+        match_by: MatchBy,
+        strict_extensions: bool,
+        fail_on_regression: bool,
+        arch_filter: Option<TargetArch>,
+        format: ReportFormat,
+        out: Option<PathBuf>,
         quiet: bool,
     },
     Bench {
@@ -173,10 +191,13 @@ USAGE:
                                            [-r] [--exclude GLOB]... [--member GLOB]... [--exclude-member GLOB]...
                                            [--section NAME] [--format text|json|markdown|html|csv]
                                            [--theme auto|dark|light] [--out FILE]
-  isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
+  isa-audit diff          <before> <after> [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
                                            [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
                                            [--section NAME] [--fail-on-regression]
+  isa-audit baseline-diff <old.json> <new.json> [--match-by path|basename] [--strict-extensions]
+                                           [--fail-on-regression] [--arch x86-64|aarch64|riscv64]
+                                           [-q] [--format text|json|markdown|csv] [--out FILE]
   isa-audit bench       [<binary|archive>] [--arch x86-64|aarch64|riscv64|all] [--iterations N]
                                            [--format text|json] [--section NAME] [--out FILE]
   isa-audit profiles    [-c FILE] [--format text|json|markdown] [--out FILE]
@@ -332,6 +353,26 @@ OPTIONS:
   -h, --help                                           Show this help message
 "
         }
+        HelpTopic::BaselineDiff => {
+            "\
+USAGE:
+  isa-audit baseline-diff [OPTIONS] [--] <old.json|-> <new.json|->
+
+  Compare two saved 'isa-audit scan --format json' (single or batch) reports offline,
+  reporting added, removed, and changed binaries, ISA level upgrades/downgrades, and
+  optional CI regression gating. Pass '-' for one input to read from stdin.
+
+OPTIONS:
+      --match-by <path|basename>           Match binaries by normalized path (default) or filename basename
+      --strict-extensions                  Also treat newly added extensions within the same ISA tier as regressions
+      --fail-on-regression                 Exit 1 if any binary has an ISA regression
+      --arch <x86-64|aarch64|riscv64>      Filter multi-arch baseline snapshots to one architecture
+  -q, --quiet                              Suppress stdout when exit code is 0
+  -f, --format <text|json|markdown|csv>    Output format (default: text; alias: md)
+  -o, --out <FILE>                         Write output to FILE instead of stdout
+  -h, --help                               Show this help message
+"
+        }
         HelpTopic::Bench => {
             "\
 USAGE:
@@ -418,6 +459,7 @@ fn parse_help_topic(sub: &str) -> Option<HelpTopic> {
         "check" => Some(HelpTopic::Check),
         "matrix" => Some(HelpTopic::Matrix),
         "diff" => Some(HelpTopic::Diff),
+        "baseline-diff" => Some(HelpTopic::BaselineDiff),
         "bench" => Some(HelpTopic::Bench),
         "profiles" => Some(HelpTopic::Profiles),
         "explain" => Some(HelpTopic::Explain),
@@ -511,6 +553,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         "scan" | "check" => parse_scan_or_check(cmd, &args[1..]),
         "matrix" => parse_matrix(&args[1..]),
         "diff" => parse_diff(&args[1..]),
+        "baseline-diff" => parse_baseline_diff(&args[1..]),
         "bench" => parse_bench(&args[1..]),
         "profiles" => parse_profiles(&args[1..]),
         "explain" => parse_explain(&args[1..]),
@@ -1192,6 +1235,104 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
         recursive,
         excludes,
         arch_filter,
+        quiet,
+    })
+}
+
+fn parse_baseline_diff(rest: &[String]) -> Result<Command, String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut match_by = MatchBy::Path;
+    let mut strict_extensions = false;
+    let mut fail_on_regression = false;
+    let mut arch_filter: Option<TargetArch> = None;
+    let mut format = ReportFormat::Text;
+    let mut out: Option<PathBuf> = None;
+    let mut quiet = false;
+    let mut end_of_opts = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || raw_arg == "-" || !raw_arg.starts_with('-') {
+            paths.push(PathBuf::from(raw_arg));
+            i += 1;
+            continue;
+        }
+
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::BaselineDiff));
+            }
+            "--match-by" => {
+                let v = take_value(rest, &mut i, "--match-by", inline)?;
+                match_by = MatchBy::from_str(&v)?;
+            }
+            "--strict-extensions" => {
+                reject_inline_value(flag, inline)?;
+                strict_extensions = true;
+            }
+            "--fail-on-regression" => {
+                reject_inline_value(flag, inline)?;
+                fail_on_regression = true;
+            }
+            "--arch" => {
+                let v = take_value(rest, &mut i, "--arch", inline)?;
+                arch_filter = Some(TargetArch::from_str(&v)?);
+            }
+            "-q" | "--quiet" => {
+                reject_inline_value(flag, inline)?;
+                quiet = true;
+            }
+            "--format" | "-f" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = match parse_format(&v)? {
+                    ReportFormat::Text => ReportFormat::Text,
+                    ReportFormat::Json => ReportFormat::Json,
+                    ReportFormat::Markdown => ReportFormat::Markdown,
+                    ReportFormat::Csv => ReportFormat::Csv,
+                    _ => {
+                        return Err(format!(
+                            "unsupported baseline-diff --format '{v}' (expected text, json, markdown, or csv)"
+                        ));
+                    }
+                };
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    if paths.len() != 2 {
+        return Err("baseline-diff requires two arguments: <old.json> <new.json>".to_string());
+    }
+    let mut iter = paths.into_iter();
+    let old = iter.next().unwrap();
+    let new = iter.next().unwrap();
+    if old == Path::new("-") && new == Path::new("-") {
+        return Err("cannot read both OLD and NEW baseline reports from stdin ('-')".to_string());
+    }
+
+    Ok(Command::BaselineDiff {
+        old,
+        new,
+        match_by,
+        strict_extensions,
+        fail_on_regression,
+        arch_filter,
+        format,
+        out,
         quiet,
     })
 }
@@ -2023,6 +2164,65 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 ExitCode::SUCCESS
             })
         }
+        Command::BaselineDiff {
+            old,
+            new,
+            match_by,
+            strict_extensions,
+            fail_on_regression,
+            arch_filter,
+            format,
+            out,
+            quiet,
+        } => {
+            let load_side = |p: &Path| -> Result<(String, Vec<AuditReport>), String> {
+                if p == Path::new("-") {
+                    let mut raw = Vec::new();
+                    std::io::stdin()
+                        .read_to_end(&mut raw)
+                        .map_err(|e| format!("failed to read JSON snapshot from stdin: {e}"))?;
+                    let text = std::str::from_utf8(&raw)
+                        .map_err(|e| format!("stdin JSON snapshot is not valid UTF-8: {e}"))?;
+                    let snap = parse_json_snapshot(text)
+                        .map_err(|e| format!("invalid JSON snapshot from stdin: {e}"))?;
+                    let reports = snap.into_reports(arch_filter)?;
+                    Ok(("<stdin>".to_string(), reports))
+                } else {
+                    let snap = load_json_snapshot(p)?;
+                    let reports = snap.into_reports(arch_filter)?;
+                    Ok((p.to_string_lossy().into_owned(), reports))
+                }
+            };
+
+            let (old_label, old_reports) = load_side(&old)?;
+            let (new_label, new_reports) = load_side(&new)?;
+            let diff = compare_baseline_reports(
+                old_label,
+                new_label,
+                &old_reports,
+                &new_reports,
+                BaselineDiffOptions {
+                    match_by,
+                    strict_extensions,
+                },
+            )?;
+            let exit_fail = fail_on_regression && diff.has_regression();
+            if out.is_some() || !quiet || exit_fail {
+                let rendered = match format {
+                    ReportFormat::Text => render_baseline_diff_text(&diff),
+                    ReportFormat::Json => render_baseline_diff_json(&diff),
+                    ReportFormat::Markdown => render_baseline_diff_markdown(&diff),
+                    ReportFormat::Csv => render_baseline_diff_csv(&diff),
+                    _ => unreachable!(),
+                };
+                write_output(out.as_deref(), &rendered)?;
+            }
+            Ok(if exit_fail {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
         Command::Bench {
             path,
             iterations,
@@ -2673,6 +2873,36 @@ mod tests {
         assert!(parse_args(&sv(&["bench", "--iterations=0", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["bench", "--format=sarif", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["bench"])).is_err());
+
+        assert_eq!(
+            parse_args(&sv(&[
+                "baseline-diff",
+                "--match-by=basename",
+                "--strict-extensions",
+                "--fail-on-regression",
+                "--format=md",
+                "-q",
+                "--out=drift.md",
+                "old.json",
+                "-",
+            ]))
+            .unwrap(),
+            Command::BaselineDiff {
+                old: PathBuf::from("old.json"),
+                new: PathBuf::from("-"),
+                match_by: MatchBy::Basename,
+                strict_extensions: true,
+                fail_on_regression: true,
+                arch_filter: None,
+                format: ReportFormat::Markdown,
+                out: Some(PathBuf::from("drift.md")),
+                quiet: true,
+            }
+        );
+        assert!(parse_args(&sv(&["baseline-diff", "only_one.json"])).is_err());
+        assert!(parse_args(&sv(&["baseline-diff", "-", "-"])).is_err());
+        assert!(parse_args(&sv(&["baseline-diff", "--match-by=glob", "a", "b"])).is_err());
+        assert!(parse_args(&sv(&["baseline-diff", "--format=sarif", "a", "b"])).is_err());
 
         let profiles = parse_args(&sv(&["profiles", "--format=md", "--out=p.md"])).unwrap();
         assert_eq!(

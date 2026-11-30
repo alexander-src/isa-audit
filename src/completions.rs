@@ -50,6 +50,7 @@ const SUBCOMMANDS: &[&str] = &[
     "check",
     "matrix",
     "diff",
+    "baseline-diff",
     "bench",
     "profiles",
     "explain",
@@ -61,11 +62,13 @@ const SUBCOMMANDS: &[&str] = &[
 
 const AUDIT_FORMATS: &str = "text json sarif markdown github html junit csv";
 const DIFF_FORMATS: &str = "text json sarif markdown github html junit";
+const BASELINE_DIFF_FORMATS: &str = "text json markdown csv";
 const MATRIX_FORMATS: &str = "text json markdown html csv";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
 const EXPLAIN_FORMATS: &str = "text json";
 const THEME_NAMES: &str = "auto dark light";
+const MATCH_BY_NAMES: &str = "path basename";
 const SHELL_NAMES: &str = "bash zsh fish powershell";
 const ARCH_NAMES: &str = "x86-64 aarch64 riscv64";
 const BENCH_ARCH_NAMES: &str = "x86-64 aarch64 riscv64 all";
@@ -111,11 +114,16 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    local features=\"{features}\"");
     let _ = writeln!(out, "    local audit_formats=\"{AUDIT_FORMATS}\"");
     let _ = writeln!(out, "    local diff_formats=\"{DIFF_FORMATS}\"");
+    let _ = writeln!(
+        out,
+        "    local baseline_diff_formats=\"{BASELINE_DIFF_FORMATS}\""
+    );
     let _ = writeln!(out, "    local matrix_formats=\"{MATRIX_FORMATS}\"");
     let _ = writeln!(out, "    local profile_formats=\"{PROFILE_FORMATS}\"");
     let _ = writeln!(out, "    local bench_formats=\"{BENCH_FORMATS}\"");
     let _ = writeln!(out, "    local explain_formats=\"{EXPLAIN_FORMATS}\"");
     let _ = writeln!(out, "    local themes=\"{THEME_NAMES}\"");
+    let _ = writeln!(out, "    local match_by_modes=\"{MATCH_BY_NAMES}\"");
     let _ = writeln!(out, "    local shells=\"{SHELL_NAMES}\"");
     let _ = writeln!(out, "    local arches=\"{ARCH_NAMES}\"");
     let _ = writeln!(out, "    local bench_arches=\"{BENCH_ARCH_NAMES}\"");
@@ -140,6 +148,13 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "            COMPREPLY=( $(compgen -W \"$themes\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        --match-by)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"$match_by_modes\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -184,6 +199,10 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                diff) COMPREPLY=( $(compgen -W \"$diff_formats\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(
+        out,
+        "                baseline-diff) COMPREPLY=( $(compgen -W \"$baseline_diff_formats\" -- \"$cur\") ) ;;"
     );
     let _ = writeln!(
         out,
@@ -249,6 +268,19 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                COMPREPLY=( $(compgen -W \"-r --recursive --arch --exclude --ignore --by-symbol -q --quiet -f --format -o --out -s --section --fail-on-regression -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -f -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        baseline-diff)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"--match-by --strict-extensions --fail-on-regression --arch -q --quiet -f --format -o --out -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -359,6 +391,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "        'diff:Compare ISA feature usage between two binaries or archives'"
+    );
+    let _ = writeln!(
+        out,
+        "        'baseline-diff:Compare two saved JSON scan reports offline for ISA drift'"
     );
     let _ = writeln!(
         out,
@@ -658,6 +694,43 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                        '1:before:_files' \\");
     let _ = writeln!(out, "                        '2:after:_files'");
     let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                baseline-diff)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '--match-by[Binary matching key]:mode:({MATCH_BY_NAMES})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--strict-extensions[Treat same-tier added extensions as regressions]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--fail-on-regression[Exit 1 if any ISA regression is detected]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--arch[Filter multi-arch snapshots]:arch:({ARCH_NAMES})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({BASELINE_DIFF_FORMATS})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '1:old_json:_files' \\");
+    let _ = writeln!(out, "                        '2:new_json:_files'");
+    let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                bench)");
     let _ = writeln!(out, "                    _arguments \\");
     let _ = writeln!(out, "                        '(-n --iterations)'{{-n,--iterations}}'[Number of decode passes]:iterations:' \\");
@@ -800,6 +873,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a baseline-diff -d 'Compare two saved JSON scan reports offline'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -f -n '__fish_use_subcommand' -a bench -d 'Benchmark decoding throughput'"
     );
     let _ = writeln!(
@@ -835,7 +912,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff' -l arch -xa '{ARCH_NAMES}' -d 'Select Universal/Fat architecture slice'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff baseline-diff' -l arch -xa '{ARCH_NAMES}' -d 'Select architecture filter'"
     );
     let _ = writeln!(
         out,
@@ -887,7 +964,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -s q -l quiet -d 'Suppress stdout when exit code is 0'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff baseline-diff' -s q -l quiet -d 'Suppress stdout when exit code is 0'"
     );
     let _ = writeln!(
         out,
@@ -899,7 +976,19 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench profiles explain completions man' -s o -l out -r -F -d 'Write output to file'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from baseline-diff' -s f -l format -xa '{BASELINE_DIFF_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from baseline-diff' -l match-by -xa '{MATCH_BY_NAMES}' -d 'Binary matching key'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from baseline-diff' -l strict-extensions -d 'Treat same-tier added extensions as regressions'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff baseline-diff bench profiles explain completions man' -s o -l out -r -F -d 'Write output to file'"
     );
     let _ = writeln!(
         out,
@@ -955,7 +1044,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from diff' -l fail-on-regression -d 'Exit 1 on newly introduced ISA extensions'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from diff baseline-diff' -l fail-on-regression -d 'Exit 1 on ISA regressions'"
     );
     let _ = writeln!(
         out,
@@ -999,7 +1088,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench profiles explain init completions man' -s h -l help -d 'Show help'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff baseline-diff bench profiles explain init completions man' -s h -l help -d 'Show help'"
     );
     out
 }
@@ -1022,11 +1111,13 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let features_arr = ps_string_array(features);
     let audit_formats_arr = ps_string_array(AUDIT_FORMATS);
     let diff_formats_arr = ps_string_array(DIFF_FORMATS);
+    let baseline_diff_formats_arr = ps_string_array(BASELINE_DIFF_FORMATS);
     let matrix_formats_arr = ps_string_array(MATRIX_FORMATS);
     let profile_formats_arr = ps_string_array(PROFILE_FORMATS);
     let bench_formats_arr = ps_string_array(BENCH_FORMATS);
     let explain_formats_arr = ps_string_array(EXPLAIN_FORMATS);
     let themes_arr = ps_string_array(THEME_NAMES);
+    let match_by_arr = ps_string_array(MATCH_BY_NAMES);
     let shells_arr = ps_string_array(SHELL_NAMES);
     let arches_arr = ps_string_array(ARCH_NAMES);
     let bench_arches_arr = ps_string_array(BENCH_ARCH_NAMES);
@@ -1050,11 +1141,16 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    $features = @({features_arr})");
     let _ = writeln!(out, "    $auditFormats = @({audit_formats_arr})");
     let _ = writeln!(out, "    $diffFormats = @({diff_formats_arr})");
+    let _ = writeln!(
+        out,
+        "    $baselineDiffFormats = @({baseline_diff_formats_arr})"
+    );
     let _ = writeln!(out, "    $matrixFormats = @({matrix_formats_arr})");
     let _ = writeln!(out, "    $profileFormats = @({profile_formats_arr})");
     let _ = writeln!(out, "    $benchFormats = @({bench_formats_arr})");
     let _ = writeln!(out, "    $explainFormats = @({explain_formats_arr})");
     let _ = writeln!(out, "    $themes = @({themes_arr})");
+    let _ = writeln!(out, "    $matchByModes = @({match_by_arr})");
     let _ = writeln!(out, "    $shells = @({shells_arr})");
     let _ = writeln!(out, "    $arches = @({arches_arr})");
     let _ = writeln!(out, "    $benchArches = @({bench_arches_arr})");
@@ -1093,6 +1189,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "        '--theme' {{ $candidates = $themes }}");
     let _ = writeln!(
         out,
+        "        '--match-by' {{ $candidates = $matchByModes }}"
+    );
+    let _ = writeln!(
+        out,
         "        '--arch' {{ $candidates = if ($subcmd -eq 'bench') {{ $benchArches }} else {{ $arches }} }}"
     );
     let _ = writeln!(
@@ -1123,6 +1223,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "                'baseline-diff' {{ $candidates = $baselineDiffFormats }}"
+    );
+    let _ = writeln!(
+        out,
         "                default {{ $candidates = $auditFormats }}"
     );
     let _ = writeln!(out, "            }}");
@@ -1144,6 +1248,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                'diff' {{ $candidates = @('-r', '--recursive', '--arch', '--exclude', '--ignore', '--by-symbol', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--fail-on-regression', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'baseline-diff' {{ $candidates = @('--match-by', '--strict-extensions', '--fail-on-regression', '--arch', '-q', '--quiet', '-f', '--format', '-o', '--out', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
@@ -1242,6 +1350,8 @@ mod tests {
             "--recursive",
             "--quiet",
             "--fail-on-regression",
+            "--match-by",
+            "--strict-extensions",
             "--iterations",
             "--list",
             "--force",
