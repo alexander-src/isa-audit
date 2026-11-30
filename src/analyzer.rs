@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::archive::{is_archive, is_thin_archive, Archive, OwnedArchive};
 use crate::decoder::{decode_fast_baseline_x86, decode_one, DecodedInsn};
 use crate::decoder_aarch64::{decode_one_aarch64, A64_TOP_BYTE_FLAGS};
-use crate::decoder_riscv64::{decode_one_riscv64, RV32_OPCODE_HAS_EXT};
+use crate::decoder_riscv64::{decode_fast_baseline_rv64, decode_one_riscv64};
 use crate::elf::{try_load_selective_elf, ElfBinary, ExecSection, OwnedSelectiveElf};
 use crate::isa::{
     infer_min_profile_for_arch, parse_feature_list, profile_rank, IsaFeature, TargetArch,
@@ -1276,20 +1276,11 @@ fn scan_boundary_slice(
                 let mut pos = range_start;
                 if !baseline_forbidden {
                     while pos + 4 <= range_end {
-                        let b0 = sec_bytes[pos];
-                        // Fast path: 32-bit guaranteed-baseline major opcode (116 of 128 opcodes)
-                        if (b0 & 0x03) == 0x03 && (b0 & 0x1F) != 0x1F {
-                            if !RV32_OPCODE_HAS_EXT[(b0 & 0x7F) as usize] {
+                        if let Ok(win) = <&[u8; 4]>::try_from(&sec_bytes[pos..pos + 4]) {
+                            let step = decode_fast_baseline_rv64(win);
+                            if step != 0 {
                                 fast_baseline += 1;
-                                pos += 4;
-                                continue;
-                            }
-                        } else if (b0 & 0x03) != 0x03 {
-                            // Fast path: 16-bit compressed instructions outside Zcb spaces
-                            let hw = u16::from_le_bytes([b0, sec_bytes[pos + 1]]);
-                            if (hw & 0xE003) != 0x8000 && (hw & 0xFC03) != 0x9C01 {
-                                fast_baseline += 1;
-                                pos += 2;
+                                pos += step;
                                 continue;
                             }
                         }

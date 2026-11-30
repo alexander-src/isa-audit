@@ -20,6 +20,130 @@ pub(crate) const RV32_OPCODE_HAS_EXT: [bool; 128] = {
     t
 };
 
+/// Compile-time 256-entry fast-step table keyed by the first instruction byte (`win[0]`):
+/// - `2`: guaranteed baseline 16-bit compressed instruction (all Quadrant 10 encodings).
+/// - `4`: guaranteed baseline 32-bit instruction (116 of 128 major opcodes, excluding `0x1F` long markers).
+/// - `0`: requires inspecting upper bytes (`Q0`/`Q1` 16-bit `Zcb` check, 12 RV32 extension opcodes, or >=48-bit).
+pub(crate) const RV_B0_FAST_STEP: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let q = b & 0x03;
+        if q == 0x02 {
+            t[b] = 2;
+        } else if q == 0x03 && (b & 0x1F) != 0x1F && !RV32_OPCODE_HAS_EXT[b & 0x7F] {
+            t[b] = 4;
+        }
+        b += 1;
+    }
+    t
+};
+
+/// Fast-path decoder for guaranteed-baseline 16-bit RVC and 32-bit RV64GC instructions.
+///
+/// Returns `2` or `4` if and only if `decode_one_riscv64(win)` is guaranteed to return
+/// `DecodedInsn { len: 2 | 4, feature: IsaFeature::RiscvBase, invalid: false, .. }`.
+/// Returns `0` for all extension encodings, reserved/long encodings, or ambiguous sites.
+#[inline(always)]
+pub(crate) fn decode_fast_baseline_rv64(win: &[u8; 4]) -> usize {
+    let b0 = win[0];
+    let step = RV_B0_FAST_STEP[b0 as usize];
+    if step != 0 {
+        return step as usize;
+    }
+
+    let b1 = win[1];
+    match b0 & 0x03 {
+        // Quadrant 00: Zcb occupies only bits[15:13] == 0b100 (b1 & 0xE0 == 0x80).
+        0x00 => {
+            if (b1 & 0xE0) != 0x80 {
+                2
+            } else {
+                0
+            }
+        }
+        // Quadrant 01: Zcb occupies only bits[15:10] == 0b100111 (b1 & 0xFC == 0x9C).
+        0x01 => {
+            if (b1 & 0xFC) != 0x9C {
+                2
+            } else {
+                0
+            }
+        }
+        // Standard 32-bit instructions in one of the 12 extension major opcodes.
+        _ if (b0 & 0x1F) != 0x1F => {
+            let op = b0 & 0x7F;
+            let b3 = win[3];
+            match op {
+                // OP-IMM (0x13): only funct3 in {1, 5} ((b1 & 0x30) == 0x10) has extensions;
+                // funct6 == 0x00 (slli/srli) or 0x10 (srai) is always baseline.
+                0x13 => {
+                    if (b1 & 0x30) != 0x10 || (b3 & 0xFC) == 0x00 || (b3 & 0xFC) == 0x40 {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                // OP (0x33): funct7 == 0x00 (RV64I) or 0x01 (RV64M) -> b3 <= 0x03;
+                // funct7 == 0x20 with funct3 == 0 (sub) or 5 (sra) is also baseline.
+                0x33 => {
+                    let f3 = (b1 >> 4) & 0x7;
+                    if b3 <= 0x03 || ((b3 & 0xFE) == 0x40 && (f3 == 0 || f3 == 5)) {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                // OP-IMM-32 (0x1B): addiw (f3==0) or baseline shifts (funct7 in {0x00, 0x20}).
+                0x1B => {
+                    if (b1 & 0x30) != 0x10 || b3 <= 0x01 || (b3 & 0xFE) == 0x40 {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                // OP-32 (0x3B): RV64I/M 32-bit ops (funct7 in {0x00, 0x01, 0x20}).
+                0x3B => {
+                    if b3 <= 0x03 || (b3 & 0xFE) == 0x40 {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                // LOAD-FP (0x07) & STORE-FP (0x27): widths 2/3/4 (flw/fld/flq, fsw/fsd/fsq) are baseline.
+                0x07 | 0x27 => {
+                    let f3 = (b1 >> 4) & 0x7;
+                    if (2..=4).contains(&f3) {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                // MADD/MSUB/NMSUB/NMADD: fmt != 2 (H) is baseline scalar FP.
+                0x43 | 0x47 | 0x4B | 0x4F => {
+                    if ((b3 >> 1) & 0x3) != 2 {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                // OP-FP (0x53): fmt != 2 and funct5 != 0x08 (fcvt) is always baseline.
+                0x53 => {
+                    let fmt = (b3 >> 1) & 0x3;
+                    let funct5 = (b3 >> 3) & 0x1F;
+                    if fmt != 2 && funct5 != 0x08 {
+                        4
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
 #[inline(always)]
 fn rv_insn(len: u8, feature: IsaFeature, mnemonic: &'static str) -> DecodedInsn {
     DecodedInsn {
@@ -335,5 +459,60 @@ mod tests {
             zcb_hits > 0,
             "expected exhaustive 16-bit scan to find Zcb instructions"
         );
+    }
+
+    #[test]
+    fn fast_baseline_rv64_matches_decode_one_exhaustively() {
+        // 1. Exhaustive verification over all 65,536 16-bit halfwords (padded with two arbitrary upper bytes)
+        for hw in 0..=u16::MAX {
+            if (hw & 0x03) == 0x03 {
+                continue;
+            }
+            let le = hw.to_le_bytes();
+            let win = [le[0], le[1], 0x55, 0xAA];
+            let fast = decode_fast_baseline_rv64(&win);
+            let full = decode_one_riscv64(&win);
+            if fast != 0 {
+                assert_eq!(fast, 2, "16-bit fast step mismatch for 0x{hw:04X}");
+                assert_eq!(full.len, 2);
+                assert!(!full.invalid);
+                assert_eq!(
+                    full.feature,
+                    IsaFeature::RiscvBase,
+                    "fast_baseline_rv64 dropped non-baseline 16-bit 0x{hw:04X}: {:?}",
+                    full.feature
+                );
+            }
+        }
+
+        // 2. Exhaustive verification over all 128 major opcodes x 8 funct3 x 256 upper bytes x key b2 patterns
+        for op in 0u8..128 {
+            if (op & 0x03) != 0x03 {
+                continue;
+            }
+            for f3 in 0u8..8 {
+                let b1 = f3 << 4;
+                for b3 in 0u8..=255 {
+                    for b2 in [0x00u8, 0x20, 0x70, 0x80] {
+                        let win = [op, b1, b2, b3];
+                        let fast = decode_fast_baseline_rv64(&win);
+                        let full = decode_one_riscv64(&win);
+                        if fast != 0 {
+                            assert_eq!(
+                                fast, full.len as usize,
+                                "32-bit fast step mismatch for {win:02X?}"
+                            );
+                            assert!(!full.invalid, "fast path accepted invalid {win:02X?}");
+                            assert_eq!(
+                                full.feature,
+                                IsaFeature::RiscvBase,
+                                "fast_baseline_rv64 dropped extension {win:02X?}: {:?}",
+                                full.feature
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

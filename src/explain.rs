@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::str::FromStr;
 
+use crate::config::CustomProfile;
 use crate::isa::{infer_min_profile_for_arch, IsaFeature, TargetArch, TargetProfile};
 use crate::report::json_escape;
 
@@ -1048,15 +1049,119 @@ pub fn render_explain_json(target: ExplainTarget) -> String {
     out
 }
 
-/// Renders a human-readable directory of all documented profiles and ISA features.
-pub fn render_explain_list_text() -> String {
+/// Renders a human-readable terminal reference card for a custom profile from `isa-audit.toml`.
+pub fn render_explain_custom_profile_text(profile: &CustomProfile) -> String {
     let mut out = String::new();
+    let allowed_ids: Vec<&str> = profile.allowed_features.iter().map(|f| f.id()).collect();
+    let allow_ids: Vec<&str> = profile.allow.iter().map(|f| f.id()).collect();
+    let forbid_ids: Vec<&str> = profile.forbid.iter().map(|f| f.id()).collect();
+
+    let _ = writeln!(out, "Target Profile: {} (custom)", profile.name);
+    let _ = writeln!(out, "  arch          : {}", profile.arch);
     let _ = writeln!(
         out,
-        "isa-audit explain reference ({} profiles, {} features):\n",
-        TargetProfile::ALL.len(),
-        IsaFeature::ALL.len()
+        "  extends       : {}",
+        profile.extends.as_deref().unwrap_or("(none)")
     );
+    let _ = writeln!(out, "  description   : {}", profile.description);
+    let _ = writeln!(
+        out,
+        "  allow         : {}",
+        if allow_ids.is_empty() {
+            "(none)".to_string()
+        } else {
+            allow_ids.join(", ")
+        }
+    );
+    let _ = writeln!(
+        out,
+        "  forbid        : {}",
+        if forbid_ids.is_empty() {
+            "(none)".to_string()
+        } else {
+            forbid_ids.join(", ")
+        }
+    );
+    let _ = writeln!(
+        out,
+        "  features ({:2}) : {}",
+        allowed_ids.len(),
+        allowed_ids.join(", ")
+    );
+    out
+}
+
+/// Renders a strict RFC 8259 JSON reference record for a custom profile from `isa-audit.toml`.
+pub fn render_explain_custom_profile_json(profile: &CustomProfile) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
+    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "  \"mode\": \"explain\",");
+    let _ = writeln!(out, "  \"kind\": \"custom-profile\",");
+    let _ = writeln!(out, "  \"id\": {},", json_escape(&profile.name));
+    let _ = writeln!(out, "  \"arch\": {},", json_escape(profile.arch.as_str()));
+    let extends_json = match &profile.extends {
+        Some(parent) => json_escape(parent),
+        None => "null".to_string(),
+    };
+    let _ = writeln!(out, "  \"extends\": {extends_json},");
+    let _ = writeln!(
+        out,
+        "  \"description\": {},",
+        json_escape(&profile.description)
+    );
+    out.push_str("  \"allow\": [");
+    for (idx, feat) in profile.allow.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(feat.id()));
+    }
+    out.push_str("],\n");
+    out.push_str("  \"forbid\": [");
+    for (idx, feat) in profile.forbid.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(feat.id()));
+    }
+    out.push_str("],\n");
+    out.push_str("  \"features\": [");
+    for (idx, feat) in profile.allowed_features.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(feat.id()));
+    }
+    out.push_str("]\n}\n");
+    out
+}
+
+/// Renders a human-readable directory of all documented profiles and ISA features.
+pub fn render_explain_list_text() -> String {
+    render_explain_list_text_with_custom(&[])
+}
+
+/// Renders a human-readable directory of built-in profiles, custom profiles, and ISA features.
+pub fn render_explain_list_text_with_custom(custom: &[CustomProfile]) -> String {
+    let mut out = String::new();
+    if custom.is_empty() {
+        let _ = writeln!(
+            out,
+            "isa-audit explain reference ({} profiles, {} features):\n",
+            TargetProfile::ALL.len(),
+            IsaFeature::ALL.len()
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "isa-audit explain reference ({} built-in + {} custom profiles, {} features):\n",
+            TargetProfile::ALL.len(),
+            custom.len(),
+            IsaFeature::ALL.len()
+        );
+    }
 
     let _ = writeln!(out, "Target Profiles:");
     let _ = writeln!(out, "  {:<16} {:<9}   DESCRIPTION", "ID", "ARCH");
@@ -1069,6 +1174,26 @@ pub fn render_explain_list_text() -> String {
             p.arch().as_str(),
             p.description()
         );
+    }
+
+    if !custom.is_empty() {
+        let _ = writeln!(out, "\nCustom Profiles (from config):");
+        let _ = writeln!(
+            out,
+            "  {:<16} {:<9} {:<14}   DESCRIPTION",
+            "ID", "ARCH", "EXTENDS"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(78));
+        for p in custom {
+            let _ = writeln!(
+                out,
+                "  {:<16} {:<9} {:<14}   {}",
+                p.name,
+                p.arch.as_str(),
+                p.extends.as_deref().unwrap_or("-"),
+                p.description
+            );
+        }
     }
 
     let _ = writeln!(out, "\nISA Features:");
@@ -1099,6 +1224,11 @@ pub fn render_explain_list_text() -> String {
 
 /// Renders all documented profiles and ISA features as strict RFC 8259 JSON.
 pub fn render_explain_list_json() -> String {
+    render_explain_list_json_with_custom(&[])
+}
+
+/// Renders all built-in profiles, optional custom profiles, and ISA features as strict RFC 8259 JSON.
+pub fn render_explain_list_json_with_custom(custom: &[CustomProfile]) -> String {
     let mut out = String::with_capacity(24 * 1024);
     out.push_str("{\n");
     let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
@@ -1125,6 +1255,33 @@ pub fn render_explain_list_json() -> String {
         );
     }
     out.push_str("  ],\n");
+
+    if !custom.is_empty() {
+        out.push_str("  \"custom_profiles\": [\n");
+        for (idx, p) in custom.iter().enumerate() {
+            let comma = if idx + 1 < custom.len() { "," } else { "" };
+            let extends_json = match &p.extends {
+                Some(parent) => json_escape(parent),
+                None => "null".to_string(),
+            };
+            let mut feats = String::new();
+            for (f_idx, f) in p.allowed_features.iter().enumerate() {
+                if f_idx > 0 {
+                    feats.push_str(", ");
+                }
+                feats.push_str(&json_escape(f.id()));
+            }
+            let _ = writeln!(
+                out,
+                "    {{\"id\": {}, \"arch\": {}, \"extends\": {}, \"description\": {}, \"features\": [{feats}]}}{comma}",
+                json_escape(&p.name),
+                json_escape(p.arch.as_str()),
+                extends_json,
+                json_escape(&p.description),
+            );
+        }
+        out.push_str("  ],\n");
+    }
 
     out.push_str("  \"features\": [\n");
     for (idx, &f) in IsaFeature::ALL.iter().enumerate() {

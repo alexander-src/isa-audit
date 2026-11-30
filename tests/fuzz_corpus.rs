@@ -1327,3 +1327,158 @@ fn fuzz_riscv64_elf64_parser_2400_mutated_inputs() {
         "RISC-V 64 ELF fuzz must hit both Ok and Err (ok={elf_ok}, err={elf_err})"
     );
 }
+
+#[test]
+fn fuzz_custom_profile_toml_1200_mutated_inputs() {
+    let mut rng = Xorshift64::new(0x7052_0F11_7011_0008);
+
+    let seed_toml = "\
+target = \"prod-fleet\"\n\
+ignore_ifunc = true\n\
+\n\
+[profiles.base-fleet]\n\
+extends = \"x86-64-v2\"\n\
+allow = [\"aes\", \"pclmulqdq\"]\n\
+description = \"Baseline x86 fleet\"\n\
+\n\
+[profiles.prod-fleet]\n\
+extends = \"base-fleet\"\n\
+allow = [\"avx\", \"avx2\"]\n\
+forbid = [\"popcnt\"]\n\
+description = \"Production fleet\"\n\
+\n\
+[profiles.rv-edge]\n\
+arch = \"riscv64\"\n\
+allow = [\"rv-b\", \"rv-zfh\"]\n\
+description = \"RISC-V edge nodes\"\n";
+
+    // Explicit edge inputs: self-cycle, 3-hop cycle, dotted sub-table, collisions, empty name
+    for edge in [
+        "[profiles.]\nextends = \"x86-64-v3\"\n",
+        "[profiles.a.b]\nextends = \"x86-64-v3\"\n",
+        "[profiles]\nextends = \"x86-64-v3\"\n",
+        "[profiles.loop]\nextends = \"loop\"\n",
+        "[profiles.a]\nextends = \"b\"\n[profiles.b]\nextends = \"c\"\n[profiles.c]\nextends = \"a\"\n",
+        "[profiles.x86-64-v3]\nextends = \"x86-64-v2\"\n",
+        "[profiles.graviton3]\nextends = \"armv8.2-a\"\n",
+        "[profiles.bad-arch]\nextends = \"x86-64-v3\"\nallow = [\"arm-sve\"]\n",
+        "[profiles.bad-forbid]\nextends = \"x86-64-v3\"\nforbid = [\"baseline\"]\n",
+        "[profiles.dup]\nextends = \"x86-64-v2\"\n[profiles.dup]\nextends = \"x86-64-v3\"\n",
+        "[profiles.only-desc]\ndescription = \"missing arch and extends\"\n",
+        "[profiles.bad-key]\nextends = \"x86-64-v3\"\nextra = \"nope\"\n",
+    ] {
+        assert!(
+            PolicyConfig::parse(edge).is_err(),
+            "expected error for malformed custom profile config:\n{edge}"
+        );
+    }
+
+    const TOKENS: &[&str] = &[
+        "[profiles.a]",
+        "[profiles.b]",
+        "[profiles.c]",
+        "[profiles.prod-fleet]",
+        "[profiles.\"quoted-name\"]",
+        "[profiles.x86-64-v3]",
+        "[allow_symbols]",
+        "target",
+        "extends",
+        "arch",
+        "allow",
+        "forbid",
+        "description",
+        "=",
+        "\"",
+        "'",
+        "[",
+        "]",
+        ",",
+        "\n",
+        "x86-64",
+        "aarch64",
+        "riscv64",
+        "x86-64-v2",
+        "x86-64-v3",
+        "rva22u64",
+        "base-fleet",
+        "prod-fleet",
+        "a",
+        "b",
+        "c",
+        "avx2",
+        "bmi2",
+        "arm-sve",
+        "rv-v",
+        "baseline",
+        "€",
+        "🦀",
+    ];
+
+    let seed_chars: Vec<char> = seed_toml.chars().collect();
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+
+    for case in 0..1_200usize {
+        let candidate = if case == 0 {
+            seed_toml.to_string()
+        } else if case < 750 {
+            let mut chars = seed_chars.clone();
+            let edits = 1 + rng.next_usize(5);
+            for _ in 0..edits {
+                if chars.is_empty() {
+                    break;
+                }
+                let pos = rng.next_usize(chars.len());
+                match rng.next_u8() % 4 {
+                    0 => {
+                        chars.remove(pos);
+                    }
+                    1 => {
+                        let tok = TOKENS[rng.next_usize(TOKENS.len())];
+                        for (off, ch) in tok.chars().enumerate() {
+                            chars.insert(pos + off, ch);
+                        }
+                    }
+                    2 => {
+                        let ch = match rng.next_u8() % 8 {
+                            0 => '"',
+                            1 => '[',
+                            2 => ']',
+                            3 => '=',
+                            4 => '.',
+                            5 => '-',
+                            6 => '€',
+                            _ => '\n',
+                        };
+                        chars[pos] = ch;
+                    }
+                    _ => {
+                        let cut = rng.next_usize(chars.len());
+                        chars.truncate(cut);
+                    }
+                }
+            }
+            chars.into_iter().collect::<String>()
+        } else {
+            let count = 1 + rng.next_usize(24);
+            let mut s = String::new();
+            for _ in 0..count {
+                s.push_str(TOKENS[rng.next_usize(TOKENS.len())]);
+                if (rng.next_u8() & 1) == 0 {
+                    s.push(' ');
+                }
+            }
+            s
+        };
+
+        match PolicyConfig::parse(&candidate) {
+            Ok(_) => ok_count += 1,
+            Err(_) => err_count += 1,
+        }
+    }
+
+    assert!(
+        ok_count > 0 && err_count > 0,
+        "custom profile TOML fuzz must hit both Ok and Err (ok={ok_count}, err={err_count})"
+    );
+}
