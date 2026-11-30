@@ -236,7 +236,8 @@ impl AuditReport {
 }
 
 pub use crate::diff::{
-    diff_directories, diff_report_slices, diff_reports, diff_reports_with_options,
+    diff_batch_reports, diff_directories, diff_report_slices, diff_reports,
+    diff_reports_with_options, diff_snapshot_and_directory, is_single_binary_fat_slices,
     validate_diff_arches, DiffOptions, DiffReport, DirDiffEntry, DirDiffReport, FeatureDelta,
     SymbolFeatureAttribution,
 };

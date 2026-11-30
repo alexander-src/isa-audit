@@ -48,14 +48,16 @@ const SUBCOMMANDS: &[&str] = &[
     "diff",
     "bench",
     "profiles",
+    "explain",
     "completions",
     "man",
     "help",
 ];
 
-const ALL_FORMATS: &str = "text json sarif markdown github";
+const ALL_FORMATS: &str = "text json sarif markdown github html";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
+const EXPLAIN_FORMATS: &str = "text json";
 const SHELL_NAMES: &str = "bash zsh fish";
 const ARCH_NAMES: &str = "x86-64 aarch64";
 
@@ -100,6 +102,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    local formats=\"{ALL_FORMATS}\"");
     let _ = writeln!(out, "    local profile_formats=\"{PROFILE_FORMATS}\"");
     let _ = writeln!(out, "    local bench_formats=\"{BENCH_FORMATS}\"");
+    let _ = writeln!(out, "    local explain_formats=\"{EXPLAIN_FORMATS}\"");
     let _ = writeln!(out, "    local shells=\"{SHELL_NAMES}\"");
     let _ = writeln!(out, "    local arches=\"{ARCH_NAMES}\"");
     let _ = writeln!(out);
@@ -142,6 +145,10 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                bench) COMPREPLY=( $(compgen -W \"$bench_formats\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(
+        out,
+        "                explain) COMPREPLY=( $(compgen -W \"$explain_formats\" -- \"$cur\") ) ;;"
     );
     let _ = writeln!(
         out,
@@ -221,6 +228,19 @@ fn render_bash(profiles: &str, features: &str) -> String {
         "            COMPREPLY=( $(compgen -W \"-f --format -o --out -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        explain)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-l --list -f --format -o --out -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"$profiles $features\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        completions)");
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
@@ -282,6 +302,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "        'profiles:List built-in microarchitecture target profiles'"
+    );
+    let _ = writeln!(
+        out,
+        "        'explain:Explain an ISA feature or microarchitecture target profile'"
     );
     let _ = writeln!(
         out,
@@ -489,6 +513,26 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         "                        '(-h --help)'{{-h,--help}}'[Show help]'"
     );
     let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                explain)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-l --list)'{{-l,--list}}'[List all documented features and profiles]' \\"
+    );
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({EXPLAIN_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '1:target:({profiles} {features})'"
+    );
+    let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                completions)");
     let _ = writeln!(out, "                    _arguments \\");
     let _ = writeln!(
@@ -560,6 +604,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a explain -d 'Explain an ISA feature or target profile'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -f -n '__fish_use_subcommand' -a completions -d 'Generate shell completions'"
     );
     let _ = writeln!(
@@ -615,7 +663,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions man' -s o -l out -r -F -d 'Write output to file'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles explain completions man' -s o -l out -r -F -d 'Write output to file'"
     );
     let _ = writeln!(
         out,
@@ -663,6 +711,18 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from explain' -s l -l list -d 'List all documented features and profiles'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from explain' -s f -l format -xa '{EXPLAIN_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_seen_subcommand_from explain' -a '{profiles} {features}' -d 'Feature or target profile'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -f -n '__fish_seen_subcommand_from completions' -a '{SHELL_NAMES}' -d 'Target shell'"
     );
     let _ = writeln!(
@@ -671,7 +731,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions man' -s h -l help -d 'Show help'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles explain completions man' -s h -l help -d 'Show help'"
     );
     out
 }
@@ -715,9 +775,10 @@ mod tests {
             "--quiet",
             "--fail-on-regression",
             "--iterations",
+            "--list",
             "--help",
         ];
-        let required_formats = ["text", "json", "markdown", "sarif", "github"];
+        let required_formats = ["text", "json", "markdown", "sarif", "github", "html"];
 
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
             let script = render_completions(shell);
