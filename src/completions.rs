@@ -53,13 +53,14 @@ const SUBCOMMANDS: &[&str] = &[
     "bench",
     "profiles",
     "explain",
+    "init",
     "completions",
     "man",
     "help",
 ];
 
 const ALL_FORMATS: &str = "text json sarif markdown github html junit";
-const MATRIX_FORMATS: &str = "text json markdown html";
+const MATRIX_FORMATS: &str = "text json markdown html csv";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
 const EXPLAIN_FORMATS: &str = "text json";
@@ -274,6 +275,19 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "            fi");
     let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        init)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-f --force --stdout -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -f -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        completions)");
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
@@ -343,6 +357,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "        'explain:Explain an ISA feature or microarchitecture target profile'"
+    );
+    let _ = writeln!(
+        out,
+        "        'init:Generate a commented starter isa-audit.toml configuration file'"
     );
     let _ = writeln!(
         out,
@@ -645,6 +663,22 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         "                        '1:target:({profiles} {features})'"
     );
     let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                init)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-f --force)'{{-f,--force}}'[Overwrite existing configuration file]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--stdout[Print starter config to stdout without writing a file]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '1:path:_files'");
+    let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                completions)");
     let _ = writeln!(out, "                    _arguments \\");
     let _ = writeln!(
@@ -721,6 +755,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "complete -c isa-audit -f -n '__fish_use_subcommand' -a explain -d 'Explain an ISA feature or target profile'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a init -d 'Write starter isa-audit.toml config'"
     );
     let _ = writeln!(
         out,
@@ -875,7 +913,15 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench profiles explain completions man' -s h -l help -d 'Show help'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from init' -s f -l force -d 'Overwrite existing config file'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from init' -l stdout -d 'Print starter config to stdout'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench profiles explain init completions man' -s h -l help -d 'Show help'"
     );
     out
 }
@@ -1024,6 +1070,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "                'init' {{ $candidates = @('-f', '--force', '--stdout', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
         "                'completions' {{ $candidates = if ($wordToComplete -like '-*') {{ @('-o', '--out', '-h', '--help') }} else {{ $shells }} }}"
     );
     let _ = writeln!(
@@ -1101,10 +1151,12 @@ mod tests {
             "--fail-on-regression",
             "--iterations",
             "--list",
+            "--force",
+            "--stdout",
             "--help",
         ];
         let required_formats = [
-            "text", "json", "markdown", "sarif", "github", "html", "junit",
+            "text", "json", "markdown", "sarif", "github", "html", "junit", "csv",
         ];
 
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
