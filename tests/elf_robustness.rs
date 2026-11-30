@@ -221,13 +221,18 @@ fn rejects_corrupted_truncated_and_non_x86_64_inputs_gracefully() {
         ElfError::UnsupportedEndianness(2)
     );
 
-    // AArch64 (EM_AARCH64 = 183) rejected
+    // RISC-V (EM_RISCV = 243) rejected; AArch64 (EM_AARCH64 = 183) accepted
+    let mut riscv = valid.clone();
+    riscv[18..20].copy_from_slice(&243u16.to_le_bytes());
+    assert_eq!(
+        ElfBinary::parse(&riscv).unwrap_err(),
+        ElfError::UnsupportedMachine(243)
+    );
+
     let mut arm64 = valid.clone();
     arm64[18..20].copy_from_slice(&183u16.to_le_bytes());
-    assert_eq!(
-        ElfBinary::parse(&arm64).unwrap_err(),
-        ElfError::UnsupportedMachine(183)
-    );
+    let parsed_arm64 = ElfBinary::parse(&arm64).expect("AArch64 ELF64 must parse");
+    assert_eq!(parsed_arm64.arch, isa_audit::isa::TargetArch::AArch64);
 
     // Integer overflow in e_shoff rejected cleanly
     let mut overflow_shoff = valid.clone();

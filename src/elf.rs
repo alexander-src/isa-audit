@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::isa::TargetArch;
+
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const EM_X86_64: u16 = 62;
+const EM_AARCH64: u16 = 183;
 
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
@@ -66,7 +69,7 @@ impl fmt::Display for ElfError {
             ElfError::UnsupportedMachine(m) => {
                 write!(
                     f,
-                    "unsupported ELF machine {m} (only x86-64 / EM_X86_64=62 supported)"
+                    "unsupported ELF machine {m} (only x86-64 / EM_X86_64=62 and aarch64 / EM_AARCH64=183 supported)"
                 )
             }
             ElfError::InvalidSectionTable(msg) => write!(f, "invalid ELF section table: {msg}"),
@@ -98,9 +101,10 @@ pub struct SymbolSpan {
     pub is_ifunc: bool,
 }
 
-/// Parsed view over an x86-64 ELF64 binary.
+/// Parsed view over an x86-64 or AArch64 ELF64 binary.
 #[derive(Debug)]
 pub struct ElfBinary<'a> {
+    pub arch: TargetArch,
     pub elf_type: u16,
     pub entry_point: u64,
     pub exec_sections: Vec<ExecSection<'a>>,
@@ -234,9 +238,11 @@ impl<'a> ElfBinary<'a> {
 
         let elf_type = read_u16_le(data, 16, "e_type")?;
         let machine = read_u16_le(data, 18, "e_machine")?;
-        if machine != EM_X86_64 {
-            return Err(ElfError::UnsupportedMachine(machine));
-        }
+        let arch = match machine {
+            EM_X86_64 => TargetArch::X86_64,
+            EM_AARCH64 => TargetArch::AArch64,
+            other => return Err(ElfError::UnsupportedMachine(other)),
+        };
 
         let entry_point = read_u64_le(data, 24, "e_entry")?;
         let e_phoff = read_u64_le(data, 32, "e_phoff")?;
@@ -251,6 +257,7 @@ impl<'a> ElfBinary<'a> {
         if e_shoff == 0 {
             let exec_sections = parse_pt_load_exec_segments(data, e_phoff, e_phentsize, e_phnum)?;
             return Ok(ElfBinary {
+                arch,
                 elf_type,
                 entry_point,
                 exec_sections,
@@ -487,6 +494,7 @@ impl<'a> ElfBinary<'a> {
         });
 
         Ok(ElfBinary {
+            arch,
             elf_type,
             entry_point,
             exec_sections,
@@ -573,6 +581,7 @@ mod tests {
             }
         });
         ElfBinary {
+            arch: TargetArch::X86_64,
             elf_type: 2,
             entry_point: 0x401000,
             exec_sections: Vec::new(),

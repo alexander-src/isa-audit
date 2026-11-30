@@ -904,14 +904,14 @@ fn build_ar_with_member(member_name: &str, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_aarch64_elf_stub() -> Vec<u8> {
+fn build_riscv64_elf_stub() -> Vec<u8> {
     let mut buf = vec![0u8; 64];
     buf[0..4].copy_from_slice(b"\x7fELF");
     buf[4] = 2; // ELFCLASS64
     buf[5] = 1; // ELFDATA2LSB
     buf[6] = 1;
     buf[16..18].copy_from_slice(&2u16.to_le_bytes());
-    buf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    buf[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
     buf
 }
 
@@ -933,13 +933,13 @@ fn cli_recursive_directory_scan_and_check_across_all_five_formats() {
     let top_elf = root.join("a_avx.elf");
     let top_ar = root.join("b_fma.a");
     let notes_txt = root.join("notes.txt");
-    let arm64_elf = root.join("arm64.elf");
+    let riscv_elf = root.join("riscv64.elf");
     let deep_elf = nested.join("c_base.elf");
 
     fs::write(&top_elf, &avx_elf).unwrap();
     fs::write(&top_ar, build_ar_with_member("fma.o", &fma_elf)).unwrap();
     fs::write(&notes_txt, b"not an elf binary\n").unwrap();
-    fs::write(&arm64_elf, build_aarch64_elf_stub()).unwrap();
+    fs::write(&riscv_elf, build_riscv64_elf_stub()).unwrap();
     fs::write(&deep_elf, &base_elf).unwrap();
 
     #[cfg(unix)]
@@ -1967,6 +1967,193 @@ ignore_ifunc = true
     assert!(fast_j.contains("\"files_failed\": 1"));
     assert!(fast_j.contains("01_bad.elf"));
     assert!(!fast_j.contains("02_bad.elf"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn build_aarch64_elf_with_symbols(text: &[u8], symbols: &[(&str, u64, u64)]) -> Vec<u8> {
+    let mut elf = build_elf_with_symbols(text, symbols);
+    elf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    elf
+}
+
+#[test]
+fn cli_aarch64_elf64_scan_check_diff_arch_mismatch_and_mixed_batch() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_aarch64_cli_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create aarch64 cli temp dir");
+
+    // 1. AArch64 baseline binary: nop + ret
+    let arm_base_bytes = [0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6];
+    let arm_base_path = dir.join("arm_base.elf");
+    fs::write(
+        &arm_base_path,
+        build_aarch64_elf_with_symbols(&arm_base_bytes, &[("base_fn", 0, 8)]),
+    )
+    .unwrap();
+
+    // 2. AArch64 Neoverse-V1 binary: ldadd (LSE) in atomic_fn + sve add (SVE) in vec_fn + ret
+    let mut arm_v1_code = Vec::new();
+    arm_v1_code.extend_from_slice(&[0x41, 0x00, 0x20, 0xb8]); // ldadd w0, w1, [x2]
+    arm_v1_code.extend_from_slice(&[0x20, 0x00, 0xa2, 0x04]); // add z0.s, z1.s, z2.s (SVE)
+    arm_v1_code.extend_from_slice(&[0xc0, 0x03, 0x5f, 0xd6]); // ret
+    let arm_v1_path = dir.join("arm_v1.elf");
+    fs::write(
+        &arm_v1_path,
+        build_aarch64_elf_with_symbols(&arm_v1_code, &[("atomic_fn", 0, 4), ("vec_fn", 4, 8)]),
+    )
+    .unwrap();
+
+    // 3. AArch64 SVE2 binary: sve2 addp + ret
+    let arm_sve2_code = [0x20, 0xa0, 0x91, 0x44, 0xc0, 0x03, 0x5f, 0xd6];
+    let arm_sve2_path = dir.join("arm_sve2.elf");
+    fs::write(
+        &arm_sve2_path,
+        build_aarch64_elf_with_symbols(&arm_sve2_code, &[("sve2_fn", 0, 8)]),
+    )
+    .unwrap();
+
+    // Scan AArch64 binary in text, json, markdown with --by-symbol
+    let scan_json = Command::new(bin)
+        .args([
+            "scan",
+            arm_v1_path.to_str().unwrap(),
+            "--by-symbol",
+            "--format=json",
+        ])
+        .output()
+        .expect("run aarch64 scan json");
+    assert_eq!(scan_json.status.code(), Some(0));
+    let sj = String::from_utf8_lossy(&scan_json.stdout);
+    validate_rfc8259_json(&sj).expect("aarch64 scan JSON valid");
+    assert!(sj.contains("\"arch\": \"aarch64\""));
+    assert!(sj.contains("\"min_profile\": \"neoverse-v1\""));
+    assert!(sj.contains("\"arm-lse\": 1"));
+    assert!(sj.contains("\"arm-sve\": 1"));
+    assert!(sj.contains("\"symbol\": \"vec_fn\""));
+    assert!(sj.contains("\"symbol\": \"atomic_fn\""));
+
+    let scan_txt = Command::new(bin)
+        .args(["scan", arm_v1_path.to_str().unwrap()])
+        .output()
+        .expect("run aarch64 scan text");
+    assert_eq!(scan_txt.status.code(), Some(0));
+    let st = String::from_utf8_lossy(&scan_txt.stdout);
+    assert!(st.contains("arch          : aarch64"));
+    assert!(st.contains("min-profile   : neoverse-v1"));
+
+    // Check against armv8.0-a fails on LSE + SVE (exit 1)
+    let fail_v80 = Command::new(bin)
+        .args([
+            "check",
+            arm_v1_path.to_str().unwrap(),
+            "--target=armv8.0-a",
+            "--format=sarif",
+        ])
+        .output()
+        .expect("run aarch64 check armv8.0-a");
+    assert_eq!(fail_v80.status.code(), Some(1));
+    let sarif = String::from_utf8_lossy(&fail_v80.stdout);
+    validate_rfc8259_json(&sarif).expect("aarch64 SARIF valid");
+    assert!(sarif.contains("\"id\": \"isa-audit/forbidden-arm-lse\""));
+    assert!(sarif.contains("\"id\": \"isa-audit/forbidden-arm-sve\""));
+
+    // Check against neoverse-v1 (and graviton3 alias) passes (exit 0)
+    for target in ["neoverse-v1", "graviton3"] {
+        let pass_v1 = Command::new(bin)
+            .args(["check", arm_v1_path.to_str().unwrap(), "--target", target])
+            .output()
+            .expect("run aarch64 check neoverse-v1");
+        assert_eq!(
+            pass_v1.status.code(),
+            Some(0),
+            "target {target} stderr: {}",
+            String::from_utf8_lossy(&pass_v1.stderr)
+        );
+    }
+
+    // Arch-mismatch guard: AArch64 binary with x86-64 target -> exit 2!
+    let mismatch1 = Command::new(bin)
+        .args(["check", arm_v1_path.to_str().unwrap(), "--target=x86-64-v3"])
+        .output()
+        .expect("run arch mismatch aarch64 vs x86-64-v3");
+    assert_eq!(mismatch1.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&mismatch1.stderr).contains("architecture mismatch"));
+
+    // Arch-mismatch guard: AArch64 binary with --forbid avx2 -> exit 2!
+    let mismatch2 = Command::new(bin)
+        .args(["check", arm_v1_path.to_str().unwrap(), "--forbid=avx2"])
+        .output()
+        .expect("run arch mismatch aarch64 vs --forbid avx2");
+    assert_eq!(mismatch2.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&mismatch2.stderr).contains("architecture mismatch"));
+
+    // Arch-mismatch guard: x86-64 binary with --target neoverse-v2 (empty forbidden set!) -> exit 2!
+    let x86_path = dir.join("x86_ok.elf");
+    fs::write(&x86_path, build_minimal_elf(&[0x90, 0xc3])).unwrap();
+    let mismatch3 = Command::new(bin)
+        .args(["check", x86_path.to_str().unwrap(), "--target=neoverse-v2"])
+        .output()
+        .expect("run arch mismatch x86-64 vs neoverse-v2");
+    assert_eq!(mismatch3.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&mismatch3.stderr).contains("architecture mismatch"));
+
+    // Diff between arm_base and arm_sve2 detects arm-sve2 regression (exit 1)
+    let diff = Command::new(bin)
+        .args([
+            "diff",
+            arm_base_path.to_str().unwrap(),
+            arm_sve2_path.to_str().unwrap(),
+            "--fail-on-regression",
+            "--format=json",
+        ])
+        .output()
+        .expect("run aarch64 diff");
+    assert_eq!(diff.status.code(), Some(1));
+    let dj = String::from_utf8_lossy(&diff.stdout);
+    validate_rfc8259_json(&dj).expect("aarch64 diff JSON valid");
+    assert!(dj.contains("\"before_min_profile\": \"armv8.0-a\""));
+    assert!(dj.contains("\"after_min_profile\": \"neoverse-v2\""));
+    assert!(dj.contains("\"arm-sve2\""));
+
+    // Recursive scan of a mixed x86-64 + AArch64 directory audits both architectures cleanly
+    let mixed_dir = dir.join("mixed");
+    fs::create_dir_all(&mixed_dir).unwrap();
+    fs::write(
+        mixed_dir.join("a_x86.elf"),
+        build_minimal_elf(&[0x90, 0xc3]),
+    )
+    .unwrap();
+    fs::write(
+        mixed_dir.join("b_arm.elf"),
+        build_aarch64_elf_with_symbols(&arm_v1_code, &[("vec_fn", 0, 12)]),
+    )
+    .unwrap();
+    let mixed_scan = Command::new(bin)
+        .args(["scan", "-r", mixed_dir.to_str().unwrap(), "--format=json"])
+        .output()
+        .expect("run mixed-arch recursive scan");
+    assert_eq!(mixed_scan.status.code(), Some(0));
+    let mj = String::from_utf8_lossy(&mixed_scan.stdout);
+    validate_rfc8259_json(&mj).expect("mixed-arch batch JSON valid");
+    assert!(mj.contains("\"arch\": \"mixed\""));
+    assert!(mj.contains("\"files_scanned\": 2"));
+    assert!(mj.contains("\"arch\": \"x86-64\""));
+    assert!(mj.contains("\"arch\": \"aarch64\""));
+
+    // `profiles` lists both x86-64 and aarch64 profiles cleanly across text, json, and markdown
+    let prof_json = Command::new(bin)
+        .args(["profiles", "--format=json"])
+        .output()
+        .expect("run profiles json");
+    assert_eq!(prof_json.status.code(), Some(0));
+    let pfj = String::from_utf8_lossy(&prof_json.stdout);
+    validate_rfc8259_json(&pfj).expect("profiles JSON valid");
+    assert!(pfj.contains("\"arch\": \"x86-64\""));
+    assert!(pfj.contains("\"arch\": \"aarch64\""));
+    assert!(pfj.contains("\"id\": \"neoverse-v2\""));
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -2,7 +2,38 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-/// x86-64 CPU ISA extensions tracked by `isa-audit`.
+/// Supported ELF64 target architectures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TargetArch {
+    X86_64,
+    AArch64,
+}
+
+impl TargetArch {
+    /// Canonical lowercase architecture name (`"x86-64"` or `"aarch64"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TargetArch::X86_64 => "x86-64",
+            TargetArch::AArch64 => "aarch64",
+        }
+    }
+
+    /// Returns the baseline ISA feature for this architecture.
+    pub const fn baseline_feature(self) -> IsaFeature {
+        match self {
+            TargetArch::X86_64 => IsaFeature::Baseline,
+            TargetArch::AArch64 => IsaFeature::Armv8Base,
+        }
+    }
+}
+
+impl fmt::Display for TargetArch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// CPU ISA extensions tracked by `isa-audit` across x86-64 and AArch64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IsaFeature {
     Baseline,
@@ -49,10 +80,27 @@ pub enum IsaFeature {
     Avx512Ifma,
     Avx512Bf16,
     Avx512Fp16,
+    Armv8Base,
+    ArmCrc32,
+    ArmLse,
+    ArmRdm,
+    ArmAes,
+    ArmPmull,
+    ArmSha2,
+    ArmSha3,
+    ArmFp16,
+    ArmDotprod,
+    ArmRcpc,
+    ArmPauth,
+    ArmBti,
+    ArmBf16,
+    ArmI8mm,
+    ArmSve,
+    ArmSve2,
 }
 
 impl IsaFeature {
-    /// All ISA features including `Baseline`, in canonical index order.
+    /// All ISA features including baseline variants, in canonical index order.
     pub const ALL: &'static [IsaFeature] = &[
         IsaFeature::Baseline,
         IsaFeature::Sse3,
@@ -98,12 +146,29 @@ impl IsaFeature {
         IsaFeature::Avx512Ifma,
         IsaFeature::Avx512Bf16,
         IsaFeature::Avx512Fp16,
+        IsaFeature::Armv8Base,
+        IsaFeature::ArmCrc32,
+        IsaFeature::ArmLse,
+        IsaFeature::ArmRdm,
+        IsaFeature::ArmAes,
+        IsaFeature::ArmPmull,
+        IsaFeature::ArmSha2,
+        IsaFeature::ArmSha3,
+        IsaFeature::ArmFp16,
+        IsaFeature::ArmDotprod,
+        IsaFeature::ArmRcpc,
+        IsaFeature::ArmPauth,
+        IsaFeature::ArmBti,
+        IsaFeature::ArmBf16,
+        IsaFeature::ArmI8mm,
+        IsaFeature::ArmSve,
+        IsaFeature::ArmSve2,
     ];
 
-    /// Total number of `IsaFeature` variants (including `Baseline`).
+    /// Total number of `IsaFeature` variants (including baselines).
     pub const COUNT: usize = Self::ALL.len();
 
-    /// All non-baseline features in canonical display order.
+    /// All non-baseline features across x86-64 and AArch64 in canonical display order.
     pub const ALL_EXTENSIONS: &'static [IsaFeature] = &[
         IsaFeature::Sse3,
         IsaFeature::Ssse3,
@@ -148,9 +213,56 @@ impl IsaFeature {
         IsaFeature::Avx512Ifma,
         IsaFeature::Avx512Bf16,
         IsaFeature::Avx512Fp16,
+        IsaFeature::ArmCrc32,
+        IsaFeature::ArmLse,
+        IsaFeature::ArmRdm,
+        IsaFeature::ArmAes,
+        IsaFeature::ArmPmull,
+        IsaFeature::ArmSha2,
+        IsaFeature::ArmSha3,
+        IsaFeature::ArmFp16,
+        IsaFeature::ArmDotprod,
+        IsaFeature::ArmRcpc,
+        IsaFeature::ArmPauth,
+        IsaFeature::ArmBti,
+        IsaFeature::ArmBf16,
+        IsaFeature::ArmI8mm,
+        IsaFeature::ArmSve,
+        IsaFeature::ArmSve2,
     ];
 
-    /// Bijective index in `0..Self::COUNT` for dense array counting and `u64` bitmasks.
+    /// Target architecture that defines this ISA feature.
+    #[inline]
+    pub const fn arch(self) -> TargetArch {
+        match self {
+            IsaFeature::Armv8Base
+            | IsaFeature::ArmCrc32
+            | IsaFeature::ArmLse
+            | IsaFeature::ArmRdm
+            | IsaFeature::ArmAes
+            | IsaFeature::ArmPmull
+            | IsaFeature::ArmSha2
+            | IsaFeature::ArmSha3
+            | IsaFeature::ArmFp16
+            | IsaFeature::ArmDotprod
+            | IsaFeature::ArmRcpc
+            | IsaFeature::ArmPauth
+            | IsaFeature::ArmBti
+            | IsaFeature::ArmBf16
+            | IsaFeature::ArmI8mm
+            | IsaFeature::ArmSve
+            | IsaFeature::ArmSve2 => TargetArch::AArch64,
+            _ => TargetArch::X86_64,
+        }
+    }
+
+    /// Returns true if this feature represents an architecture baseline (`Baseline` or `Armv8Base`).
+    #[inline]
+    pub const fn is_baseline(self) -> bool {
+        matches!(self, IsaFeature::Baseline | IsaFeature::Armv8Base)
+    }
+
+    /// Bijective index in `0..Self::COUNT` for dense array counting and `u128` bitmasks.
     #[inline]
     pub const fn index(self) -> usize {
         match self {
@@ -198,6 +310,23 @@ impl IsaFeature {
             IsaFeature::Avx512Ifma => 41,
             IsaFeature::Avx512Bf16 => 42,
             IsaFeature::Avx512Fp16 => 43,
+            IsaFeature::Armv8Base => 44,
+            IsaFeature::ArmCrc32 => 45,
+            IsaFeature::ArmLse => 46,
+            IsaFeature::ArmRdm => 47,
+            IsaFeature::ArmAes => 48,
+            IsaFeature::ArmPmull => 49,
+            IsaFeature::ArmSha2 => 50,
+            IsaFeature::ArmSha3 => 51,
+            IsaFeature::ArmFp16 => 52,
+            IsaFeature::ArmDotprod => 53,
+            IsaFeature::ArmRcpc => 54,
+            IsaFeature::ArmPauth => 55,
+            IsaFeature::ArmBti => 56,
+            IsaFeature::ArmBf16 => 57,
+            IsaFeature::ArmI8mm => 58,
+            IsaFeature::ArmSve => 59,
+            IsaFeature::ArmSve2 => 60,
         }
     }
 
@@ -248,6 +377,23 @@ impl IsaFeature {
             IsaFeature::Avx512Ifma => "avx512ifma",
             IsaFeature::Avx512Bf16 => "avx512bf16",
             IsaFeature::Avx512Fp16 => "avx512fp16",
+            IsaFeature::Armv8Base => "armv8-base",
+            IsaFeature::ArmCrc32 => "arm-crc32",
+            IsaFeature::ArmLse => "arm-lse",
+            IsaFeature::ArmRdm => "arm-rdm",
+            IsaFeature::ArmAes => "arm-aes",
+            IsaFeature::ArmPmull => "arm-pmull",
+            IsaFeature::ArmSha2 => "arm-sha2",
+            IsaFeature::ArmSha3 => "arm-sha3",
+            IsaFeature::ArmFp16 => "arm-fp16",
+            IsaFeature::ArmDotprod => "arm-dotprod",
+            IsaFeature::ArmRcpc => "arm-rcpc",
+            IsaFeature::ArmPauth => "arm-pauth",
+            IsaFeature::ArmBti => "arm-bti",
+            IsaFeature::ArmBf16 => "arm-bf16",
+            IsaFeature::ArmI8mm => "arm-i8mm",
+            IsaFeature::ArmSve => "arm-sve",
+            IsaFeature::ArmSve2 => "arm-sve2",
         }
     }
 
@@ -298,6 +444,23 @@ impl IsaFeature {
             IsaFeature::Avx512Ifma => "AVX-512IFMA",
             IsaFeature::Avx512Bf16 => "AVX-512BF16",
             IsaFeature::Avx512Fp16 => "AVX-512FP16",
+            IsaFeature::Armv8Base => "ARMv8.0-A (Base/NEON)",
+            IsaFeature::ArmCrc32 => "ARM-CRC32",
+            IsaFeature::ArmLse => "ARM-LSE",
+            IsaFeature::ArmRdm => "ARM-RDM",
+            IsaFeature::ArmAes => "ARM-AES",
+            IsaFeature::ArmPmull => "ARM-PMULL",
+            IsaFeature::ArmSha2 => "ARM-SHA2",
+            IsaFeature::ArmSha3 => "ARM-SHA3",
+            IsaFeature::ArmFp16 => "ARM-FP16",
+            IsaFeature::ArmDotprod => "ARM-DOTPROD",
+            IsaFeature::ArmRcpc => "ARM-RCPC",
+            IsaFeature::ArmPauth => "ARM-PAUTH",
+            IsaFeature::ArmBti => "ARM-BTI",
+            IsaFeature::ArmBf16 => "ARM-BF16",
+            IsaFeature::ArmI8mm => "ARM-I8MM",
+            IsaFeature::ArmSve => "ARM-SVE",
+            IsaFeature::ArmSve2 => "ARM-SVE2",
         }
     }
 
@@ -393,6 +556,23 @@ impl FromStr for IsaFeature {
             "avx512fp16" | "avx-512fp16" | "avx512-fp16" | "avx512_fp16" => {
                 Ok(IsaFeature::Avx512Fp16)
             }
+            "armv8-base" | "armv8_base" | "armv8-a-base" => Ok(IsaFeature::Armv8Base),
+            "arm-crc32" | "arm_crc32" | "crc32" => Ok(IsaFeature::ArmCrc32),
+            "arm-lse" | "arm_lse" | "lse" => Ok(IsaFeature::ArmLse),
+            "arm-rdm" | "arm_rdm" | "rdm" => Ok(IsaFeature::ArmRdm),
+            "arm-aes" | "arm_aes" => Ok(IsaFeature::ArmAes),
+            "arm-pmull" | "arm_pmull" | "pmull" => Ok(IsaFeature::ArmPmull),
+            "arm-sha2" | "arm_sha2" | "sha2" => Ok(IsaFeature::ArmSha2),
+            "arm-sha3" | "arm_sha3" | "sha3" => Ok(IsaFeature::ArmSha3),
+            "arm-fp16" | "arm_fp16" | "fp16" => Ok(IsaFeature::ArmFp16),
+            "arm-dotprod" | "arm_dotprod" | "dotprod" => Ok(IsaFeature::ArmDotprod),
+            "arm-rcpc" | "arm_rcpc" | "rcpc" => Ok(IsaFeature::ArmRcpc),
+            "arm-pauth" | "arm_pauth" | "pauth" => Ok(IsaFeature::ArmPauth),
+            "arm-bti" | "arm_bti" | "bti" => Ok(IsaFeature::ArmBti),
+            "arm-bf16" | "arm_bf16" | "bf16" => Ok(IsaFeature::ArmBf16),
+            "arm-i8mm" | "arm_i8mm" | "i8mm" => Ok(IsaFeature::ArmI8mm),
+            "arm-sve" | "arm_sve" | "sve" => Ok(IsaFeature::ArmSve),
+            "arm-sve2" | "arm_sve2" | "sve2" => Ok(IsaFeature::ArmSve2),
             other => Err(format!("unknown ISA feature '{other}'")),
         }
     }
@@ -433,7 +613,7 @@ pub fn parse_feature_list(spec: &str) -> Result<BTreeSet<IsaFeature>, String> {
     Ok(set)
 }
 
-/// Standard x86-64 microarchitecture compatibility profiles.
+/// Standard x86-64 and AArch64 microarchitecture compatibility profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetProfile {
     X86_64V1,
@@ -445,11 +625,17 @@ pub enum TargetProfile {
     Zen4,
     Zen5,
     SapphireRapids,
+    Armv80A,
+    Armv81A,
+    Armv82A,
+    Armv84A,
+    NeoverseV1,
+    NeoverseV2,
 }
 
 impl TargetProfile {
-    /// All built-in target profiles in ascending capability order.
-    pub const ALL: &'static [TargetProfile] = &[
+    /// All built-in x86-64 target profiles in ascending capability order.
+    pub const X86_64_ALL: &'static [TargetProfile] = &[
         TargetProfile::X86_64V1,
         TargetProfile::X86_64V2,
         TargetProfile::AvxNoFma,
@@ -460,6 +646,56 @@ impl TargetProfile {
         TargetProfile::Zen5,
         TargetProfile::SapphireRapids,
     ];
+
+    /// All built-in AArch64 target profiles in ascending capability order.
+    pub const AARCH64_ALL: &'static [TargetProfile] = &[
+        TargetProfile::Armv80A,
+        TargetProfile::Armv81A,
+        TargetProfile::Armv82A,
+        TargetProfile::Armv84A,
+        TargetProfile::NeoverseV1,
+        TargetProfile::NeoverseV2,
+    ];
+
+    /// All built-in target profiles (x86-64 profiles followed by AArch64 profiles).
+    pub const ALL: &'static [TargetProfile] = &[
+        TargetProfile::X86_64V1,
+        TargetProfile::X86_64V2,
+        TargetProfile::AvxNoFma,
+        TargetProfile::X86_64V3,
+        TargetProfile::X86_64V4,
+        TargetProfile::Icelake,
+        TargetProfile::Zen4,
+        TargetProfile::Zen5,
+        TargetProfile::SapphireRapids,
+        TargetProfile::Armv80A,
+        TargetProfile::Armv81A,
+        TargetProfile::Armv82A,
+        TargetProfile::Armv84A,
+        TargetProfile::NeoverseV1,
+        TargetProfile::NeoverseV2,
+    ];
+
+    /// Returns the ascending profile list for `arch`.
+    pub const fn for_arch(arch: TargetArch) -> &'static [TargetProfile] {
+        match arch {
+            TargetArch::X86_64 => Self::X86_64_ALL,
+            TargetArch::AArch64 => Self::AARCH64_ALL,
+        }
+    }
+
+    /// Target architecture of this profile.
+    pub const fn arch(self) -> TargetArch {
+        match self {
+            TargetProfile::Armv80A
+            | TargetProfile::Armv81A
+            | TargetProfile::Armv82A
+            | TargetProfile::Armv84A
+            | TargetProfile::NeoverseV1
+            | TargetProfile::NeoverseV2 => TargetArch::AArch64,
+            _ => TargetArch::X86_64,
+        }
+    }
 
     pub const fn id(self) -> &'static str {
         match self {
@@ -472,6 +708,12 @@ impl TargetProfile {
             TargetProfile::Zen4 => "zen4",
             TargetProfile::Zen5 => "zen5",
             TargetProfile::SapphireRapids => "sapphirerapids",
+            TargetProfile::Armv80A => "armv8.0-a",
+            TargetProfile::Armv81A => "armv8.1-a",
+            TargetProfile::Armv82A => "armv8.2-a",
+            TargetProfile::Armv84A => "armv8.4-a",
+            TargetProfile::NeoverseV1 => "neoverse-v1",
+            TargetProfile::NeoverseV2 => "neoverse-v2",
         }
     }
 
@@ -487,6 +729,12 @@ impl TargetProfile {
             TargetProfile::Zen4 => &["genoa"],
             TargetProfile::Zen5 => &["turin"],
             TargetProfile::SapphireRapids => &["emeraldrapids"],
+            TargetProfile::Armv80A => &["armv8-a", "cortex-a53"],
+            TargetProfile::Armv81A => &[],
+            TargetProfile::Armv82A => &["neoverse-n1", "graviton2"],
+            TargetProfile::Armv84A => &[],
+            TargetProfile::NeoverseV1 => &["graviton3"],
+            TargetProfile::NeoverseV2 => &["graviton4"],
         }
     }
 
@@ -504,12 +752,61 @@ impl TargetProfile {
             TargetProfile::Zen4 => "icelake + AVX-512BF16",
             TargetProfile::Zen5 => "zen4 + AVX-VNNI",
             TargetProfile::SapphireRapids => "zen5 + AVX-512FP16",
+            TargetProfile::Armv80A => "Baseline ARMv8.0-A (NEON/FP)",
+            TargetProfile::Armv81A => "armv8.0-a + CRC32, LSE, RDM",
+            TargetProfile::Armv82A => "armv8.1-a + AES, PMULL, SHA2, FP16, DOTPROD, RCPC",
+            TargetProfile::Armv84A => "armv8.2-a + SHA3, PAUTH",
+            TargetProfile::NeoverseV1 => "armv8.4-a + BF16, I8MM, SVE",
+            TargetProfile::NeoverseV2 => "neoverse-v1 + BTI, SVE2",
         }
     }
 
     /// Returns the set of features permitted under this microarchitecture profile.
     pub fn allowed_features(self) -> BTreeSet<IsaFeature> {
         let mut s = BTreeSet::new();
+        if self.arch() == TargetArch::AArch64 {
+            s.insert(IsaFeature::Armv8Base);
+            if matches!(
+                self,
+                TargetProfile::Armv81A
+                    | TargetProfile::Armv82A
+                    | TargetProfile::Armv84A
+                    | TargetProfile::NeoverseV1
+                    | TargetProfile::NeoverseV2
+            ) {
+                s.extend([IsaFeature::ArmCrc32, IsaFeature::ArmLse, IsaFeature::ArmRdm]);
+            }
+            if matches!(
+                self,
+                TargetProfile::Armv82A
+                    | TargetProfile::Armv84A
+                    | TargetProfile::NeoverseV1
+                    | TargetProfile::NeoverseV2
+            ) {
+                s.extend([
+                    IsaFeature::ArmAes,
+                    IsaFeature::ArmPmull,
+                    IsaFeature::ArmSha2,
+                    IsaFeature::ArmFp16,
+                    IsaFeature::ArmDotprod,
+                    IsaFeature::ArmRcpc,
+                ]);
+            }
+            if matches!(
+                self,
+                TargetProfile::Armv84A | TargetProfile::NeoverseV1 | TargetProfile::NeoverseV2
+            ) {
+                s.extend([IsaFeature::ArmSha3, IsaFeature::ArmPauth]);
+            }
+            if matches!(self, TargetProfile::NeoverseV1 | TargetProfile::NeoverseV2) {
+                s.extend([IsaFeature::ArmBf16, IsaFeature::ArmI8mm, IsaFeature::ArmSve]);
+            }
+            if matches!(self, TargetProfile::NeoverseV2) {
+                s.extend([IsaFeature::ArmBti, IsaFeature::ArmSve2]);
+            }
+            return s;
+        }
+
         s.insert(IsaFeature::Baseline);
 
         if matches!(
@@ -621,13 +918,14 @@ impl TargetProfile {
         s
     }
 
-    /// Returns all features forbidden under this target profile.
+    /// Returns all same-architecture extensions forbidden under this target profile.
     pub fn forbidden_features(self) -> BTreeSet<IsaFeature> {
         let allowed = self.allowed_features();
+        let arch = self.arch();
         IsaFeature::ALL_EXTENSIONS
             .iter()
             .copied()
-            .filter(|f| !allowed.contains(f))
+            .filter(|f| f.arch() == arch && !allowed.contains(f))
             .collect()
     }
 }
@@ -648,16 +946,25 @@ impl FromStr for TargetProfile {
             "sapphirerapids" | "sapphire-rapids" | "emeraldrapids" | "emerald-rapids" => {
                 Ok(TargetProfile::SapphireRapids)
             }
+            "armv8.0-a" | "armv8-a" | "armv8a" | "cortex-a53" => Ok(TargetProfile::Armv80A),
+            "armv8.1-a" | "armv81a" => Ok(TargetProfile::Armv81A),
+            "armv8.2-a" | "armv82a" | "neoverse-n1" | "graviton2" => Ok(TargetProfile::Armv82A),
+            "armv8.4-a" | "armv84a" => Ok(TargetProfile::Armv84A),
+            "neoverse-v1" | "graviton3" => Ok(TargetProfile::NeoverseV1),
+            "neoverse-v2" | "graviton4" => Ok(TargetProfile::NeoverseV2),
             other => Err(format!(
-                "unknown target profile '{other}' (expected: x86-64-v1, x86-64-v2, avx-no-fma, x86-64-v3, x86-64-v4, icelake, zen4, zen5, sapphirerapids)"
+                "unknown target profile '{other}' (expected x86-64: x86-64-v1..v4, avx-no-fma, icelake, zen4, zen5, sapphirerapids; or aarch64: armv8.0-a, armv8.1-a, armv8.2-a, armv8.4-a, neoverse-v1, neoverse-v2)"
             )),
         }
     }
 }
 
-/// Infers the lowest built-in microarchitecture profile that supports every observed feature.
-pub fn infer_min_profile(observed: &BTreeSet<IsaFeature>) -> &'static str {
-    for &profile in TargetProfile::ALL {
+/// Infers the lowest built-in microarchitecture profile for `arch` supporting every observed feature.
+pub fn infer_min_profile_for_arch(
+    arch: TargetArch,
+    observed: &BTreeSet<IsaFeature>,
+) -> &'static str {
+    for &profile in TargetProfile::for_arch(arch) {
         let allowed = profile.allowed_features();
         if observed.iter().all(|f| allowed.contains(f)) {
             return profile.id();
@@ -666,15 +973,20 @@ pub fn infer_min_profile(observed: &BTreeSet<IsaFeature>) -> &'static str {
     "custom"
 }
 
-/// Ascending rank for profile tier sorting (`x86-64-v1` lowest, `custom` highest).
+/// Infers the lowest built-in x86-64 microarchitecture profile supporting every observed feature.
+pub fn infer_min_profile(observed: &BTreeSet<IsaFeature>) -> &'static str {
+    infer_min_profile_for_arch(TargetArch::X86_64, observed)
+}
+
+/// Ascending rank for profile tier sorting within an architecture (`custom`/`mixed` highest).
 pub(crate) fn profile_rank(profile: &str) -> u8 {
     match profile {
-        "x86-64-v1" => 0,
-        "x86-64-v2" => 1,
-        "avx-no-fma" => 2,
-        "x86-64-v3" => 3,
-        "x86-64-v4" => 4,
-        "icelake" => 5,
+        "x86-64-v1" | "armv8.0-a" => 0,
+        "x86-64-v2" | "armv8.1-a" => 1,
+        "avx-no-fma" | "armv8.2-a" => 2,
+        "x86-64-v3" | "armv8.4-a" => 3,
+        "x86-64-v4" | "neoverse-v1" => 4,
+        "icelake" | "neoverse-v2" => 5,
         "zen4" => 6,
         "zen5" => 7,
         "sapphirerapids" => 8,
@@ -688,10 +1000,10 @@ mod tests {
 
     #[test]
     fn profile_ordering_and_feature_membership() {
-        let profiles = TargetProfile::ALL;
-        assert_eq!(profiles.len(), 9);
+        let x86_profiles = TargetProfile::X86_64_ALL;
+        assert_eq!(x86_profiles.len(), 9);
         assert_eq!(
-            profiles.iter().map(|p| p.id()).collect::<Vec<_>>(),
+            x86_profiles.iter().map(|p| p.id()).collect::<Vec<_>>(),
             vec![
                 "x86-64-v1",
                 "x86-64-v2",
@@ -705,29 +1017,55 @@ mod tests {
             ]
         );
 
-        // Each standard profile is a strict superset of the previous one.
-        for pair in profiles.windows(2) {
-            let prev = pair[0].allowed_features();
-            let next = pair[1].allowed_features();
-            assert!(
-                prev.is_subset(&next) && prev.len() < next.len(),
-                "{} should be a strict subset of {}",
-                pair[0].id(),
-                pair[1].id()
-            );
+        let arm_profiles = TargetProfile::AARCH64_ALL;
+        assert_eq!(arm_profiles.len(), 6);
+        assert_eq!(
+            arm_profiles.iter().map(|p| p.id()).collect::<Vec<_>>(),
+            vec![
+                "armv8.0-a",
+                "armv8.1-a",
+                "armv8.2-a",
+                "armv8.4-a",
+                "neoverse-v1",
+                "neoverse-v2",
+            ]
+        );
+        assert_eq!(TargetProfile::ALL.len(), 15);
+
+        // Each profile list is strictly ascending within its architecture.
+        for group in [x86_profiles, arm_profiles] {
+            for pair in group.windows(2) {
+                let prev = pair[0].allowed_features();
+                let next = pair[1].allowed_features();
+                assert!(
+                    prev.is_subset(&next) && prev.len() < next.len(),
+                    "{} should be a strict subset of {}",
+                    pair[0].id(),
+                    pair[1].id()
+                );
+            }
         }
 
-        // Allowed and forbidden sets cleanly partition ALL_EXTENSIONS.
-        let all_ext: BTreeSet<IsaFeature> = IsaFeature::ALL_EXTENSIONS.iter().copied().collect();
-        for &p in profiles {
+        // Allowed and forbidden sets cleanly partition same-architecture extensions.
+        for &p in TargetProfile::ALL {
+            let arch = p.arch();
+            let base = arch.baseline_feature();
             let allowed = p.allowed_features();
             let forbidden = p.forbidden_features();
-            assert!(allowed.contains(&IsaFeature::Baseline));
-            assert!(!forbidden.contains(&IsaFeature::Baseline));
+            assert!(allowed.contains(&base));
+            assert!(!forbidden.contains(&base));
+            assert!(allowed.iter().all(|f| f.arch() == arch));
+            assert!(forbidden.iter().all(|f| f.arch() == arch));
             assert!(allowed.is_disjoint(&forbidden));
+            let arch_ext: BTreeSet<IsaFeature> = IsaFeature::ALL_EXTENSIONS
+                .iter()
+                .copied()
+                .filter(|f| f.arch() == arch)
+                .collect();
             let covered: BTreeSet<IsaFeature> = allowed.union(&forbidden).copied().collect();
-            assert!(all_ext.is_subset(&covered));
+            assert!(arch_ext.is_subset(&covered));
         }
+        assert!(TargetProfile::NeoverseV2.forbidden_features().is_empty());
 
         // psABI requirements: CMPXCHG16B in v2+, AVX-512CD in v4+.
         assert!(!TargetProfile::X86_64V1
@@ -989,6 +1327,54 @@ mod tests {
                 "{custom_ext} should infer custom"
             );
         }
+
+        // AArch64 profile inference
+        assert_eq!(
+            infer_min_profile_for_arch(TargetArch::AArch64, &BTreeSet::new()),
+            "armv8.0-a"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::AArch64,
+                &BTreeSet::from([IsaFeature::Armv8Base])
+            ),
+            "armv8.0-a"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::AArch64,
+                &BTreeSet::from([IsaFeature::ArmLse, IsaFeature::ArmCrc32])
+            ),
+            "armv8.1-a"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::AArch64,
+                &BTreeSet::from([IsaFeature::ArmDotprod, IsaFeature::ArmFp16])
+            ),
+            "armv8.2-a"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::AArch64,
+                &BTreeSet::from([IsaFeature::ArmSha3, IsaFeature::ArmPauth])
+            ),
+            "armv8.4-a"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::AArch64,
+                &BTreeSet::from([IsaFeature::ArmSve, IsaFeature::ArmBf16, IsaFeature::ArmI8mm])
+            ),
+            "neoverse-v1"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::AArch64,
+                &BTreeSet::from([IsaFeature::ArmBti, IsaFeature::ArmSve2])
+            ),
+            "neoverse-v2"
+        );
     }
 
     #[test]
@@ -1001,12 +1387,16 @@ mod tests {
     }
 
     #[test]
-    fn feature_count_all_and_index_are_bijective_within_u64() {
-        const _: () = assert!(IsaFeature::COUNT <= 64);
+    fn feature_count_all_and_index_are_bijective_within_u128() {
+        const _: () = assert!(IsaFeature::COUNT <= 128);
         assert_eq!(IsaFeature::ALL.len(), IsaFeature::COUNT);
-        assert_eq!(IsaFeature::ALL_EXTENSIONS.len() + 1, IsaFeature::COUNT);
+        assert_eq!(IsaFeature::ALL_EXTENSIONS.len() + 2, IsaFeature::COUNT);
         assert_eq!(IsaFeature::Baseline.index(), 0);
         assert_eq!(IsaFeature::ALL[0], IsaFeature::Baseline);
+        assert!(IsaFeature::Baseline.is_baseline());
+        assert!(IsaFeature::Armv8Base.is_baseline());
+        assert_eq!(IsaFeature::Baseline.arch(), TargetArch::X86_64);
+        assert_eq!(IsaFeature::Armv8Base.arch(), TargetArch::AArch64);
 
         let mut seen = [false; IsaFeature::COUNT];
         for (pos, &feat) in IsaFeature::ALL.iter().enumerate() {
@@ -1019,7 +1409,7 @@ mod tests {
         assert!(seen.iter().all(|&s| s));
 
         for &ext in IsaFeature::ALL_EXTENSIONS {
-            assert_ne!(ext.index(), 0);
+            assert!(!ext.is_baseline());
             assert_eq!(IsaFeature::ALL[ext.index()], ext);
         }
     }

@@ -8,6 +8,7 @@ const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const EM_X86_64: u16 = 62;
+const EM_AARCH64: u16 = 183;
 const SNIFF_BYTES: usize = 20;
 
 /// Options controlling target discovery across files and directories.
@@ -175,7 +176,7 @@ fn normalized_rel_path(root: &Path, path: &Path) -> String {
     normalize_glob_str(&rel.to_string_lossy())
 }
 
-/// Returns true if `header` begins with a little-endian x86-64 ELF64 header
+/// Returns true if `header` begins with a little-endian x86-64 or AArch64 ELF64 header
 /// or a Unix static/thin archive header (`!<arch>\n` / `!<thin>\n`).
 pub fn is_auditable_header(header: &[u8]) -> bool {
     if header.starts_with(ARCHIVE_MAGIC) || header.starts_with(THIN_ARCHIVE_MAGIC) {
@@ -187,7 +188,7 @@ pub fn is_auditable_header(header: &[u8]) -> bool {
         && header[5] == ELFDATA2LSB
     {
         let e_machine = u16::from_le_bytes([header[18], header[19]]);
-        return e_machine == EM_X86_64;
+        return matches!(e_machine, EM_X86_64 | EM_AARCH64);
     }
     false
 }
@@ -303,13 +304,14 @@ mod tests {
     }
 
     #[test]
-    fn sniffs_x86_64_elf64_and_archives_and_rejects_other_formats() {
+    fn sniffs_x86_64_aarch64_elf64_and_archives_and_rejects_other_formats() {
         assert!(is_auditable_header(&fake_elf_header(2, 1, 62)));
+        assert!(is_auditable_header(&fake_elf_header(2, 1, 183)));
         assert!(is_auditable_header(b"!<arch>\nrest"));
         assert!(is_auditable_header(b"!<thin>\nrest"));
 
-        // Reject AArch64 ELF64, ELF32 x86, big-endian ELF64, short buffers, and plain text.
-        assert!(!is_auditable_header(&fake_elf_header(2, 1, 183)));
+        // Reject RISC-V ELF64, ELF32 x86, big-endian ELF64, short buffers, and plain text.
+        assert!(!is_auditable_header(&fake_elf_header(2, 1, 243)));
         assert!(!is_auditable_header(&fake_elf_header(1, 1, 3)));
         assert!(!is_auditable_header(&fake_elf_header(2, 2, 62)));
         assert!(!is_auditable_header(b"\x7fELF\x02\x01"));
@@ -327,8 +329,9 @@ mod tests {
         let top_elf = root.join("b_top.elf");
         let top_ar = root.join("a_lib.a");
         let top_thin = root.join("c_thin.a");
+        let top_arm = root.join("d_arm64.elf");
         let top_txt = root.join("notes.txt");
-        let top_arm = root.join("arm64.elf");
+        let top_riscv = root.join("riscv64.elf");
         let top_elf32 = root.join("x86_32.elf");
         let nested_elf = sub.join("deep.elf");
         let nested_doc = sub.join("readme.md");
@@ -336,8 +339,9 @@ mod tests {
         fs::write(&top_elf, fake_elf_header(2, 1, 62)).unwrap();
         fs::write(&top_ar, b"!<arch>\n").unwrap();
         fs::write(&top_thin, b"!<thin>\n").unwrap();
-        fs::write(&top_txt, b"plain text file\n").unwrap();
         fs::write(&top_arm, fake_elf_header(2, 1, 183)).unwrap();
+        fs::write(&top_txt, b"plain text file\n").unwrap();
+        fs::write(&top_riscv, fake_elf_header(2, 1, 243)).unwrap();
         fs::write(&top_elf32, fake_elf_header(1, 1, 3)).unwrap();
         fs::write(&nested_elf, fake_elf_header(2, 1, 62)).unwrap();
         fs::write(&nested_doc, b"# docs\n").unwrap();
@@ -353,7 +357,12 @@ mod tests {
         .expect("flat discover");
         assert_eq!(
             flat.files,
-            vec![top_ar.clone(), top_elf.clone(), top_thin.clone()]
+            vec![
+                top_ar.clone(),
+                top_elf.clone(),
+                top_thin.clone(),
+                top_arm.clone()
+            ]
         );
         assert_eq!(flat.skipped_non_elf, 3);
         assert_eq!(flat.excluded, 0);
@@ -367,7 +376,10 @@ mod tests {
             },
         )
         .expect("recursive discover");
-        assert_eq!(deep.files, vec![top_ar, top_elf, top_thin, nested_elf]);
+        assert_eq!(
+            deep.files,
+            vec![top_ar, top_elf, top_thin, top_arm, nested_elf]
+        );
         assert_eq!(deep.skipped_non_elf, 4);
         assert_eq!(deep.excluded, 0);
 

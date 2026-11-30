@@ -4,10 +4,13 @@ use std::path::Path;
 
 use crate::archive::{is_archive, is_thin_archive, Archive, OwnedArchive};
 use crate::decoder::decode_one;
+use crate::decoder_aarch64::decode_one_aarch64;
 use crate::elf::{ElfBinary, ExecSection};
-use crate::isa::{infer_min_profile, parse_feature_list, profile_rank, IsaFeature};
+use crate::isa::{
+    infer_min_profile_for_arch, parse_feature_list, profile_rank, IsaFeature, TargetArch,
+};
 
-const _: () = assert!(IsaFeature::COUNT <= 64);
+const _: () = assert!(IsaFeature::COUNT <= 128);
 
 /// Matches `text` against a `*` (any sequence) and `?` (any single character) glob pattern.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
@@ -146,6 +149,8 @@ pub struct AuditOptions {
     pub allow_symbols: Vec<SymbolAllowRule>,
     /// When true, suppress policy violations inside `STT_GNU_IFUNC` symbols.
     pub ignore_ifunc: bool,
+    /// Optional architecture enforced by the active policy (e.g. from `--target`); mismatches error.
+    pub expected_arch: Option<TargetArch>,
 }
 
 impl Default for AuditOptions {
@@ -157,6 +162,7 @@ impl Default for AuditOptions {
             by_symbol: false,
             allow_symbols: Vec::new(),
             ignore_ifunc: false,
+            expected_arch: None,
         }
     }
 }
@@ -195,10 +201,11 @@ pub struct SymbolSummary {
     pub total_non_baseline: u64,
 }
 
-/// Complete result of auditing an x86-64 ELF64 binary or Unix `.a` static archive.
+/// Complete result of auditing an x86-64 or AArch64 ELF64 binary or Unix `.a` static archive.
 #[derive(Debug, Clone)]
 pub struct AuditReport {
     pub path: String,
+    pub arch: TargetArch,
     pub members_scanned: Vec<String>,
     pub sections_scanned: Vec<SectionSummary>,
     pub total_bytes_scanned: usize,
@@ -265,7 +272,7 @@ pub fn diff_reports(before: &AuditReport, after: &AuditReport) -> DiffReport {
         let before_count = before.feature_counts.get(&feature).copied().unwrap_or(0);
         let after_count = after.feature_counts.get(&feature).copied().unwrap_or(0);
         let delta = after_count as i64 - before_count as i64;
-        if feature != IsaFeature::Baseline {
+        if !feature.is_baseline() {
             if before_count == 0 && after_count > 0 {
                 added_features.insert(feature);
             } else if before_count > 0 && after_count == 0 {
@@ -322,7 +329,11 @@ impl ScanAccumulator {
         }
     }
 
-    fn finish_by_symbol(self, enabled: bool) -> (Self, Option<Vec<SymbolSummary>>) {
+    fn finish_by_symbol(
+        self,
+        arch: TargetArch,
+        enabled: bool,
+    ) -> (Self, Option<Vec<SymbolSummary>>) {
         if !enabled {
             return (self, None);
         }
@@ -332,7 +343,7 @@ impl ScanAccumulator {
             .map(|((member, section, symbol), counts)| {
                 let total_non_baseline = counts.values().sum();
                 let observed: BTreeSet<IsaFeature> = counts.keys().copied().collect();
-                let min_profile = infer_min_profile(&observed);
+                let min_profile = infer_min_profile_for_arch(arch, &observed);
                 SymbolSummary {
                     member: member.clone(),
                     symbol: symbol.clone(),
@@ -358,7 +369,27 @@ impl ScanAccumulator {
     }
 }
 
-/// Runs a full ISA audit over a parsed x86-64 ELF64 binary.
+fn ensure_arch_matches(path: &str, arch: TargetArch, opts: &AuditOptions) -> Result<(), String> {
+    if let Some(expected) = opts.expected_arch {
+        if expected != arch {
+            return Err(format!(
+                "architecture mismatch for '{path}': binary is {arch}, but policy targets {expected}"
+            ));
+        }
+    }
+    for &feat in &opts.forbidden {
+        if feat.arch() != arch {
+            return Err(format!(
+                "architecture mismatch for '{path}': binary is {arch}, but forbidden feature '{}' belongs to {}",
+                feat.id(),
+                feat.arch()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Runs a full ISA audit over a parsed x86-64 or AArch64 ELF64 binary.
 pub fn audit_binary(
     path: impl Into<String>,
     elf: &ElfBinary<'_>,
@@ -367,13 +398,14 @@ pub fn audit_binary(
     let mut acc = ScanAccumulator::new();
     scan_elf_into(None, elf, opts, &mut acc);
 
-    let (acc, by_symbol) = acc.finish_by_symbol(opts.by_symbol);
+    let (acc, by_symbol) = acc.finish_by_symbol(elf.arch, opts.by_symbol);
     let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
-    let min_profile = infer_min_profile(&observed);
+    let min_profile = infer_min_profile_for_arch(elf.arch, &observed);
     let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
 
     AuditReport {
         path: path.into(),
+        arch: elf.arch,
         members_scanned: Vec::new(),
         sections_scanned: acc.sections_scanned,
         total_bytes_scanned: acc.total_bytes_scanned,
@@ -413,7 +445,7 @@ fn ensure_section_filter_matched(
     Ok(())
 }
 
-/// Runs a full ISA audit across all ELF64 x86-64 object members in a Unix `.a` archive.
+/// Runs a full ISA audit across all ELF64 x86-64 or AArch64 object members in a Unix `.a` archive.
 pub fn audit_archive(
     path: impl Into<String>,
     archive: &Archive<'_>,
@@ -422,6 +454,7 @@ pub fn audit_archive(
     let path_str = path.into();
     let mut members_scanned = Vec::new();
     let mut available_sections = BTreeSet::new();
+    let mut archive_arch: Option<TargetArch> = None;
     let mut acc = ScanAccumulator::new();
 
     for member in &archive.members {
@@ -434,6 +467,17 @@ pub fn audit_archive(
                 member.name
             )
         })?;
+        ensure_arch_matches(&path_str, elf.arch, opts)?;
+        if let Some(prev) = archive_arch {
+            if prev != elf.arch {
+                return Err(format!(
+                    "mixed architectures in archive '{path_str}': found both {prev} and {} (member '{}')",
+                    elf.arch, member.name
+                ));
+            }
+        } else {
+            archive_arch = Some(elf.arch);
+        }
         for sec in &elf.exec_sections {
             available_sections.insert(sec.name.clone());
         }
@@ -443,13 +487,17 @@ pub fn audit_archive(
 
     ensure_section_filter_matched(&path_str, opts, &acc.sections_scanned, &available_sections)?;
 
-    let (acc, by_symbol) = acc.finish_by_symbol(opts.by_symbol);
+    let resolved_arch = archive_arch
+        .or(opts.expected_arch)
+        .unwrap_or(TargetArch::X86_64);
+    let (acc, by_symbol) = acc.finish_by_symbol(resolved_arch, opts.by_symbol);
     let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
-    let min_profile = infer_min_profile(&observed);
+    let min_profile = infer_min_profile_for_arch(resolved_arch, &observed);
     let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
 
     Ok(AuditReport {
         path: path_str,
+        arch: resolved_arch,
         members_scanned,
         sections_scanned: acc.sections_scanned,
         total_bytes_scanned: acc.total_bytes_scanned,
@@ -480,6 +528,7 @@ pub fn audit_input(
     } else {
         let elf =
             ElfBinary::parse(raw).map_err(|e| format!("failed to parse ELF '{path_str}': {e}"))?;
+        ensure_arch_matches(&path_str, elf.arch, opts)?;
         let report = audit_binary(path_str.clone(), &elf, opts);
         let available_sections: BTreeSet<String> =
             elf.exec_sections.iter().map(|s| s.name.clone()).collect();
@@ -512,20 +561,20 @@ pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditRe
     }
 }
 
-fn build_forbidden_mask(forbidden: &BTreeSet<IsaFeature>) -> u64 {
-    let mut mask = 0u64;
+fn build_forbidden_mask(forbidden: &BTreeSet<IsaFeature>) -> u128 {
+    let mut mask = 0u128;
     for &feat in forbidden {
-        mask |= 1u64 << feat.index();
+        mask |= 1u128 << feat.index();
     }
     mask
 }
 
-fn compile_allow_rules(rules: &[SymbolAllowRule]) -> Vec<(&str, u64)> {
+fn compile_allow_rules(rules: &[SymbolAllowRule]) -> Vec<(&str, u128)> {
     rules
         .iter()
         .map(|rule| {
             let mask = match &rule.features {
-                None => u64::MAX,
+                None => u128::MAX,
                 Some(feats) => build_forbidden_mask(feats),
             };
             (rule.pattern.as_str(), mask)
@@ -537,21 +586,21 @@ fn compute_symbol_suppression_mask(
     elf: &ElfBinary<'_>,
     sym_idx: Option<usize>,
     ignore_ifunc: bool,
-    compiled_rules: &[(&str, u64)],
-) -> u64 {
+    compiled_rules: &[(&str, u128)],
+) -> u128 {
     let idx = match sym_idx {
         Some(i) => i,
         None => return 0,
     };
     let sym = &elf.symbols[idx];
     if ignore_ifunc && sym.is_ifunc {
-        return u64::MAX;
+        return u128::MAX;
     }
-    let mut mask = 0u64;
+    let mut mask = 0u128;
     for &(pattern, rule_mask) in compiled_rules {
         if glob_match(pattern, &sym.name) {
             mask |= rule_mask;
-            if mask == u64::MAX {
+            if mask == u128::MAX {
                 break;
             }
         }
@@ -600,8 +649,8 @@ fn scan_section(
     elf: &ElfBinary<'_>,
     sec: &ExecSection<'_>,
     opts: &AuditOptions,
-    forbidden_mask: u64,
-    compiled_rules: &[(&str, u64)],
+    forbidden_mask: u128,
+    compiled_rules: &[(&str, u128)],
     has_suppression: bool,
     acc: &mut ScanAccumulator,
 ) -> SectionSummary {
@@ -638,14 +687,17 @@ fn scan_section(
     let mut sec_invalid = 0u64;
     let mut local_counts = [0u64; IsaFeature::COUNT];
     let mut local_sym_counts: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]> = BTreeMap::new();
-    let mut sym_cache: (u64, u64, Option<usize>, u64) = (0, 0, None, 0);
-    let baseline_idx = IsaFeature::Baseline.index();
+    let mut sym_cache: (u64, u64, Option<usize>, u128) = (0, 0, None, 0);
+    let baseline_idx = elf.arch.baseline_feature().index();
 
     for window in boundaries.windows(2) {
         let (range_start, range_end) = (window[0], window[1]);
         let mut pos = range_start;
         while pos < range_end {
-            let insn = decode_one(&sec.bytes[pos..range_end]);
+            let insn = match elf.arch {
+                TargetArch::X86_64 => decode_one(&sec.bytes[pos..range_end]),
+                TargetArch::AArch64 => decode_one_aarch64(&sec.bytes[pos..range_end]),
+            };
             let step = (insn.len as usize).max(1);
             if insn.invalid {
                 sec_invalid += 1;
@@ -655,7 +707,7 @@ fn scan_section(
                 local_counts[feat_idx] += 1;
 
                 let track_sym = opts.by_symbol && feat_idx != baseline_idx;
-                let feat_bit = 1u64 << feat_idx;
+                let feat_bit = 1u128 << feat_idx;
                 let is_forbidden = (forbidden_mask & feat_bit) != 0;
 
                 if track_sym || is_forbidden {
@@ -768,7 +820,7 @@ mod tests {
         for &feat in IsaFeature::ALL {
             let set = BTreeSet::from([feat]);
             let mask = build_forbidden_mask(&set);
-            assert_eq!(mask, 1u64 << feat.index());
+            assert_eq!(mask, 1u128 << feat.index());
             assert_eq!(mask.count_ones(), 1);
         }
         let all: BTreeSet<IsaFeature> = IsaFeature::ALL.iter().copied().collect();
@@ -796,6 +848,7 @@ mod tests {
 
         let base: u64 = 0x401000;
         let elf = ElfBinary {
+            arch: TargetArch::X86_64,
             elf_type: 2,
             entry_point: base,
             exec_sections: vec![ExecSection {
@@ -903,6 +956,7 @@ mod tests {
 
         let base: u64 = 0x401000;
         let elf = ElfBinary {
+            arch: TargetArch::X86_64,
             elf_type: 2,
             entry_point: base,
             exec_sections: vec![ExecSection {
@@ -1011,6 +1065,7 @@ mod tests {
 
         let base: u64 = 0x401000;
         let elf = ElfBinary {
+            arch: TargetArch::X86_64,
             elf_type: 2,
             entry_point: base,
             exec_sections: vec![ExecSection {
