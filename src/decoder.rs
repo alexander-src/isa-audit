@@ -472,6 +472,53 @@ fn classify_vex(
                 return (IsaFeature::AvxVnni, name);
             }
 
+            // AVX-VNNI-INT8: VEX.{NP,F3,F2}.0F38.W0 50/51
+            if !w && matches!(pp, 0 | 2 | 3) && matches!(opcode, 0x50 | 0x51) {
+                let name = match (pp, opcode) {
+                    (0, 0x50) => "vpdpbuud",
+                    (0, 0x51) => "vpdpbuuds",
+                    (2, 0x50) => "vpdpbsud",
+                    (2, 0x51) => "vpdpbsuds",
+                    (3, 0x50) => "vpdpbssd",
+                    _ => "vpdpbssds",
+                };
+                return (IsaFeature::AvxVnniInt8, name);
+            }
+
+            // AVX-IFMA: VEX.66.0F38.W1 B4/B5 (vpmadd52luq / vpmadd52huq)
+            if pp == 1 && w && matches!(opcode, 0xB4 | 0xB5) {
+                let name = if opcode == 0xB4 {
+                    "vpmadd52luq"
+                } else {
+                    "vpmadd52huq"
+                };
+                return (IsaFeature::AvxIfma, name);
+            }
+
+            // AVX-NE-CONVERT: VEX.0F38.W0 72 (pp=2), B0 (pp=0..=3), B1 (pp=1|2)
+            if !w {
+                match (pp, opcode) {
+                    (2, 0x72) => return (IsaFeature::AvxNeConvert, "vcvtneps2bf16"),
+                    (0, 0xB0) => return (IsaFeature::AvxNeConvert, "vcvtneoph2ps"),
+                    (1, 0xB0) => return (IsaFeature::AvxNeConvert, "vcvtneeph2ps"),
+                    (2, 0xB0) => return (IsaFeature::AvxNeConvert, "vcvtneebf162ps"),
+                    (3, 0xB0) => return (IsaFeature::AvxNeConvert, "vcvtneobf162ps"),
+                    (1, 0xB1) => return (IsaFeature::AvxNeConvert, "vbcstnesh2ps"),
+                    (2, 0xB1) => return (IsaFeature::AvxNeConvert, "vbcstnebf162ps"),
+                    _ => {}
+                }
+            }
+
+            // SHA512: VEX.256.F2.0F38.W0 CB/CC/CD (vsha512rnds2 / vsha512msg1 / vsha512msg2)
+            if l_256 && pp == 3 && !w && matches!(opcode, 0xCB..=0xCD) {
+                let name = match opcode {
+                    0xCB => "vsha512rnds2",
+                    0xCC => "vsha512msg1",
+                    _ => "vsha512msg2",
+                };
+                return (IsaFeature::Sha512, name);
+            }
+
             // GFNI: VEX.66.0F38.W0 CF (vgf2p8mulb, 128-bit and 256-bit)
             if pp == 1 && !w && opcode == 0xCF {
                 return (IsaFeature::Gfni, "vgf2p8mulb");
@@ -728,7 +775,7 @@ fn classify_evex(p0: u8, p1: u8, p2: u8, opcode: u8, modrm: u8) -> (IsaFeature, 
                 opcode,
                 0x08 | 0x0A | 0x26 | 0x27 | 0x56 | 0x57 | 0x66 | 0x67 | 0xC2
             ))
-            || (pp == 2 && opcode == 0xC2))
+            || (pp == 2 && matches!(opcode, 0x0A | 0x27 | 0x57 | 0x67 | 0xC2)))
     {
         return (IsaFeature::Avx512Fp16, "avx512fp16");
     }
@@ -752,7 +799,20 @@ fn classify_evex(p0: u8, p1: u8, p2: u8, opcode: u8, modrm: u8) -> (IsaFeature, 
         }
     }
 
-    // Post-v4 AVX-512 extensions on EVEX map 2 (checked before Avx512Vl/Avx512F fallback)
+    // AVX-512VBMI2 (EVEX map 3): vpshld* / vpshrd*
+    if map == 3 && pp == 1 {
+        match (w, opcode) {
+            (true, 0x70) => return (IsaFeature::Avx512Vbmi2, "vpshldw"),
+            (false, 0x71) => return (IsaFeature::Avx512Vbmi2, "vpshldd"),
+            (true, 0x71) => return (IsaFeature::Avx512Vbmi2, "vpshldq"),
+            (true, 0x72) => return (IsaFeature::Avx512Vbmi2, "vpshrdw"),
+            (false, 0x73) => return (IsaFeature::Avx512Vbmi2, "vpshrdd"),
+            (true, 0x73) => return (IsaFeature::Avx512Vbmi2, "vpshrdq"),
+            _ => {}
+        }
+    }
+
+    // AVX-512CD and post-v4 AVX-512 extensions on EVEX map 2 (checked before Avx512Vl/Avx512F fallback)
     if map == 2 {
         if !w {
             match (pp, opcode) {
@@ -771,6 +831,8 @@ fn classify_evex(p0: u8, p1: u8, p2: u8, opcode: u8, modrm: u8) -> (IsaFeature, 
             }
         } else if pp == 1 {
             match opcode {
+                0x70 => return (IsaFeature::Avx512Vbmi2, "vpshldvw"),
+                0x72 => return (IsaFeature::Avx512Vbmi2, "vpshrdvw"),
                 0x83 => return (IsaFeature::Avx512Vbmi, "vpmultishiftqb"),
                 0xB4 => return (IsaFeature::Avx512Ifma, "vpmadd52luq"),
                 0xB5 => return (IsaFeature::Avx512Ifma, "vpmadd52huq"),
@@ -780,6 +842,12 @@ fn classify_evex(p0: u8, p1: u8, p2: u8, opcode: u8, modrm: u8) -> (IsaFeature, 
 
         if pp == 1 {
             match opcode {
+                0x44 => {
+                    return (
+                        IsaFeature::Avx512Cd,
+                        if w { "vplzcntq" } else { "vplzcntd" },
+                    );
+                }
                 0x54 => {
                     return (
                         IsaFeature::Avx512Bitalg,
@@ -790,6 +858,36 @@ fn classify_evex(p0: u8, p1: u8, p2: u8, opcode: u8, modrm: u8) -> (IsaFeature, 
                     return (
                         IsaFeature::Avx512Vpopcntdq,
                         if w { "vpopcntq" } else { "vpopcntd" },
+                    );
+                }
+                0x62 => {
+                    return (
+                        IsaFeature::Avx512Vbmi2,
+                        if w { "vpexpandw" } else { "vpexpandb" },
+                    );
+                }
+                0x63 => {
+                    return (
+                        IsaFeature::Avx512Vbmi2,
+                        if w { "vpcompressw" } else { "vpcompressb" },
+                    );
+                }
+                0x71 => {
+                    return (
+                        IsaFeature::Avx512Vbmi2,
+                        if w { "vpshldvq" } else { "vpshldvd" },
+                    );
+                }
+                0x73 => {
+                    return (
+                        IsaFeature::Avx512Vbmi2,
+                        if w { "vpshrdvq" } else { "vpshrdvd" },
+                    );
+                }
+                0xC4 => {
+                    return (
+                        IsaFeature::Avx512Cd,
+                        if w { "vpconflictq" } else { "vpconflictd" },
                     );
                 }
                 _ => {}
@@ -917,12 +1015,20 @@ fn decode_0f(bytes: &[u8], pos: usize, pref: LegacyPrefixes, rex_w: bool) -> Dec
         _ => 0,
     };
 
-    let _ = rex_w;
     let modrm = bytes[after_op2];
     let mod_bits = modrm >> 6;
     let reg_field = (modrm >> 3) & 0x07;
 
     let (feature, mnemonic) = match op2 {
+        0xAE if mod_bits == 3 && pref.last_rep == 0xF3 && !pref.has_66 && !pref.has_f2 => {
+            match reg_field {
+                0 => (IsaFeature::Fsgsbase, "rdfsbase"),
+                1 => (IsaFeature::Fsgsbase, "rdgsbase"),
+                2 => (IsaFeature::Fsgsbase, "wrfsbase"),
+                3 => (IsaFeature::Fsgsbase, "wrgsbase"),
+                _ => (IsaFeature::Baseline, "x86-0f"),
+            }
+        }
         0xB8 if pref.last_rep == 0xF3 => (IsaFeature::Popcnt, "popcnt"),
         // F3 0F BC (`tzcnt`) is encoded as `rep bsf` and never raises #UD/SIGILL on
         // pre-BMI1 CPUs; LLVM/rustc routinely emits it behind a non-zero check in
@@ -935,6 +1041,15 @@ fn decode_0f(bytes: &[u8], pos: usize, pref: LegacyPrefixes, rex_w: bool) -> Dec
             7 if pref.last_rep == 0xF3 => (IsaFeature::Rdpid, "rdpid"),
             _ => (IsaFeature::Baseline, "x86-0f"),
         },
+        0xC7 if mod_bits != 3
+            && reg_field == 1
+            && rex_w
+            && !pref.has_66
+            && !pref.has_f2
+            && !pref.has_f3 =>
+        {
+            (IsaFeature::Cmpxchg16b, "cmpxchg16b")
+        }
         0x12 if pref.last_rep == 0xF3 || pref.last_rep == 0xF2 => (IsaFeature::Sse3, "movs/ddup"),
         0x16 if pref.last_rep == 0xF3 => (IsaFeature::Sse3, "movshdup"),
         0x7C | 0x7D | 0xD0 if pref.has_66 || pref.last_rep == 0xF2 => {

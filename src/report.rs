@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::analyzer::{AuditReport, DiffReport, Finding};
-use crate::isa::{infer_min_profile, IsaFeature, TargetProfile};
+use crate::analyzer::{AuditReport, DiffReport, Finding, SymbolSummary};
+use crate::isa::{infer_min_profile, profile_rank, IsaFeature, TargetProfile};
 
 /// Output report format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1282,6 +1282,33 @@ impl BatchTotals {
     }
 }
 
+fn collect_batch_symbols(reports: &[AuditReport]) -> Option<Vec<(&str, &SymbolSummary)>> {
+    if !reports.iter().any(|r| r.by_symbol.is_some()) {
+        return None;
+    }
+    let mut syms: Vec<(&str, &SymbolSummary)> = reports
+        .iter()
+        .flat_map(|r| {
+            r.by_symbol
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(move |s| (r.path.as_str(), s))
+        })
+        .collect();
+    syms.sort_by(|a, b| {
+        profile_rank(b.1.min_profile)
+            .cmp(&profile_rank(a.1.min_profile))
+            .then_with(|| b.1.total_non_baseline.cmp(&a.1.total_non_baseline))
+            .then_with(|| b.1.feature_counts.len().cmp(&a.1.feature_counts.len()))
+            .then_with(|| a.0.cmp(b.0))
+            .then_with(|| a.1.member.cmp(&b.1.member))
+            .then_with(|| a.1.symbol.cmp(&b.1.symbol))
+            .then_with(|| a.1.section.cmp(&b.1.section))
+    });
+    Some(syms)
+}
+
 /// Renders an aggregated human-readable terminal report across multiple audited targets.
 pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n: usize) -> String {
     let totals = BatchTotals::from_reports(reports);
@@ -1386,6 +1413,53 @@ pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n:
                 "  ... ({} additional violation(s) omitted; increase --max-findings to inspect)",
                 totals.total_violations.saturating_sub(shown as u64)
             );
+        }
+    }
+
+    if let Some(all_syms) = collect_batch_symbols(reports) {
+        if all_syms.is_empty() {
+            let _ = writeln!(out, "\nNon-Baseline ISA Features by Symbol: (none)");
+        } else {
+            let shown = all_syms.len().min(top_n);
+            let _ = writeln!(
+                out,
+                "\nNon-Baseline ISA Features by Symbol (showing {shown} of {}):",
+                all_syms.len()
+            );
+            let _ = writeln!(
+                out,
+                "  {:<42} {:<15} {:>7}   FEATURES",
+                "SYMBOL", "MIN-PROFILE", "INSNS"
+            );
+            let _ = writeln!(out, "  {}", "-".repeat(78));
+            for &(path, sym) in all_syms.iter().take(shown) {
+                let display_sym = match &sym.member {
+                    Some(m) => format!("{path}:{m}:{}", sym.symbol),
+                    None => format!("{path}:{}", sym.symbol),
+                };
+                let mut feats: Vec<(IsaFeature, u64)> =
+                    sym.feature_counts.iter().map(|(&f, &c)| (f, c)).collect();
+                feats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let feat_summary: Vec<String> = feats
+                    .iter()
+                    .map(|(f, c)| format!("{} ({c})", f.label()))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "  {:<42} {:<15} {:>7}   {}",
+                    display_sym,
+                    sym.min_profile,
+                    sym.total_non_baseline,
+                    feat_summary.join(", ")
+                );
+            }
+            if shown < all_syms.len() {
+                let _ = writeln!(
+                    out,
+                    "  ... ({} additional symbol(s) omitted; increase --top to inspect)",
+                    all_syms.len() - shown
+                );
+            }
         }
     }
 
@@ -1575,6 +1649,50 @@ pub fn render_batch_markdown(
                 "\n_{} additional violation(s) omitted; increase `--max-findings` to inspect._",
                 totals.total_violations.saturating_sub(shown as u64)
             );
+        }
+    }
+
+    if let Some(all_syms) = collect_batch_symbols(reports) {
+        if all_syms.is_empty() {
+            let _ = writeln!(out, "\n#### Non-Baseline ISA Features by Symbol\n\n_None._");
+        } else {
+            let shown = all_syms.len().min(top_n);
+            let _ = writeln!(
+                out,
+                "\n#### Non-Baseline ISA Features by Symbol (showing {shown} of {})\n",
+                all_syms.len()
+            );
+            let _ = writeln!(out, "| File | Symbol | Min Profile | Count | Features |");
+            let _ = writeln!(out, "| --- | --- | --- | ---: | --- |");
+            for &(path, sym) in all_syms.iter().take(shown) {
+                let display_sym = match &sym.member {
+                    Some(m) => format!("{m}:{}", sym.symbol),
+                    None => sym.symbol.clone(),
+                };
+                let mut feats: Vec<(IsaFeature, u64)> =
+                    sym.feature_counts.iter().map(|(&f, &c)| (f, c)).collect();
+                feats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let feat_summary: Vec<String> = feats
+                    .iter()
+                    .map(|(f, c)| format!("{} ({c})", f.label()))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | `{}` | {} | {} |",
+                    md_code_span(path),
+                    md_code_span(&display_sym),
+                    sym.min_profile,
+                    sym.total_non_baseline,
+                    feat_summary.join(", ")
+                );
+            }
+            if shown < all_syms.len() {
+                let _ = writeln!(
+                    out,
+                    "\n_{} additional symbol(s) omitted; increase `--top` to inspect._",
+                    all_syms.len() - shown
+                );
+            }
         }
     }
 
@@ -2285,5 +2403,91 @@ mod tests {
 
         let gh_all_pass = render_batch_github(&[pass_rep]);
         assert!(gh_all_pass.contains("::notice title=isa-audit/pass::PASS: scanned 1 file(s)"));
+    }
+
+    #[test]
+    fn render_batch_by_symbol_renders_ranked_tables_in_text_and_markdown() {
+        let rep_a = AuditReport {
+            path: "build/a.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: Vec::new(),
+            total_bytes_scanned: 16,
+            total_instructions: 4,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Avx, 1)]),
+            min_profile: "avx-no-fma",
+            forbidden_policy: BTreeSet::new(),
+            total_violations: 0,
+            violations_truncated: false,
+            findings: Vec::new(),
+            by_symbol: Some(vec![SymbolSummary {
+                member: None,
+                symbol: "avx_cold".to_string(),
+                section: ".text".to_string(),
+                min_profile: "avx-no-fma",
+                feature_counts: BTreeMap::from([(IsaFeature::Avx, 1)]),
+                total_non_baseline: 1,
+            }]),
+        };
+        let rep_b = AuditReport {
+            path: "build/b.a".to_string(),
+            members_scanned: vec!["kern.o".to_string()],
+            sections_scanned: Vec::new(),
+            total_bytes_scanned: 32,
+            total_instructions: 6,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::AvxVnni, 2)]),
+            min_profile: "zen5",
+            forbidden_policy: BTreeSet::new(),
+            total_violations: 0,
+            violations_truncated: false,
+            findings: Vec::new(),
+            by_symbol: Some(vec![SymbolSummary {
+                member: Some("kern.o".to_string()),
+                symbol: "vnni_hot".to_string(),
+                section: ".text".to_string(),
+                min_profile: "zen5",
+                feature_counts: BTreeMap::from([(IsaFeature::AvxVnni, 2)]),
+                total_non_baseline: 2,
+            }]),
+        };
+
+        let reports = [rep_a.clone(), rep_b];
+
+        // Full listing ranks zen5 symbol ahead of avx-no-fma symbol across files.
+        let text_all = render_batch_text(&reports, 0, 10);
+        assert!(text_all.contains("Non-Baseline ISA Features by Symbol (showing 2 of 2):"));
+        let pos_vnni = text_all
+            .find("build/b.a:kern.o:vnni_hot")
+            .expect("vnni_hot present");
+        let pos_avx = text_all
+            .find("build/a.elf:avx_cold")
+            .expect("avx_cold present");
+        assert!(pos_vnni < pos_avx);
+
+        // top_n = 1 truncates and prints omission notice.
+        let text_top1 = render_batch_text(&reports, 0, 1);
+        assert!(text_top1.contains("Non-Baseline ISA Features by Symbol (showing 1 of 2):"));
+        assert!(text_top1.contains("build/b.a:kern.o:vnni_hot"));
+        assert!(!text_top1.contains("build/a.elf:avx_cold"));
+        assert!(text_top1.contains("1 additional symbol(s) omitted"));
+
+        let md_all = render_batch_markdown(&reports, 0, 10);
+        assert!(md_all.contains("#### Non-Baseline ISA Features by Symbol (showing 2 of 2)"));
+        assert!(md_all.contains("| `build/b.a` | `kern.o:vnni_hot` | `zen5` | 2 | AVX-VNNI (2) |"));
+        assert!(md_all.contains("| `build/a.elf` | `avx_cold` | `avx-no-fma` | 1 | AVX (1) |"));
+
+        let md_top1 = render_batch_markdown(&reports, 0, 1);
+        assert!(md_top1.contains("1 additional symbol(s) omitted"));
+
+        // Empty by_symbol renders clean empty marker.
+        let empty_rep = AuditReport {
+            by_symbol: Some(Vec::new()),
+            ..rep_a
+        };
+        assert!(render_batch_text(std::slice::from_ref(&empty_rep), 0, 10)
+            .contains("Non-Baseline ISA Features by Symbol: (none)"));
+        assert!(render_batch_markdown(&[empty_rep], 0, 10)
+            .contains("#### Non-Baseline ISA Features by Symbol\n\n_None._"));
     }
 }
