@@ -740,7 +740,7 @@ avx_vnni_kernel:
     );
     assert_eq!(rep.invalid_steps, 0, "expected zero invalid decode steps");
     assert!(!rep.passed(), "avx_vnni.o must fail x86-64-v4 policy");
-    assert_eq!(rep.min_profile, "sapphirerapids");
+    assert_eq!(rep.min_profile, "zen5");
     assert!(
         rep.feature_counts
             .get(&IsaFeature::AvxVnni)
@@ -1226,5 +1226,390 @@ extern "C" __mmask32 avx512_fp16_kernel(const __m512h* a, const __m512h* b, cons
             },
         );
         assert!(rep_spr.passed(), "avx512_fp16.o must pass sapphirerapids");
+    }
+}
+
+#[test]
+fn gcc_ground_truth_verifies_cx16_fsgsbase_cd_vbmi2_scalar_fp16_and_modern_vex() {
+    if !has_gxx() {
+        eprintln!("skipping gcc_ground_truth modern x86: g++ not available on PATH");
+        return;
+    }
+
+    // 1. CMPXCHG16B (-mcx16): fails x86-64-v1, passes x86-64-v2
+    let cx16_src = r#"
+extern "C" bool cas128_kernel(__int128* ptr, __int128 oldv, __int128 newv) {
+    return __sync_bool_compare_and_swap(ptr, oldv, newv);
+}
+"#;
+    if let Some(obj) = try_compile_kernel("cmpxchg16b", cx16_src, &["-mcx16", "-mno-avx"]) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep_v1 = audit_binary(
+            "cmpxchg16b.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::X86_64V1.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep_v1.invalid_steps, 0);
+        assert!(!rep_v1.passed(), "cmpxchg16b.o must fail x86-64-v1");
+        assert_eq!(rep_v1.min_profile, "x86-64-v2");
+        assert!(
+            rep_v1
+                .feature_counts
+                .get(&IsaFeature::Cmpxchg16b)
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        );
+        let rep_v2 = audit_binary(
+            "cmpxchg16b.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::X86_64V2.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert!(rep_v2.passed(), "cmpxchg16b.o must pass x86-64-v2");
+    }
+
+    // 2. FSGSBASE (-mfsgsbase): fails x86-64-v4, passes icelake
+    let fsgs_src = r#"
+#include <immintrin.h>
+#include <cstdint>
+extern "C" uint64_t fsgsbase_kernel(uint64_t v) {
+    uint64_t a = _readfsbase_u64();
+    uint64_t b = _readgsbase_u64();
+    _writefsbase_u64(v);
+    _writegsbase_u64(a ^ b);
+    return a + b;
+}
+"#;
+    if let Some(obj) = try_compile_kernel("fsgsbase", fsgs_src, &["-mfsgsbase", "-mno-avx"]) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep_v4 = audit_binary(
+            "fsgsbase.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::X86_64V4.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep_v4.invalid_steps, 0);
+        assert!(!rep_v4.passed(), "fsgsbase.o must fail x86-64-v4");
+        assert_eq!(rep_v4.min_profile, "icelake");
+        assert!(
+            rep_v4
+                .feature_counts
+                .get(&IsaFeature::Fsgsbase)
+                .copied()
+                .unwrap_or(0)
+                >= 4
+        );
+        let rep_icl = audit_binary(
+            "fsgsbase.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::Icelake.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert!(rep_icl.passed(), "fsgsbase.o must pass icelake");
+    }
+
+    // 3. AVX-512CD (-mavx512cd): fails x86-64-v3, passes x86-64-v4
+    let cd_src = r#"
+#include <immintrin.h>
+extern "C" void avx512_cd_kernel(const __m512i* a, __m512i* out1, __m512i* out2) {
+    *out1 = _mm512_lzcnt_epi32(*a);
+    *out2 = _mm512_conflict_epi64(*a);
+}
+"#;
+    if let Some(obj) = try_compile_kernel("avx512_cd", cd_src, &["-mavx512f", "-mavx512cd"]) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep_v3 = audit_binary(
+            "avx512_cd.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::X86_64V3.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep_v3.invalid_steps, 0);
+        assert!(!rep_v3.passed(), "avx512_cd.o must fail x86-64-v3");
+        assert_eq!(rep_v3.min_profile, "x86-64-v4");
+        assert!(
+            rep_v3
+                .feature_counts
+                .get(&IsaFeature::Avx512Cd)
+                .copied()
+                .unwrap_or(0)
+                >= 2
+        );
+        let rep_v4 = audit_binary(
+            "avx512_cd.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::X86_64V4.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert!(rep_v4.passed(), "avx512_cd.o must pass x86-64-v4");
+    }
+
+    // 4. AVX-512VBMI2 (-mavx512vbmi2): fails x86-64-v4, passes icelake
+    let vbmi2_src = r#"
+#include <immintrin.h>
+extern "C" void avx512_vbmi2_kernel(const __m512i* a, const __m512i* b, __m512i* out, __mmask64 m) {
+    __m512i e = _mm512_maskz_expand_epi8(m, *a);
+    __m512i c = _mm512_maskz_compress_epi8(m, e);
+    __m512i s = _mm512_shldi_epi32(c, *b, 3);
+    *out = _mm512_shrdv_epi64(s, *b, *a);
+}
+"#;
+    if let Some(obj) = try_compile_kernel(
+        "avx512_vbmi2",
+        vbmi2_src,
+        &["-mavx512f", "-mavx512bw", "-mavx512vbmi2"],
+    ) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep_v4 = audit_binary(
+            "avx512_vbmi2.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::X86_64V4.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep_v4.invalid_steps, 0);
+        assert!(!rep_v4.passed(), "avx512_vbmi2.o must fail x86-64-v4");
+        assert_eq!(rep_v4.min_profile, "icelake");
+        assert!(
+            rep_v4
+                .feature_counts
+                .get(&IsaFeature::Avx512Vbmi2)
+                .copied()
+                .unwrap_or(0)
+                >= 4
+        );
+        let rep_icl = audit_binary(
+            "avx512_vbmi2.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::Icelake.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert!(rep_icl.passed(), "avx512_vbmi2.o must pass icelake");
+    }
+
+    // 5. Scalar AVX-512FP16 Map 3 ops: fails zen5, passes sapphirerapids, zero false Avx512Vl
+    let scalar_fp16_src = r#"
+#include <immintrin.h>
+extern "C" __mmask8 scalar_fp16_map3_kernel(__m128h a, __m128h b, __m128h* out) {
+    __m128h r = _mm_roundscale_sh(a, b, 0);
+    r = _mm_getmant_sh(r, b, _MM_MANT_NORM_1_2, _MM_MANT_SIGN_src);
+    r = _mm_reduce_sh(r, b, 0);
+    *out = r;
+    return _mm_fpclass_sh_mask(r, 1) ^ _mm_cmp_sh_mask(r, b, _CMP_EQ_OQ);
+}
+"#;
+    if let Some(obj) = try_compile_kernel(
+        "scalar_fp16_map3",
+        scalar_fp16_src,
+        &["-mavx512f", "-mavx512fp16"],
+    ) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep_zen5 = audit_binary(
+            "scalar_fp16_map3.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::Zen5.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep_zen5.invalid_steps, 0);
+        assert!(!rep_zen5.passed(), "scalar_fp16_map3.o must fail zen5");
+        assert_eq!(rep_zen5.min_profile, "sapphirerapids");
+        assert!(
+            rep_zen5
+                .feature_counts
+                .get(&IsaFeature::Avx512Fp16)
+                .copied()
+                .unwrap_or(0)
+                >= 5
+        );
+        assert_eq!(
+            rep_zen5
+                .feature_counts
+                .get(&IsaFeature::Avx512Vl)
+                .copied()
+                .unwrap_or(0),
+            0,
+            "scalar FP16 Map 3 ops must not fall through to Avx512Vl"
+        );
+        let rep_spr = audit_binary(
+            "scalar_fp16_map3.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::SapphireRapids.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert!(
+            rep_spr.passed(),
+            "scalar_fp16_map3.o must pass sapphirerapids"
+        );
+    }
+
+    // 6. AVX-IFMA (-mavxifma): fails sapphirerapids, infers custom
+    let avx_ifma_src = r#"
+#include <immintrin.h>
+extern "C" void avx_ifma_kernel(const __m256i* acc, const __m256i* a, const __m256i* b, __m256i* out) {
+    __m256i r = _mm256_madd52lo_avx_epu64(*acc, *a, *b);
+    *out = _mm256_madd52hi_avx_epu64(r, *a, *b);
+}
+"#;
+    if let Some(obj) = try_compile_kernel(
+        "avx_ifma",
+        avx_ifma_src,
+        &["-mavx2", "-mavxifma", "-mno-avx512f"],
+    ) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep = audit_binary(
+            "avx_ifma.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::SapphireRapids.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep.invalid_steps, 0);
+        assert!(!rep.passed(), "avx_ifma.o must fail sapphirerapids");
+        assert_eq!(rep.min_profile, "custom");
+        assert!(
+            rep.feature_counts
+                .get(&IsaFeature::AvxIfma)
+                .copied()
+                .unwrap_or(0)
+                >= 2
+        );
+    }
+
+    // 7. AVX-VNNI-INT8 (-mavxvnniint8): fails sapphirerapids, infers custom
+    let vnni8_src = r#"
+#include <immintrin.h>
+extern "C" void avx_vnni_int8_kernel(const __m256i* acc, const __m256i* a, const __m256i* b, __m256i* out) {
+    __m256i r = _mm256_dpbssd_epi32(*acc, *a, *b);
+    r = _mm256_dpbsud_epi32(r, *a, *b);
+    *out = _mm256_dpbuud_epi32(r, *a, *b);
+}
+"#;
+    if let Some(obj) = try_compile_kernel(
+        "avx_vnni_int8",
+        vnni8_src,
+        &["-mavx2", "-mavxvnniint8", "-mno-avx512f"],
+    ) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep = audit_binary(
+            "avx_vnni_int8.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::SapphireRapids.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep.invalid_steps, 0);
+        assert!(!rep.passed(), "avx_vnni_int8.o must fail sapphirerapids");
+        assert_eq!(rep.min_profile, "custom");
+        assert!(
+            rep.feature_counts
+                .get(&IsaFeature::AvxVnniInt8)
+                .copied()
+                .unwrap_or(0)
+                >= 3
+        );
+    }
+
+    // 8. AVX-NE-CONVERT (-mavxneconvert): fails sapphirerapids, infers custom
+    let neconv_src = r#"
+#include <immintrin.h>
+extern "C" void avx_ne_convert_kernel(const void* p, const __m256i* v, __m256* out_f, __m128bh* out_bh) {
+    __m256 a = _mm256_bcstnebf16_ps(p);
+    __m256 b = _mm256_cvtneebf16_ps(reinterpret_cast<const __m256bh*>(v));
+    __m256 c = _mm256_add_ps(a, b);
+    *out_f = c;
+    *out_bh = _mm256_cvtneps_avx_pbh(c);
+}
+"#;
+    if let Some(obj) = try_compile_kernel(
+        "avx_ne_convert",
+        neconv_src,
+        &["-mavx2", "-mavxneconvert", "-mno-avx512f"],
+    ) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep = audit_binary(
+            "avx_ne_convert.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::SapphireRapids.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep.invalid_steps, 0);
+        assert!(!rep.passed(), "avx_ne_convert.o must fail sapphirerapids");
+        assert_eq!(rep.min_profile, "custom");
+        assert!(
+            rep.feature_counts
+                .get(&IsaFeature::AvxNeConvert)
+                .copied()
+                .unwrap_or(0)
+                >= 3
+        );
+    }
+
+    // 9. SHA512 (-msha512): fails sapphirerapids, infers custom
+    let sha512_src = r#"
+#include <immintrin.h>
+extern "C" void sha512_kernel(const __m256i* a, const __m256i* b, const __m128i* c, __m256i* out) {
+    __m256i r = _mm256_sha512msg1_epi64(*a, *c);
+    r = _mm256_sha512msg2_epi64(r, *b);
+    *out = _mm256_sha512rnds2_epi64(r, *b, *c);
+}
+"#;
+    if let Some(obj) = try_compile_kernel(
+        "sha512",
+        sha512_src,
+        &["-mavx2", "-msha512", "-mno-avx512f"],
+    ) {
+        let data = fs::read(&obj).unwrap();
+        let elf = ElfBinary::parse(&data).unwrap();
+        let rep = audit_binary(
+            "sha512.o",
+            &elf,
+            &AuditOptions {
+                forbidden: TargetProfile::SapphireRapids.forbidden_features(),
+                ..AuditOptions::default()
+            },
+        );
+        assert_eq!(rep.invalid_steps, 0);
+        assert!(!rep.passed(), "sha512.o must fail sapphirerapids");
+        assert_eq!(rep.min_profile, "custom");
+        assert!(
+            rep.feature_counts
+                .get(&IsaFeature::Sha512)
+                .copied()
+                .unwrap_or(0)
+                >= 3
+        );
     }
 }

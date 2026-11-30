@@ -5,7 +5,9 @@ use std::path::Path;
 use crate::archive::{is_archive, is_thin_archive, Archive, OwnedArchive};
 use crate::decoder::decode_one;
 use crate::elf::{ElfBinary, ExecSection};
-use crate::isa::{infer_min_profile, IsaFeature};
+use crate::isa::{infer_min_profile, profile_rank, IsaFeature};
+
+const _: () = assert!(IsaFeature::COUNT <= 64);
 
 /// Configuration options controlling how an ELF binary is scanned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,20 +227,6 @@ impl ScanAccumulator {
     }
 }
 
-fn profile_rank(profile: &str) -> u8 {
-    match profile {
-        "x86-64-v1" => 0,
-        "x86-64-v2" => 1,
-        "avx-no-fma" => 2,
-        "x86-64-v3" => 3,
-        "x86-64-v4" => 4,
-        "icelake" => 5,
-        "zen4" => 6,
-        "sapphirerapids" => 7,
-        _ => 8,
-    }
-}
-
 /// Runs a full ISA audit over a parsed x86-64 ELF64 binary.
 pub fn audit_binary(
     path: impl Into<String>,
@@ -434,40 +422,30 @@ fn scan_section(
     let sec_start = sec.vaddr;
     let sec_end = sec.vaddr.saturating_add(sec.bytes.len() as u64);
 
-    // Build sorted resynchronization slices using known STT_FUNC/STT_GNU_IFUNC spans inside this section.
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut func_spans: Vec<(usize, usize)> = elf
-        .symbols
-        .iter()
-        .filter(|s| {
-            s.section_index == sec.index && s.size > 0 && s.addr >= sec_start && s.addr < sec_end
-        })
-        .map(|s| {
-            let start = (s.addr - sec_start) as usize;
-            let end = ((s.addr.saturating_add(s.size)).min(sec_end) - sec_start) as usize;
-            (start, end)
-        })
-        .filter(|(s, e)| s < e)
-        .collect();
-
-    if func_spans.is_empty() {
-        ranges.push((0, sec.bytes.len()));
-    } else {
-        func_spans.sort_by_key(|&(s, _)| s);
-        let mut cursor = 0usize;
-        for (start, end) in func_spans {
-            if start > cursor {
-                ranges.push((cursor, start));
-            }
-            let effective_start = start.max(cursor);
-            if end > effective_start {
-                ranges.push((effective_start, end));
-                cursor = end;
+    // Build sorted resynchronization slices from all symbol boundaries inside this section,
+    // including nested inner functions and zero-size assembly labels.
+    let mut boundaries: Vec<usize> = Vec::new();
+    if !sec.bytes.is_empty() {
+        boundaries.push(0);
+        boundaries.push(sec.bytes.len());
+        let sym_lo = elf.symbols.partition_point(|s| s.section_index < sec.index);
+        let sym_hi = elf
+            .symbols
+            .partition_point(|s| s.section_index <= sec.index);
+        for s in &elf.symbols[sym_lo..sym_hi] {
+            if s.addr >= sec_start && s.addr < sec_end {
+                let start = (s.addr - sec_start) as usize;
+                boundaries.push(start);
+                if s.size > 0 {
+                    let end = ((s.addr.saturating_add(s.size)).min(sec_end) - sec_start) as usize;
+                    if end > start {
+                        boundaries.push(end);
+                    }
+                }
             }
         }
-        if cursor < sec.bytes.len() {
-            ranges.push((cursor, sec.bytes.len()));
-        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
     }
 
     let mut sec_insns = 0u64;
@@ -477,7 +455,8 @@ fn scan_section(
     let mut sym_cache: (u64, u64, Option<usize>) = (0, 0, None);
     let baseline_idx = IsaFeature::Baseline.index();
 
-    for (range_start, range_end) in ranges {
+    for window in boundaries.windows(2) {
+        let (range_start, range_end) = (window[0], window[1]);
         let mut pos = range_start;
         while pos < range_end {
             let insn = decode_one(&sec.bytes[pos..range_end]);
@@ -695,5 +674,74 @@ mod tests {
             unknown.feature_counts,
             BTreeMap::from([(IsaFeature::Avx, 1), (IsaFeature::Sse42, 1)])
         );
+    }
+
+    #[test]
+    fn resyncs_at_nested_inner_symbol_and_zero_size_label_after_data_island() {
+        let mut text = Vec::new();
+        // 0x00..0x02: truncated movabs (48 b8 expecting 8-byte imm64) inside outer_fn before inner_fn!
+        // Without resyncing at nested symbol start 0x02, the decoder would swallow inner_fn's FMA3 bytes.
+        text.extend_from_slice(&[0x48, 0xb8]);
+        // 0x02..0x07: inner_fn (nested inside outer_fn [0x00, 0x0a)) containing FMA3
+        text.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]); // vfmadd213ps
+                                                                 // 0x07..0x0a: outer_fn tail containing another truncated movabs (48 b8 + 1 byte) before asm_label!
+        text.extend_from_slice(&[0x48, 0xb8, 0x00]);
+        // 0x0a..0x10: zero-size assembly label `asm_label` containing AVX2 vpermq
+        text.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]); // vpermq
+
+        let base: u64 = 0x401000;
+        let elf = ElfBinary {
+            elf_type: 2,
+            entry_point: base,
+            exec_sections: vec![ExecSection {
+                index: 1,
+                name: ".text".to_string(),
+                vaddr: base,
+                offset: 0,
+                bytes: &text,
+            }],
+            symbols: vec![
+                SymbolSpan {
+                    name: "outer_fn".to_string(),
+                    section_index: 1,
+                    addr: base,
+                    size: 0x0a,
+                },
+                SymbolSpan {
+                    name: "inner_fn".to_string(),
+                    section_index: 1,
+                    addr: base + 0x02,
+                    size: 0x05,
+                },
+                SymbolSpan {
+                    name: "asm_label".to_string(),
+                    section_index: 1,
+                    addr: base + 0x0a,
+                    size: 0,
+                },
+            ],
+        };
+
+        let opts = AuditOptions {
+            forbidden: BTreeSet::from([IsaFeature::Fma3, IsaFeature::Avx2]),
+            max_findings: 16,
+            section_filter: None,
+            by_symbol: true,
+        };
+        let report = audit_binary("nested_resync.elf", &elf, &opts);
+
+        assert_eq!(report.feature_counts.get(&IsaFeature::Fma3), Some(&1));
+        assert_eq!(report.feature_counts.get(&IsaFeature::Avx2), Some(&1));
+        assert_eq!(report.total_violations, 2);
+        assert!(report.findings.iter().any(|f| {
+            f.feature == IsaFeature::Fma3
+                && f.vaddr == base + 0x02
+                && f.symbol.as_deref() == Some("inner_fn")
+        }));
+        assert!(report.findings.iter().any(|f| {
+            f.feature == IsaFeature::Avx2
+                && f.vaddr == base + 0x0a
+                && f.symbol.as_deref() == Some("asm_label")
+        }));
     }
 }

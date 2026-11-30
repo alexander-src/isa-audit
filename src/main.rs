@@ -97,13 +97,14 @@ USAGE:
 
 PROFILES:
   x86-64-v1       Baseline x86-64 (SSE/SSE2)
-  x86-64-v2       v1 + SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT
+  x86-64-v2       v1 + SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B
   avx-no-fma      v2 + AVX, AES-NI, PCLMULQDQ (forbids FMA3/AVX2/AVX-512)
   x86-64-v3       v2 + AVX, AVX2, FMA3, BMI1, BMI2, F16C, LZCNT, MOVBE
-  x86-64-v4       v3 + AVX-512F/VL/BW/DQ
-  icelake         v4 + VAES, VPCLMULQDQ, SHA, RDPID, RDRAND, RDSEED, ADX, GFNI, AVX-512 VNNI/VBMI/BITALG/VPOPCNTDQ/IFMA
+  x86-64-v4       v3 + AVX-512F/VL/BW/DQ/CD
+  icelake         v4 + VAES, VPCLMULQDQ, SHA, RDPID, RDRAND, RDSEED, ADX, FSGSBASE, GFNI, AVX-512 VNNI/VBMI/VBMI2/BITALG/VPOPCNTDQ/IFMA
   zen4            icelake + AVX-512BF16
-  sapphirerapids  zen4 + AVX-VNNI, AVX-512FP16
+  zen5            zen4 + AVX-VNNI
+  sapphirerapids  zen5 + AVX-512FP16
 
 Run 'isa-audit <subcommand> --help' for subcommand details.
 All value-taking long flags accept both '--flag VALUE' and '--flag=VALUE'.

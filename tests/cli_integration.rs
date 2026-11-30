@@ -603,7 +603,17 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
         "x86-64-v4",
         "icelake",
         "zen4",
+        "zen5",
+        "turin",
         "sapphirerapids",
+        "cmpxchg16b",
+        "fsgsbase",
+        "avx512cd",
+        "avx512vbmi2",
+        "avxifma",
+        "avxvnniint8",
+        "avxneconvert",
+        "sha512",
         "gfni",
         "avx512vnni",
         "avx512bf16",
@@ -627,6 +637,7 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
     assert!(jtxt.contains("\"id\": \"x86-64-v4\""));
     assert!(jtxt.contains("\"id\": \"icelake\""));
     assert!(jtxt.contains("\"id\": \"zen4\""));
+    assert!(jtxt.contains("\"id\": \"zen5\""));
     assert!(jtxt.contains("\"id\": \"sapphirerapids\""));
     assert!(jtxt.contains("\"extra_extensions\": ["));
 
@@ -1576,6 +1587,68 @@ fn cli_completions_bench_json_and_strict_rfc8259_validation() {
             panic!("{label} produced invalid RFC 8259 JSON ({e}):\n{stdout}");
         });
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_batch_by_symbol_renders_in_text_markdown_and_json() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_batch_sym_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create batch sym temp dir");
+
+    let elf_a = build_elf_with_symbols(&[0xc5, 0xf4, 0x58, 0xc2, 0xc3], &[("avx_sym", 0, 5)]);
+    let elf_b = build_elf_with_symbols(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc3], &[("fma_sym", 0, 6)]);
+    fs::write(dir.join("a.elf"), elf_a).unwrap();
+    fs::write(dir.join("b.elf"), elf_b).unwrap();
+
+    // Text batch --by-symbol ranks fma_sym ahead of avx_sym
+    let txt = Command::new(bin)
+        .args(["scan", "-r", dir.to_str().unwrap(), "--by-symbol"])
+        .output()
+        .expect("run batch by-symbol text");
+    assert_eq!(txt.status.code(), Some(0));
+    let t = String::from_utf8_lossy(&txt.stdout);
+    assert!(t.contains("Non-Baseline ISA Features by Symbol (showing 2 of 2):"));
+    assert!(t.find("fma_sym").unwrap() < t.find("avx_sym").unwrap());
+
+    // Markdown batch --by-symbol respects --top=1
+    let md = Command::new(bin)
+        .args([
+            "scan",
+            "-r",
+            dir.to_str().unwrap(),
+            "--by-symbol",
+            "--top=1",
+            "--format=markdown",
+        ])
+        .output()
+        .expect("run batch by-symbol markdown");
+    assert_eq!(md.status.code(), Some(0));
+    let m = String::from_utf8_lossy(&md.stdout);
+    assert!(m.contains("#### Non-Baseline ISA Features by Symbol (showing 1 of 2)"));
+    assert!(m.contains("| `fma_sym` | `x86-64-v3` | 1 | FMA3 (1) |"));
+    assert!(!m.contains("avx_sym"));
+    assert!(m.contains("1 additional symbol(s) omitted"));
+
+    // JSON batch --by-symbol is valid RFC 8259
+    let json = Command::new(bin)
+        .args([
+            "scan",
+            "-r",
+            dir.to_str().unwrap(),
+            "--by-symbol",
+            "--format=json",
+        ])
+        .output()
+        .expect("run batch by-symbol json");
+    assert_eq!(json.status.code(), Some(0));
+    let j = String::from_utf8_lossy(&json.stdout);
+    validate_rfc8259_json(&j).expect("batch by-symbol JSON valid");
+    assert!(j.contains("\"symbol\": \"fma_sym\""));
+    assert!(j.contains("\"symbol\": \"avx_sym\""));
 
     let _ = fs::remove_dir_all(&dir);
 }

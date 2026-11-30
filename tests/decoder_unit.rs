@@ -744,8 +744,8 @@ fn decodes_rdrand_rdseed_rdpid_and_avx_vnni() {
         (
             "cmpxchg16b [rdi]",
             &[0x48, 0x0f, 0xc7, 0x0f],
-            IsaFeature::Baseline,
-            "x86-0f",
+            IsaFeature::Cmpxchg16b,
+            "cmpxchg16b",
         ),
         (
             "vmptrld [rdi]",
@@ -1327,6 +1327,408 @@ fn decodes_gfni_and_post_v4_avx512_extensions() {
             &[0x62, 0xf3, 0x7c, 0x48, 0x56, 0xc1, 0x00],
             IsaFeature::Avx512Fp16,
             "avx512fp16",
+        ),
+    ];
+
+    for (name, raw, expected_feature, expected_mnemonic) in cases {
+        let mut buf = raw.to_vec();
+        buf.push(0xc3);
+        let d = decode_one(&buf);
+        assert!(!d.invalid, "{name} decoded as invalid");
+        assert_eq!(d.len as usize, raw.len(), "{name} wrong length");
+        assert_eq!(d.feature, *expected_feature, "{name} wrong feature");
+        assert_eq!(d.mnemonic, *expected_mnemonic, "{name} wrong mnemonic");
+        let next = decode_one(&buf[d.len as usize..]);
+        assert!(
+            !next.invalid && next.len == 1,
+            "{name} misaligned next insn"
+        );
+    }
+}
+
+#[test]
+fn decodes_scalar_fp16_cd_vbmi2_modern_vex_cmpxchg16b_and_fsgsbase() {
+    let cases: &[(&str, &[u8], IsaFeature, &str)] = &[
+        // Scalar AVX-512FP16 Map 3 ops (NP pp=0 as emitted by GNU as/g++ AND F3 pp=2)
+        (
+            "vrndscalesh xmm (pp=0)",
+            &[0x62, 0xf3, 0x74, 0x08, 0x0a, 0xc2, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vgetmantsh xmm (pp=0)",
+            &[0x62, 0xf3, 0x74, 0x08, 0x27, 0xc2, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vreducesh xmm (pp=0)",
+            &[0x62, 0xf3, 0x74, 0x08, 0x57, 0xc2, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfpclasssh xmm (pp=0)",
+            &[0x62, 0xf3, 0x7c, 0x08, 0x67, 0xc9, 0x01],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vrndscalesh xmm (pp=2)",
+            &[0x62, 0xf3, 0x76, 0x08, 0x0a, 0xc2, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vgetmantsh xmm (pp=2)",
+            &[0x62, 0xf3, 0x76, 0x08, 0x27, 0xc2, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vreducesh xmm (pp=2)",
+            &[0x62, 0xf3, 0x76, 0x08, 0x57, 0xc2, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfpclasssh xmm (pp=2)",
+            &[0x62, 0xf3, 0x7e, 0x08, 0x67, 0xc9, 0x01],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vcmpsh xmm (pp=2)",
+            &[0x62, 0xf3, 0x76, 0x08, 0xc2, 0xca, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        // AVX-512CD (128-bit and 512-bit)
+        (
+            "vplzcntd xmm",
+            &[0x62, 0xf2, 0x7d, 0x08, 0x44, 0xc1],
+            IsaFeature::Avx512Cd,
+            "vplzcntd",
+        ),
+        (
+            "vplzcntd zmm",
+            &[0x62, 0xf2, 0x7d, 0x48, 0x44, 0xc1],
+            IsaFeature::Avx512Cd,
+            "vplzcntd",
+        ),
+        (
+            "vplzcntq zmm",
+            &[0x62, 0xf2, 0xfd, 0x48, 0x44, 0xc1],
+            IsaFeature::Avx512Cd,
+            "vplzcntq",
+        ),
+        (
+            "vpconflictd xmm",
+            &[0x62, 0xf2, 0x7d, 0x08, 0xc4, 0xc1],
+            IsaFeature::Avx512Cd,
+            "vpconflictd",
+        ),
+        (
+            "vpconflictq zmm",
+            &[0x62, 0xf2, 0xfd, 0x48, 0xc4, 0xc1],
+            IsaFeature::Avx512Cd,
+            "vpconflictq",
+        ),
+        // AVX-512VBMI2 (EVEX map 2 and map 3, 128-bit and 512-bit)
+        (
+            "vpexpandb xmm",
+            &[0x62, 0xf2, 0x7d, 0x08, 0x62, 0xc1],
+            IsaFeature::Avx512Vbmi2,
+            "vpexpandb",
+        ),
+        (
+            "vpexpandw zmm",
+            &[0x62, 0xf2, 0xfd, 0x48, 0x62, 0xc1],
+            IsaFeature::Avx512Vbmi2,
+            "vpexpandw",
+        ),
+        (
+            "vpcompressb xmm",
+            &[0x62, 0xf2, 0x7d, 0x08, 0x63, 0xc1],
+            IsaFeature::Avx512Vbmi2,
+            "vpcompressb",
+        ),
+        (
+            "vpcompressw zmm",
+            &[0x62, 0xf2, 0xfd, 0x48, 0x63, 0xc1],
+            IsaFeature::Avx512Vbmi2,
+            "vpcompressw",
+        ),
+        (
+            "vpshldvw xmm",
+            &[0x62, 0xf2, 0xf5, 0x08, 0x70, 0xc2],
+            IsaFeature::Avx512Vbmi2,
+            "vpshldvw",
+        ),
+        (
+            "vpshldvd zmm",
+            &[0x62, 0xf2, 0x75, 0x48, 0x71, 0xc2],
+            IsaFeature::Avx512Vbmi2,
+            "vpshldvd",
+        ),
+        (
+            "vpshldvq zmm",
+            &[0x62, 0xf2, 0xf5, 0x48, 0x71, 0xc2],
+            IsaFeature::Avx512Vbmi2,
+            "vpshldvq",
+        ),
+        (
+            "vpshrdvw zmm",
+            &[0x62, 0xf2, 0xf5, 0x48, 0x72, 0xc2],
+            IsaFeature::Avx512Vbmi2,
+            "vpshrdvw",
+        ),
+        (
+            "vpshrdvd zmm",
+            &[0x62, 0xf2, 0x75, 0x48, 0x73, 0xc2],
+            IsaFeature::Avx512Vbmi2,
+            "vpshrdvd",
+        ),
+        (
+            "vpshrdvq zmm",
+            &[0x62, 0xf2, 0xf5, 0x48, 0x73, 0xc2],
+            IsaFeature::Avx512Vbmi2,
+            "vpshrdvq",
+        ),
+        (
+            "vpshldw xmm (map3)",
+            &[0x62, 0xf3, 0xf5, 0x08, 0x70, 0xc2, 0x01],
+            IsaFeature::Avx512Vbmi2,
+            "vpshldw",
+        ),
+        (
+            "vpshldd zmm (map3)",
+            &[0x62, 0xf3, 0x75, 0x48, 0x71, 0xc2, 0x01],
+            IsaFeature::Avx512Vbmi2,
+            "vpshldd",
+        ),
+        (
+            "vpshldq zmm (map3)",
+            &[0x62, 0xf3, 0xf5, 0x48, 0x71, 0xc2, 0x01],
+            IsaFeature::Avx512Vbmi2,
+            "vpshldq",
+        ),
+        (
+            "vpshrdw zmm (map3)",
+            &[0x62, 0xf3, 0xf5, 0x48, 0x72, 0xc2, 0x01],
+            IsaFeature::Avx512Vbmi2,
+            "vpshrdw",
+        ),
+        (
+            "vpshrdd zmm (map3)",
+            &[0x62, 0xf3, 0x75, 0x48, 0x73, 0xc2, 0x01],
+            IsaFeature::Avx512Vbmi2,
+            "vpshrdd",
+        ),
+        (
+            "vpshrdq zmm (map3)",
+            &[0x62, 0xf3, 0xf5, 0x48, 0x73, 0xc2, 0x01],
+            IsaFeature::Avx512Vbmi2,
+            "vpshrdq",
+        ),
+        // AVX-IFMA (VEX map 2)
+        (
+            "vpmadd52luq xmm (VEX)",
+            &[0xc4, 0xe2, 0xf1, 0xb4, 0xc2],
+            IsaFeature::AvxIfma,
+            "vpmadd52luq",
+        ),
+        (
+            "vpmadd52luq ymm (VEX)",
+            &[0xc4, 0xe2, 0xf5, 0xb4, 0xc2],
+            IsaFeature::AvxIfma,
+            "vpmadd52luq",
+        ),
+        (
+            "vpmadd52huq xmm (VEX)",
+            &[0xc4, 0xe2, 0xf1, 0xb5, 0xc2],
+            IsaFeature::AvxIfma,
+            "vpmadd52huq",
+        ),
+        (
+            "vpmadd52huq ymm (VEX)",
+            &[0xc4, 0xe2, 0xf5, 0xb5, 0xc2],
+            IsaFeature::AvxIfma,
+            "vpmadd52huq",
+        ),
+        // AVX-VNNI-INT8 (VEX map 2)
+        (
+            "vpdpbssd xmm",
+            &[0xc4, 0xe2, 0x73, 0x50, 0xc2],
+            IsaFeature::AvxVnniInt8,
+            "vpdpbssd",
+        ),
+        (
+            "vpdpbssds ymm",
+            &[0xc4, 0xe2, 0x77, 0x51, 0xc2],
+            IsaFeature::AvxVnniInt8,
+            "vpdpbssds",
+        ),
+        (
+            "vpdpbsud ymm",
+            &[0xc4, 0xe2, 0x76, 0x50, 0xc2],
+            IsaFeature::AvxVnniInt8,
+            "vpdpbsud",
+        ),
+        (
+            "vpdpbsuds ymm",
+            &[0xc4, 0xe2, 0x76, 0x51, 0xc2],
+            IsaFeature::AvxVnniInt8,
+            "vpdpbsuds",
+        ),
+        (
+            "vpdpbuud ymm",
+            &[0xc4, 0xe2, 0x74, 0x50, 0xc2],
+            IsaFeature::AvxVnniInt8,
+            "vpdpbuud",
+        ),
+        (
+            "vpdpbuuds ymm",
+            &[0xc4, 0xe2, 0x74, 0x51, 0xc2],
+            IsaFeature::AvxVnniInt8,
+            "vpdpbuuds",
+        ),
+        // AVX-NE-CONVERT (VEX map 2)
+        (
+            "vbcstnebf162ps ymm",
+            &[0xc4, 0xe2, 0x7e, 0xb1, 0x07],
+            IsaFeature::AvxNeConvert,
+            "vbcstnebf162ps",
+        ),
+        (
+            "vbcstnesh2ps ymm",
+            &[0xc4, 0xe2, 0x7d, 0xb1, 0x07],
+            IsaFeature::AvxNeConvert,
+            "vbcstnesh2ps",
+        ),
+        (
+            "vcvtneebf162ps ymm",
+            &[0xc4, 0xe2, 0x7e, 0xb0, 0x07],
+            IsaFeature::AvxNeConvert,
+            "vcvtneebf162ps",
+        ),
+        (
+            "vcvtneeph2ps ymm",
+            &[0xc4, 0xe2, 0x7d, 0xb0, 0x07],
+            IsaFeature::AvxNeConvert,
+            "vcvtneeph2ps",
+        ),
+        (
+            "vcvtneobf162ps ymm",
+            &[0xc4, 0xe2, 0x7f, 0xb0, 0x07],
+            IsaFeature::AvxNeConvert,
+            "vcvtneobf162ps",
+        ),
+        (
+            "vcvtneoph2ps ymm",
+            &[0xc4, 0xe2, 0x7c, 0xb0, 0x07],
+            IsaFeature::AvxNeConvert,
+            "vcvtneoph2ps",
+        ),
+        (
+            "vcvtneps2bf16 xmm (VEX)",
+            &[0xc4, 0xe2, 0x7a, 0x72, 0xc1],
+            IsaFeature::AvxNeConvert,
+            "vcvtneps2bf16",
+        ),
+        (
+            "vcvtneps2bf16 ymm (VEX)",
+            &[0xc4, 0xe2, 0x7e, 0x72, 0xc1],
+            IsaFeature::AvxNeConvert,
+            "vcvtneps2bf16",
+        ),
+        // SHA512 (VEX.256.F2.0F38.W0 CB/CC/CD)
+        (
+            "vsha512rnds2 ymm",
+            &[0xc4, 0xe2, 0x77, 0xcb, 0xc2],
+            IsaFeature::Sha512,
+            "vsha512rnds2",
+        ),
+        (
+            "vsha512msg1 ymm",
+            &[0xc4, 0xe2, 0x7f, 0xcc, 0xc1],
+            IsaFeature::Sha512,
+            "vsha512msg1",
+        ),
+        (
+            "vsha512msg2 ymm",
+            &[0xc4, 0xe2, 0x7f, 0xcd, 0xc1],
+            IsaFeature::Sha512,
+            "vsha512msg2",
+        ),
+        // CMPXCHG16B (with and without LOCK prefix) vs CMPXCHG8B
+        (
+            "lock cmpxchg16b [rdi]",
+            &[0xf0, 0x48, 0x0f, 0xc7, 0x0f],
+            IsaFeature::Cmpxchg16b,
+            "cmpxchg16b",
+        ),
+        (
+            "cmpxchg16b [rdi]",
+            &[0x48, 0x0f, 0xc7, 0x0f],
+            IsaFeature::Cmpxchg16b,
+            "cmpxchg16b",
+        ),
+        (
+            "cmpxchg8b [rdi] contrast",
+            &[0x0f, 0xc7, 0x0f],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        // FSGSBASE (F3 0F AE /0..=3, mod=3) vs non-FSGSBASE 0F AE encodings
+        (
+            "rdfsbase eax",
+            &[0xf3, 0x0f, 0xae, 0xc0],
+            IsaFeature::Fsgsbase,
+            "rdfsbase",
+        ),
+        (
+            "rdfsbase rax",
+            &[0xf3, 0x48, 0x0f, 0xae, 0xc0],
+            IsaFeature::Fsgsbase,
+            "rdfsbase",
+        ),
+        (
+            "rdgsbase rax",
+            &[0xf3, 0x48, 0x0f, 0xae, 0xc8],
+            IsaFeature::Fsgsbase,
+            "rdgsbase",
+        ),
+        (
+            "wrfsbase rax",
+            &[0xf3, 0x48, 0x0f, 0xae, 0xd0],
+            IsaFeature::Fsgsbase,
+            "wrfsbase",
+        ),
+        (
+            "wrgsbase rax",
+            &[0xf3, 0x48, 0x0f, 0xae, 0xd8],
+            IsaFeature::Fsgsbase,
+            "wrgsbase",
+        ),
+        (
+            "clflush [rdi] contrast",
+            &[0x0f, 0xae, 0x3f],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "lfence contrast",
+            &[0x0f, 0xae, 0xe8],
+            IsaFeature::Baseline,
+            "x86-0f",
+        ),
+        (
+            "incsspd eax contrast (F3 0F AE /5)",
+            &[0xf3, 0x0f, 0xae, 0xe8],
+            IsaFeature::Baseline,
+            "x86-0f",
         ),
     ];
 
