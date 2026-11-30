@@ -49,6 +49,7 @@ const SUBCOMMANDS: &[&str] = &[
     "bench",
     "profiles",
     "completions",
+    "man",
     "help",
 ];
 
@@ -224,6 +225,12 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "            fi");
     let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        man)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"-o --out -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        help)");
     let _ = writeln!(
         out,
@@ -271,6 +278,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         out,
         "        'completions:Generate shell completion script (bash, zsh, fish)'"
     );
+    let _ = writeln!(out, "        'man:Generate Unix man(1) manual page'");
     let _ = writeln!(out, "        'help:Show help for a subcommand'");
     let _ = writeln!(out, "    )");
     let _ = writeln!(out);
@@ -468,6 +476,17 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "                        '1:shell:({SHELL_NAMES})'");
     let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                man)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write man page to file]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]'"
+    );
+    let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                help)");
     let _ = writeln!(
         out,
@@ -520,6 +539,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a man -d 'Generate Unix man(1) manual page'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -f -n '__fish_use_subcommand' -a help -d 'Show help for a subcommand'"
     );
     let _ = writeln!(out);
@@ -563,7 +586,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions' -s o -l out -r -F -d 'Write output to file'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions man' -s o -l out -r -F -d 'Write output to file'"
     );
     let _ = writeln!(
         out,
@@ -619,7 +642,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions' -s h -l help -d 'Show help'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions man' -s h -l help -d 'Show help'"
     );
     out
 }

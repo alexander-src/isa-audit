@@ -16,6 +16,7 @@ use isa_audit::diff::{
     diff_directories, diff_reports_with_options, validate_diff_arches, DiffOptions,
 };
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
+use isa_audit::manpage::render_manpage;
 use isa_audit::report::{
     render_batch_github, render_batch_json, render_batch_markdown, render_batch_sarif,
     render_batch_text, render_bench_json, render_bench_text, render_diff_github, render_diff_json,
@@ -35,6 +36,7 @@ enum HelpTopic {
     Bench,
     Profiles,
     Completions,
+    Man,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +86,9 @@ enum Command {
         shell: Shell,
         out: Option<PathBuf>,
     },
+    Man {
+        out: Option<PathBuf>,
+    },
 }
 
 fn help_text(topic: HelpTopic) -> &'static str {
@@ -109,6 +114,7 @@ USAGE:
                                            [--section NAME] [--out FILE]
   isa-audit profiles    [--format text|json|markdown] [--out FILE]
   isa-audit completions <bash|zsh|fish>    [--out FILE]
+  isa-audit man         [--out FILE]
 
 PROFILES (x86-64):
   x86-64-v1       Baseline x86-64 (SSE/SSE2)
@@ -240,6 +246,16 @@ OPTIONS:
   -h, --help                               Show this help message
 "
         }
+        HelpTopic::Man => {
+            "\
+USAGE:
+  isa-audit man [OPTIONS]
+
+OPTIONS:
+  -o, --out <FILE>                         Write man(1) roff page to FILE instead of stdout
+  -h, --help                               Show this help message
+"
+        }
     }
 }
 
@@ -251,6 +267,7 @@ fn parse_help_topic(sub: &str) -> Option<HelpTopic> {
         "bench" => Some(HelpTopic::Bench),
         "profiles" => Some(HelpTopic::Profiles),
         "completions" => Some(HelpTopic::Completions),
+        "man" => Some(HelpTopic::Man),
         _ => None,
     }
 }
@@ -337,6 +354,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         "bench" => parse_bench(&args[1..]),
         "profiles" => parse_profiles(&args[1..]),
         "completions" => parse_completions(&args[1..]),
+        "man" => parse_man(&args[1..]),
         other => Err(format!(
             "unknown subcommand '{other}' (run --help for usage)"
         )),
@@ -847,6 +865,34 @@ fn parse_completions(rest: &[String]) -> Result<Command, String> {
     Ok(Command::Completions { shell, out })
 }
 
+fn parse_man(rest: &[String]) -> Result<Command, String> {
+    let mut out: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !raw_arg.starts_with('-') {
+            return Err(format!("unexpected positional argument '{raw_arg}'"));
+        }
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Man));
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Man { out })
+}
+
 fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     let out = args.out.as_deref();
     let any_input_is_dir = args
@@ -1117,6 +1163,11 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Man { out } => {
+            let rendered = render_manpage();
+            write_output(out.as_deref(), &rendered)?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -1182,6 +1233,10 @@ mod tests {
         assert_eq!(
             parse_args(&sv(&["help", "completions"])).unwrap(),
             Command::Help(HelpTopic::Completions)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "man"])).unwrap(),
+            Command::Help(HelpTopic::Man)
         );
         assert_eq!(parse_args(&sv(&["--version"])).unwrap(), Command::Version);
         assert_eq!(parse_args(&sv(&["-V"])).unwrap(), Command::Version);
@@ -1402,6 +1457,29 @@ mod tests {
         assert!(parse_args(&sv(&["completions"])).is_err());
         assert!(parse_args(&sv(&["completions", "tcsh"])).is_err());
         assert!(parse_args(&sv(&["completions", "bash", "extra"])).is_err());
+
+        assert_eq!(
+            parse_args(&sv(&["man"])).unwrap(),
+            Command::Man { out: None }
+        );
+        assert_eq!(
+            parse_args(&sv(&["man", "--out=isa-audit.1"])).unwrap(),
+            Command::Man {
+                out: Some(PathBuf::from("isa-audit.1")),
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["man", "-o", "doc.1"])).unwrap(),
+            Command::Man {
+                out: Some(PathBuf::from("doc.1")),
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["man", "--help"])).unwrap(),
+            Command::Help(HelpTopic::Man)
+        );
+        assert!(parse_args(&sv(&["man", "extra"])).is_err());
+        assert!(parse_args(&sv(&["man", "--unknown"])).is_err());
     }
 
     #[test]

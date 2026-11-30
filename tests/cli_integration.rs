@@ -2528,3 +2528,44 @@ fn cli_diff_recursive_directories_across_all_five_formats_and_errors() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_man_subcommand_writes_roff_to_stdout_and_file() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_man_cli_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let man_path = dir.join("isa-audit.1");
+
+    // 1. stdout output
+    let stdout_res = Command::new(bin)
+        .args(["man"])
+        .output()
+        .expect("run isa-audit man");
+    assert_eq!(stdout_res.status.code(), Some(0));
+    let page = String::from_utf8_lossy(&stdout_res.stdout);
+    assert!(page.starts_with(".TH ISA\\-AUDIT 1"));
+    assert!(page.contains(".SH SUBCOMMANDS"));
+    assert!(page.contains("neoverse\\-v2"));
+    assert!(page.contains("sapphirerapids"));
+
+    // 2. --out FILE writes identical content and leaves stdout empty
+    let file_res = Command::new(bin)
+        .args(["man", "--out", man_path.to_str().unwrap()])
+        .output()
+        .expect("run isa-audit man --out");
+    assert_eq!(file_res.status.code(), Some(0));
+    assert!(file_res.stdout.is_empty());
+    let written = fs::read_to_string(&man_path).expect("read written manpage");
+    assert_eq!(written, page);
+
+    // 3. Invalid extra arg fails with exit 2
+    let bad = Command::new(bin)
+        .args(["man", "unexpected"])
+        .output()
+        .expect("run isa-audit man unexpected");
+    assert_eq!(bad.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
+}
