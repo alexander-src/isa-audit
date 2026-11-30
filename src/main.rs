@@ -9,11 +9,12 @@ use std::str::FromStr;
 use std::time::Instant;
 
 use isa_audit::analyzer::{
-    audit_archive, audit_input_multi, audit_path_multi, AuditOptions, AuditReport, SymbolAllowRule,
+    audit_archive, audit_input_multi, audit_path_matrix_multi, audit_path_multi, AuditOptions,
+    AuditReport, SymbolAllowRule,
 };
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::completions::{render_completions, Shell};
-use isa_audit::config::PolicyConfig;
+use isa_audit::config::{CustomProfile, PolicyConfig};
 use isa_audit::diff::{
     diff_batch_reports, diff_directories, diff_report_slices, diff_reports_with_options,
     diff_snapshot_and_directory, is_single_binary_fat_slices, validate_diff_arches, DiffOptions,
@@ -26,6 +27,10 @@ use isa_audit::explain::{
 };
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
+use isa_audit::matrix::{
+    evaluate_matrix, render_matrix_html, render_matrix_json, render_matrix_markdown,
+    render_matrix_text, resolve_matrix_profiles, HtmlTheme, MatrixProfileSpec,
+};
 use isa_audit::report::{
     render_batch_github, render_batch_html, render_batch_json, render_batch_junit,
     render_batch_markdown, render_batch_sarif, render_batch_text, render_bench_json,
@@ -45,6 +50,7 @@ enum HelpTopic {
     Root,
     Scan,
     Check,
+    Matrix,
     Diff,
     Bench,
     Profiles,
@@ -72,6 +78,17 @@ enum Command {
     Version,
     Scan(AuditArgs),
     Check(AuditArgs),
+    Matrix {
+        paths: Vec<PathBuf>,
+        opts: AuditOptions,
+        profiles: Option<Vec<MatrixProfileSpec>>,
+        custom_profiles: Vec<CustomProfile>,
+        format: ReportFormat,
+        theme: HtmlTheme,
+        out: Option<PathBuf>,
+        recursive: bool,
+        excludes: Vec<String>,
+    },
     Diff {
         before: PathBuf,
         after: PathBuf,
@@ -133,6 +150,10 @@ USAGE:
                                            [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
                                            [--section NAME] [--by-symbol] [--show-offsets] [--show-bytes]
                                            [--max-samples N] [--max-findings N] [--top N]
+  isa-audit matrix      <path>...          [-c FILE] [-p|--profiles P1,P2,...] [--arch x86-64|aarch64|riscv64]
+                                           [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
+                                           [-r] [--exclude GLOB]... [--section NAME]
+                                           [--format text|json|markdown|html] [--theme auto|dark|light] [--out FILE]
   isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
                                            [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
@@ -236,6 +257,29 @@ PRECEDENCE:
   CLI --forbid always takes precedence over --allow; --allow-symbol and --exclude extend config lists.
 "
         }
+        HelpTopic::Matrix => {
+            "\
+USAGE:
+  isa-audit matrix [OPTIONS] [--] <path>...
+
+  Decode each binary once and evaluate compatibility against all built-in profiles for its
+  architecture (plus any [profiles.<name>] definitions in --config, or a --profiles subset).
+
+OPTIONS:
+  -c, --config <FILE>                     Load custom [profiles.<name>], allow_symbols, exclude, and ignore_ifunc
+  -p, --profiles <P1,P2,...>              Restrict evaluation to specific built-in or custom profiles (repeatable)
+      --arch <x86-64|aarch64|riscv64>     Select one architecture slice (Universal/Fat Mach-O) or enforce arch
+      --allow-symbol <GLOB[=FEAT,...]>    Exempt matching symbols from blocking profile compatibility (repeatable)
+      --ignore-ifunc                      Exempt STT_GNU_IFUNC symbols from blocking profile compatibility
+  -r, --recursive                         Recursively scan directories (does not follow symlinks)
+      --exclude <GLOB>                    Exclude matching directory entries (repeatable; *, ?, **)
+  -s, --section <NAME>                    Audit only executable section NAME (errors if unmatched)
+  -f, --format <text|json|markdown|html>  Output format (default: text)
+      --theme <auto|dark|light>           Color theme for --format html (default: auto)
+  -o, --out <FILE>                        Write output to FILE instead of stdout
+  -h, --help                              Show this help message
+"
+        }
         HelpTopic::Diff => {
             "\
 USAGE:
@@ -325,6 +369,7 @@ fn parse_help_topic(sub: &str) -> Option<HelpTopic> {
     match sub {
         "scan" => Some(HelpTopic::Scan),
         "check" => Some(HelpTopic::Check),
+        "matrix" => Some(HelpTopic::Matrix),
         "diff" => Some(HelpTopic::Diff),
         "bench" => Some(HelpTopic::Bench),
         "profiles" => Some(HelpTopic::Profiles),
@@ -415,6 +460,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     let cmd = args[0].as_str();
     match cmd {
         "scan" | "check" => parse_scan_or_check(cmd, &args[1..]),
+        "matrix" => parse_matrix(&args[1..]),
         "diff" => parse_diff(&args[1..]),
         "bench" => parse_bench(&args[1..]),
         "profiles" => parse_profiles(&args[1..]),
@@ -737,6 +783,145 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     } else {
         Ok(Command::Scan(audit_args))
     }
+}
+
+fn parse_matrix(rest: &[String]) -> Result<Command, String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut config_path: Option<PathBuf> = None;
+    let mut raw_profiles: Vec<String> = Vec::new();
+    let mut format = ReportFormat::Text;
+    let mut theme = HtmlTheme::Auto;
+    let mut out: Option<PathBuf> = None;
+    let mut cli_section: Option<String> = None;
+    let mut cli_arch_filter: Option<TargetArch> = None;
+    let mut cli_allow_symbols: Vec<SymbolAllowRule> = Vec::new();
+    let mut cli_ignore_ifunc = false;
+    let mut cli_excludes: Vec<String> = Vec::new();
+    let mut recursive = false;
+    let mut end_of_opts = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || !raw_arg.starts_with('-') {
+            paths.push(PathBuf::from(raw_arg));
+            i += 1;
+            continue;
+        }
+
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Matrix));
+            }
+            "-c" | "--config" => {
+                config_path = Some(PathBuf::from(take_value(rest, &mut i, "--config", inline)?));
+            }
+            "-p" | "--profiles" => {
+                raw_profiles.push(take_value(rest, &mut i, "--profiles", inline)?);
+            }
+            "--arch" => {
+                let v = take_value(rest, &mut i, "--arch", inline)?;
+                cli_arch_filter = Some(TargetArch::from_str(&v)?);
+            }
+            "-r" | "--recursive" => {
+                reject_inline_value(flag, inline)?;
+                recursive = true;
+            }
+            "--exclude" => {
+                let v = take_value(rest, &mut i, "--exclude", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --exclude: pattern cannot be empty".to_string());
+                }
+                cli_excludes.push(v);
+            }
+            "-s" | "--section" => {
+                cli_section = Some(take_value(rest, &mut i, "--section", inline)?);
+            }
+            "--allow-symbol" => {
+                let v = take_value(rest, &mut i, "--allow-symbol", inline)?;
+                cli_allow_symbols.push(SymbolAllowRule::parse(&v)?);
+            }
+            "--ignore-ifunc" => {
+                reject_inline_value(flag, inline)?;
+                cli_ignore_ifunc = true;
+            }
+            "-f" | "--format" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = match parse_format(&v)? {
+                    ReportFormat::Text => ReportFormat::Text,
+                    ReportFormat::Json => ReportFormat::Json,
+                    ReportFormat::Markdown => ReportFormat::Markdown,
+                    ReportFormat::Html => ReportFormat::Html,
+                    _ => {
+                        return Err(format!(
+                            "unsupported matrix --format '{v}' (expected text, json, markdown, or html)"
+                        ));
+                    }
+                };
+            }
+            "--theme" => {
+                let v = take_value(rest, &mut i, "--theme", inline)?;
+                theme = HtmlTheme::from_str(&v)?;
+            }
+            "-o" | "--out" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    if paths.is_empty() {
+        return Err("missing <path> argument for 'matrix'".to_string());
+    }
+
+    let cfg = match config_path {
+        Some(ref path) => PolicyConfig::load(path)?,
+        None => PolicyConfig::default(),
+    };
+
+    let profiles = if raw_profiles.is_empty() {
+        None
+    } else {
+        Some(resolve_matrix_profiles(&raw_profiles, &cfg)?)
+    };
+
+    let section_filter = cli_section.or(cfg.section);
+    let ignore_ifunc = cli_ignore_ifunc || cfg.ignore_ifunc.unwrap_or(false);
+    let mut allow_symbols = cfg.allow_symbols;
+    allow_symbols.extend(cli_allow_symbols);
+    let mut excludes = cfg.exclude;
+    excludes.extend(cli_excludes);
+    let custom_profiles: Vec<CustomProfile> = cfg.profiles.into_values().collect();
+
+    let opts = AuditOptions {
+        section_filter,
+        allow_symbols,
+        ignore_ifunc,
+        arch_filter: cli_arch_filter,
+        ..AuditOptions::default()
+    };
+
+    Ok(Command::Matrix {
+        paths,
+        opts,
+        profiles,
+        custom_profiles,
+        format,
+        theme,
+        out,
+        recursive,
+        excludes,
+    })
 }
 
 fn parse_diff(rest: &[String]) -> Result<Command, String> {
@@ -1322,6 +1507,57 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
         }
         Command::Scan(args) => exec_audit(false, &args),
         Command::Check(args) => exec_audit(true, &args),
+        Command::Matrix {
+            paths,
+            opts,
+            profiles,
+            custom_profiles,
+            format,
+            theme,
+            out,
+            recursive,
+            excludes,
+        } => {
+            let discovered = discover_targets(
+                &paths,
+                &DiscoverOptions {
+                    recursive,
+                    excludes,
+                },
+            )?;
+            if discovered.files.is_empty() {
+                if discovered.excluded > 0 {
+                    return Err(format!(
+                        "no auditable ELF64/Mach-O/PE32+/COFF binaries or .a/.lib archives found (skipped {} non-matching file(s), excluded {} by pattern)",
+                        discovered.skipped_non_elf, discovered.excluded
+                    ));
+                }
+                return Err(format!(
+                    "no auditable ELF64/Mach-O/PE32+/COFF binaries or .a/.lib archives found (skipped {} non-matching file(s))",
+                    discovered.skipped_non_elf
+                ));
+            }
+            let mut scan_targets = Vec::with_capacity(discovered.files.len());
+            for file in &discovered.files {
+                let mut per_file = audit_path_matrix_multi(file, &opts)?;
+                scan_targets.append(&mut per_file);
+            }
+            let report = evaluate_matrix(
+                &scan_targets,
+                profiles.as_deref(),
+                &custom_profiles,
+                discovered.skipped_non_elf,
+            )?;
+            let rendered = match format {
+                ReportFormat::Text => render_matrix_text(&report),
+                ReportFormat::Json => render_matrix_json(&report),
+                ReportFormat::Markdown => render_matrix_markdown(&report),
+                ReportFormat::Html => render_matrix_html(&report, theme),
+                _ => unreachable!(),
+            };
+            write_output(out.as_deref(), &rendered)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Diff {
             before,
             after,
