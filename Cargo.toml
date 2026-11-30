@@ -1,13 +1,13 @@
 [package]
 name = "isa-audit"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Zero-dependency x86-64 and AArch64 ELF64, Mach-O, and PE32+ binary ISA feature auditor and CI gate"
+description = "Zero-dependency x86-64, AArch64, and RISC-V 64 ELF64, Mach-O, and PE32+ binary ISA feature auditor and CI gate"
 license = "MIT"
 repository = "https://github.com/alexander-src/isa-audit"
 homepage = "https://alexander-src.github.io/case-studies/isa-audit.html"
-keywords = ["x86-64", "aarch64", "elf", "isa", "binary-analysis"]
+keywords = ["x86-64", "aarch64", "riscv64", "elf", "isa"]
 categories = ["command-line-utilities", "development-tools::debugging"]
 
 [dependencies]
