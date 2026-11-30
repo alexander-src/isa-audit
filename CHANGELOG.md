@@ -2,6 +2,18 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.9.0] - 2026-11-30
+
+### Single-pass multi-profile compatibility matrix (`isa-audit matrix`)
+- Added `isa-audit matrix <PATH...>` (`src/matrix.rs`) to decode each binary, static archive, Universal/Fat slice, or recursive directory tree once and evaluate compatibility against every built-in profile for its architecture (x86-64, AArch64, RISC-V 64) plus custom `[profiles.<name>]` definitions from `-c isa-audit.toml` or a subset via `-p`/`--profiles` (#31).
+- Added exact `minimum_profile` calculation (reporting the lowest-tier compatible built-in profile, or `"none"` when an un-exempted extension exceeds all built-in tiers) and single-pass per-feature suppression accounting in `src/analyzer.rs` so `--allow-symbol` and `--ignore-ifunc` accurately flip affected profiles from `FAIL` to `PASS` with zero extra decode passes (#31).
+- Added `text`, `json`, `markdown`, and self-contained zero-JavaScript `html` (`--theme auto|dark|light`) matrix renderers, wired `matrix` into `bash`/`zsh`/`fish`/`powershell` completions and `isa-audit man`, and added unit and CLI integration tests across all 3 CPU architectures (#31).
+
+### Windows COFF64 `.obj`/`.lib` static archive scanning and JUnit XML format
+- Added zero-dependency, safe (`#![forbid(unsafe_code)]`) 64-bit Windows COFF `.obj` relocatable object parsing (`AMD64` `0x8664` and `ARM64` `0xAA64`) in `src/pe.rs` and wired it into `audit_archive`, `audit_input_multi`, and `-r` directory discovery so MSVC/LLVM `.lib` static archives and standalone `.obj` files scan cleanly with COFF symbol attribution while skipping Windows import stubs (`0x0000 0xFFFF`) and metadata members (#30).
+- Hardened `src/archive.rs` with a `MAX_ARCHIVE_MEMBERS = 100_000` (`ArchiveError::TooManyMembers`) guard against crafted archive bombs and added 1,500 mutated archive and COFF64 object fuzz cases (#30).
+- Added standards-compliant JUnit XML output (`--format junit`, `src/junit.rs`) across `scan`, `check`, `diff`, recursive batches, and directory diffs with strict XML 1.0 character escaping and control-char stripping, archive member expansion (`<archive>(<member>)`), `<properties>`, `<system-out>`, and `<failure>` diagnostics for GitLab CI, Jenkins, Azure DevOps, and GitHub Test Reporter, plus `junit` and `junit-file` support in `action.yml`, shell completions, and `isa-audit man` (#30).
+
 ## [0.8.0] - 2026-11-30
 
 ### RISC-V 64 (`EM_RISCV`) support
