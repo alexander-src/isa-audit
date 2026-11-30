@@ -249,7 +249,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    subcommands=(");
     let _ = writeln!(
         out,
-        "        'scan:Scan ELF64 binaries, archives, or directories for x86-64 ISA extensions'"
+        "        'scan:Scan ELF64 binaries, archives, or directories for x86-64/AArch64 ISA extensions'"
     );
     let _ = writeln!(
         out,

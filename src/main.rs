@@ -14,7 +14,7 @@ use isa_audit::analyzer::{
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::completions::{render_completions, Shell};
 use isa_audit::config::PolicyConfig;
-use isa_audit::isa::{parse_feature_list, IsaFeature, TargetProfile};
+use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::report::{
     render_batch_github, render_batch_json, render_batch_markdown, render_batch_sarif,
     render_batch_text, render_bench_json, render_bench_text, render_diff_github, render_diff_json,
@@ -84,7 +84,7 @@ fn help_text(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Root => {
             "\
-isa-audit: x86-64 ELF64 binary and Unix .a archive ISA feature auditor and CI gate
+isa-audit: x86-64/AArch64 ELF64 binary and Unix .a archive ISA feature auditor and CI gate
 
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--exclude GLOB]...
@@ -103,7 +103,7 @@ USAGE:
   isa-audit profiles    [--format text|json|markdown] [--out FILE]
   isa-audit completions <bash|zsh|fish>    [--out FILE]
 
-PROFILES:
+PROFILES (x86-64):
   x86-64-v1       Baseline x86-64 (SSE/SSE2)
   x86-64-v2       v1 + SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B
   avx-no-fma      v2 + AVX, AES-NI, PCLMULQDQ (forbids FMA3/AVX2/AVX-512)
@@ -113,6 +113,14 @@ PROFILES:
   zen4            icelake + AVX-512BF16
   zen5            zen4 + AVX-VNNI
   sapphirerapids  zen5 + AVX-512FP16
+
+PROFILES (aarch64):
+  armv8.0-a       Baseline ARMv8.0-A (NEON/FP)
+  armv8.1-a       armv8.0-a + CRC32, LSE, RDM
+  armv8.2-a       armv8.1-a + AES, PMULL, SHA2, FP16, DOTPROD, RCPC
+  armv8.4-a       armv8.2-a + SHA3, PAUTH
+  neoverse-v1     armv8.4-a + BF16, I8MM, SVE
+  neoverse-v2     neoverse-v1 + BTI, SVE2
 
 Run 'isa-audit <subcommand> --help' for subcommand details.
 All value-taking long flags accept both '--flag VALUE' and '--flag=VALUE'.
@@ -337,7 +345,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut cli_ignore_ifunc = false;
     let mut cli_excludes: Vec<String> = Vec::new();
     let mut fail_fast = false;
-    let mut has_cli_target = false;
+    let mut cli_target_arch: Option<TargetArch> = None;
     let mut cli_max_findings: Option<usize> = None;
     let mut top_n: usize = 25;
     let mut by_symbol = false;
@@ -395,7 +403,17 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             "--target" | "-t" => {
                 let v = take_value(rest, &mut i, "--target", inline)?;
                 let profile = TargetProfile::from_str(&v)?;
-                has_cli_target = true;
+                if let Some(prev_arch) = cli_target_arch {
+                    if prev_arch != profile.arch() {
+                        return Err(format!(
+                            "conflicting --target architectures: cannot combine {prev_arch} with {} ({})",
+                            profile.id(),
+                            profile.arch()
+                        ));
+                    }
+                } else {
+                    cli_target_arch = Some(profile.arch());
+                }
                 cli_target_forbidden.extend(profile.forbidden_features());
             }
             "--allow" => {
@@ -464,6 +482,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         None => PolicyConfig::default(),
     };
 
+    let has_cli_target = cli_target_arch.is_some();
     let has_effective_target = has_cli_target || cfg.target.is_some();
     let has_effective_forbid = !cli_forbid.is_empty() || !cfg.forbid.is_empty();
     if cmd == "check" && !has_effective_target && !has_effective_forbid {
@@ -471,6 +490,29 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             "check requires at least one of --target <profile>, --forbid <features>, or --config <file> with a target/forbid policy"
                 .to_string(),
         );
+    }
+
+    // Determine and validate policy target architecture across target/allow/forbid.
+    let mut expected_arch = cli_target_arch.or_else(|| cfg.target.map(TargetProfile::arch));
+    for (src_label, feats) in [
+        ("config allow", &cfg.allow),
+        ("config forbid", &cfg.forbid),
+        ("--allow", &cli_allow),
+        ("--forbid", &cli_forbid),
+    ] {
+        for &feat in feats {
+            if let Some(arch) = expected_arch {
+                if feat.arch() != arch {
+                    return Err(format!(
+                        "architecture mismatch in {src_label}: feature '{}' belongs to {}, but policy targets {arch}",
+                        feat.id(),
+                        feat.arch()
+                    ));
+                }
+            } else {
+                expected_arch = Some(feat.arch());
+            }
+        }
     }
 
     // Policy precedence:
@@ -510,6 +552,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         by_symbol,
         allow_symbols,
         ignore_ifunc,
+        expected_arch,
     };
 
     let audit_args = AuditArgs {
@@ -802,12 +845,12 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     if discovered.files.is_empty() {
         if discovered.excluded > 0 {
             return Err(format!(
-                "no x86-64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s), excluded {} by pattern)",
+                "no x86-64/AArch64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s), excluded {} by pattern)",
                 discovered.skipped_non_elf, discovered.excluded
             ));
         }
         return Err(format!(
-            "no x86-64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s))",
+            "no x86-64/AArch64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s))",
             discovered.skipped_non_elf
         ));
     }
@@ -1076,6 +1119,7 @@ mod tests {
                     by_symbol: true,
                     allow_symbols: Vec::new(),
                     ignore_ifunc: false,
+                    expected_arch: None,
                 },
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("report.txt")),
@@ -1133,6 +1177,7 @@ mod tests {
                         features: Some(BTreeSet::from([IsaFeature::Avx, IsaFeature::Avx2])),
                     }],
                     ignore_ifunc: true,
+                    expected_arch: Some(TargetArch::X86_64),
                 },
                 format: ReportFormat::Sarif,
                 out: None,

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::analyzer::{AuditReport, DiffReport, Finding, SymbolSummary};
-use crate::isa::{infer_min_profile, profile_rank, IsaFeature, TargetProfile};
+use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
 
 /// Output report format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,7 @@ fn json_escape(s: &str) -> String {
 pub fn render_text(report: &AuditReport, top_n: usize) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "isa-audit report: {}", report.path);
+    let _ = writeln!(out, "  arch          : {}", report.arch);
     let _ = writeln!(out, "  min-profile   : {}", report.min_profile);
     if !report.members_scanned.is_empty() {
         let _ = writeln!(out, "  members       : {}", report.members_scanned.len());
@@ -197,6 +198,11 @@ fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
         env!("CARGO_PKG_VERSION")
     );
     let _ = writeln!(out, "{pad}  \"path\": {},", json_escape(&report.path));
+    let _ = writeln!(
+        out,
+        "{pad}  \"arch\": {},",
+        json_escape(report.arch.as_str())
+    );
     let _ = writeln!(out, "{pad}  \"passed\": {},", report.passed());
     let _ = writeln!(
         out,
@@ -774,7 +780,8 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
     let _ = writeln!(out, "### isa-audit: {}\n", md_code_span(&report.path));
 
     let mut summary = format!(
-        "- Minimum profile: `{}`\n- Scanned: {} section(s), {} bytes, {} instructions ({} recovery steps)\n",
+        "- Architecture: `{}`\n- Minimum profile: `{}`\n- Scanned: {} section(s), {} bytes, {} instructions ({} recovery steps)\n",
+        report.arch,
         report.min_profile,
         report.sections_scanned.len(),
         report.total_bytes_scanned,
@@ -975,29 +982,46 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
 pub fn render_profiles_text() -> String {
     let mut out = String::new();
     let _ = writeln!(out, "isa-audit target profiles:\n");
-    for &profile in TargetProfile::ALL {
-        let aliases = profile.aliases().join(", ");
-        let allowed = profile.allowed_features();
-        let feat_ids: Vec<&str> = allowed.iter().map(|f| f.id()).collect();
-        let _ = writeln!(
-            out,
-            "  {:<15} (aliases: {aliases})\n    description : {}\n    features    : {}\n",
-            profile.id(),
-            profile.description(),
-            feat_ids.join(", ")
-        );
+    for (heading, profiles) in [
+        ("x86-64 profiles:", TargetProfile::X86_64_ALL),
+        ("aarch64 profiles:", TargetProfile::AARCH64_ALL),
+    ] {
+        let _ = writeln!(out, "{heading}");
+        for &profile in profiles {
+            let aliases = profile.aliases();
+            let allowed = profile.allowed_features();
+            let feat_ids: Vec<&str> = allowed.iter().map(|f| f.id()).collect();
+            if aliases.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "  {:<15}\n    description : {}\n    features    : {}\n",
+                    profile.id(),
+                    profile.description(),
+                    feat_ids.join(", ")
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {:<15} (aliases: {})\n    description : {}\n    features    : {}\n",
+                    profile.id(),
+                    aliases.join(", "),
+                    profile.description(),
+                    feat_ids.join(", ")
+                );
+            }
+        }
     }
 
     let v4_allowed = TargetProfile::X86_64V4.allowed_features();
     let extra: Vec<&str> = IsaFeature::ALL_EXTENSIONS
         .iter()
         .copied()
-        .filter(|f| !v4_allowed.contains(f))
+        .filter(|f| f.arch() == TargetArch::X86_64 && !v4_allowed.contains(f))
         .map(IsaFeature::id)
         .collect();
     let _ = writeln!(
         out,
-        "Standalone extensions (outside x86-64-v1..v4; use --allow/--forbid):\n  {}",
+        "Standalone x86-64 extensions (outside x86-64-v1..v4; use --allow/--forbid):\n  {}",
         extra.join(", ")
     );
     out
@@ -1020,6 +1044,11 @@ pub fn render_profiles_json() -> String {
         let allowed = profile.allowed_features();
         let _ = writeln!(out, "    {{");
         let _ = writeln!(out, "      \"id\": {},", json_escape(profile.id()));
+        let _ = writeln!(
+            out,
+            "      \"arch\": {},",
+            json_escape(profile.arch().as_str())
+        );
         out.push_str("      \"aliases\": [");
         for (a_idx, alias) in profile.aliases().iter().enumerate() {
             if a_idx > 0 {
@@ -1049,7 +1078,7 @@ pub fn render_profiles_json() -> String {
     let extra: Vec<IsaFeature> = IsaFeature::ALL_EXTENSIONS
         .iter()
         .copied()
-        .filter(|f| !v4_allowed.contains(f))
+        .filter(|f| f.arch() == TargetArch::X86_64 && !v4_allowed.contains(f))
         .collect();
     out.push_str("  \"extra_extensions\": [");
     for (idx, feat) in extra.iter().enumerate() {
@@ -1065,29 +1094,35 @@ pub fn render_profiles_json() -> String {
 /// Renders all built-in microarchitecture target profiles as GitHub-flavored Markdown.
 pub fn render_profiles_markdown() -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "### isa-audit Target Profiles\n");
-    let _ = writeln!(out, "| Profile | Aliases | Description | Features |");
-    let _ = writeln!(out, "| --- | --- | --- | --- |");
+    let _ = writeln!(out, "### isa-audit Target Profiles");
+    for (heading, profiles) in [
+        ("x86-64", TargetProfile::X86_64_ALL),
+        ("aarch64", TargetProfile::AARCH64_ALL),
+    ] {
+        let _ = writeln!(out, "\n#### {heading}\n");
+        let _ = writeln!(out, "| Profile | Aliases | Description | Features |");
+        let _ = writeln!(out, "| --- | --- | --- | --- |");
 
-    for &profile in TargetProfile::ALL {
-        let aliases: Vec<String> = profile.aliases().iter().map(|a| md_code_span(a)).collect();
-        let allowed = profile.allowed_features();
-        let feats: Vec<String> = allowed.iter().map(|f| md_code_span(f.id())).collect();
-        let _ = writeln!(
-            out,
-            "| {} | {} | {} | {} |",
-            md_code_span(profile.id()),
-            aliases.join(", "),
-            profile.description(),
-            feats.join(", ")
-        );
+        for &profile in profiles {
+            let aliases: Vec<String> = profile.aliases().iter().map(|a| md_code_span(a)).collect();
+            let allowed = profile.allowed_features();
+            let feats: Vec<String> = allowed.iter().map(|f| md_code_span(f.id())).collect();
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
+                md_code_span(profile.id()),
+                aliases.join(", "),
+                profile.description(),
+                feats.join(", ")
+            );
+        }
     }
 
     let v4_allowed = TargetProfile::X86_64V4.allowed_features();
     let extra: Vec<String> = IsaFeature::ALL_EXTENSIONS
         .iter()
         .copied()
-        .filter(|f| !v4_allowed.contains(f))
+        .filter(|f| f.arch() == TargetArch::X86_64 && !v4_allowed.contains(f))
         .map(|f| md_code_span(f.id()))
         .collect();
     let _ = writeln!(
@@ -1180,7 +1215,7 @@ pub fn render_github(report: &AuditReport) -> String {
         let non_base: Vec<&str> = report
             .feature_counts
             .keys()
-            .filter(|&&f| f != IsaFeature::Baseline)
+            .filter(|&&f| !f.is_baseline())
             .map(|f| f.label())
             .collect();
         let feat_desc = if non_base.is_empty() {
@@ -1260,6 +1295,7 @@ struct BatchTotals {
     violations_truncated: bool,
     forbidden_policy: BTreeSet<IsaFeature>,
     feature_counts: BTreeMap<IsaFeature, u64>,
+    arch_label: &'static str,
     min_profile: &'static str,
 }
 
@@ -1276,8 +1312,17 @@ impl BatchTotals {
         let mut violations_truncated = false;
         let mut forbidden_policy = BTreeSet::new();
         let mut feature_counts: BTreeMap<IsaFeature, u64> = BTreeMap::new();
+        let mut common_arch: Option<TargetArch> = None;
+        let mut mixed_arch = false;
 
         for r in reports {
+            if let Some(prev) = common_arch {
+                if prev != r.arch {
+                    mixed_arch = true;
+                }
+            } else {
+                common_arch = Some(r.arch);
+            }
             total_bytes_scanned += r.total_bytes_scanned;
             total_instructions += r.total_instructions;
             invalid_steps += r.invalid_steps;
@@ -1291,7 +1336,12 @@ impl BatchTotals {
         }
 
         let observed: BTreeSet<IsaFeature> = feature_counts.keys().copied().collect();
-        let min_profile = infer_min_profile(&observed);
+        let (arch_label, min_profile) = if mixed_arch {
+            ("mixed", "mixed")
+        } else {
+            let arch = common_arch.unwrap_or(TargetArch::X86_64);
+            (arch.as_str(), infer_min_profile_for_arch(arch, &observed))
+        };
 
         Self {
             files_scanned,
@@ -1306,6 +1356,7 @@ impl BatchTotals {
             violations_truncated,
             forbidden_policy,
             feature_counts,
+            arch_label,
             min_profile,
         }
     }
@@ -1348,6 +1399,7 @@ pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n:
         "  files scanned : {} ({} passed, {} failed, {} skipped non-ELF)",
         totals.files_scanned, totals.files_passed, totals.files_failed, skipped_non_elf
     );
+    let _ = writeln!(out, "  arch          : {}", totals.arch_label);
     let _ = writeln!(out, "  min-profile   : {}", totals.min_profile);
     let _ = writeln!(
         out,
@@ -1513,6 +1565,7 @@ pub fn render_batch_json(reports: &[AuditReport], skipped_non_elf: usize) -> Str
     let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
     let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "  \"mode\": \"batch\",");
+    let _ = writeln!(out, "  \"arch\": {},", json_escape(totals.arch_label));
     let _ = writeln!(out, "  \"passed\": {},", totals.passed);
     let _ = writeln!(
         out,
@@ -1592,6 +1645,7 @@ pub fn render_batch_markdown(
         "- Files scanned: {} ({} passed, {} failed, {} skipped non-ELF)",
         totals.files_scanned, totals.files_passed, totals.files_failed, skipped_non_elf
     );
+    let _ = writeln!(out, "- Architecture: `{}`", totals.arch_label);
     let _ = writeln!(out, "- Minimum profile: `{}`", totals.min_profile);
     let _ = writeln!(
         out,
@@ -1957,6 +2011,7 @@ mod tests {
 
         let report = AuditReport {
             path: ".\\build\\my app\\kernel [1].o".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -2104,6 +2159,7 @@ mod tests {
     fn render_json_includes_sections_scanned_and_violations_truncated() {
         let report = AuditReport {
             path: "app.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: vec![
                 SectionSummary {
@@ -2165,6 +2221,7 @@ mod tests {
 
         let report = AuditReport {
             path: "dir|1/bin`x\ny\rz.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -2218,6 +2275,7 @@ mod tests {
     fn renders_by_symbol_breakdown_in_text_json_and_markdown() {
         let report = AuditReport {
             path: "app.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -2278,6 +2336,7 @@ mod tests {
     fn render_github_and_diff_github_emit_escaped_annotations() {
         let failing = AuditReport {
             path: "dir:1/my,bin%2.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -2382,6 +2441,7 @@ mod tests {
     fn render_batch_formats_aggregate_multi_file_reports() {
         let pass_rep = AuditReport {
             path: "build/a.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -2404,6 +2464,7 @@ mod tests {
         };
         let fail_rep = AuditReport {
             path: "build/b fma.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -2470,6 +2531,7 @@ mod tests {
     fn render_batch_by_symbol_renders_ranked_tables_in_text_and_markdown() {
         let rep_a = AuditReport {
             path: "build/a.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: Vec::new(),
             total_bytes_scanned: 16,
@@ -2493,6 +2555,7 @@ mod tests {
         };
         let rep_b = AuditReport {
             path: "build/b.a".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: vec!["kern.o".to_string()],
             sections_scanned: Vec::new(),
             total_bytes_scanned: 32,
@@ -2558,6 +2621,7 @@ mod tests {
     fn renders_suppressed_violations_across_text_json_markdown_and_batch() {
         let rep = AuditReport {
             path: "dispatch.elf".to_string(),
+            arch: TargetArch::X86_64,
             members_scanned: Vec::new(),
             sections_scanned: Vec::new(),
             total_bytes_scanned: 24,
