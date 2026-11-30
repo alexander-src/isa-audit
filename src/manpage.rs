@@ -327,7 +327,21 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BI \\-\\-exclude \" GLOB\"");
     let _ = writeln!(
         out,
-        "Exclude directory entries whose relative path or filename matches \\fIGLOB\\fR (supports \\fB*\\fR, \\fB?\\fR, and \\fB**\\fR; repeatable across \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR)."
+        "Exclude directory entries whose relative path or filename matches \\fIGLOB\\fR (supports \\fB*\\fR, \\fB?\\fR, and \\fB**\\fR; repeatable across \\fBscan\\fR, \\fBcheck\\fR, \\fBmatrix\\fR, and \\fBdiff\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-member \" GLOB\"");
+    let _ = writeln!(
+        out,
+        "Restrict static archive (\\&.a and Windows \\&.lib) scanning to members whose path or basename matches \\fIGLOB\\fR (supports \\fB*\\fR, \\fB?\\fR, and \\fB**\\fR; repeatable across \\fBscan\\fR, \\fBcheck\\fR, and \\fBmatrix\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-exclude\\-member \" GLOB\"");
+    let _ = writeln!(
+        out,
+        "Skip static archive (\\&.a and Windows \\&.lib) members whose path or basename matches \\fIGLOB\\fR (takes precedence over \\fB\\-\\-member\\fR; repeatable across \\fBscan\\fR, \\fBcheck\\fR, and \\fBmatrix\\fR)."
     );
 
     let _ = writeln!(out, ".TP");
@@ -350,7 +364,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-f \", \" \\-\\-format \" \" \\fIFORMAT\\fR");
     let _ = writeln!(
         out,
-        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, and \\fBjunit\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR, and \\fBcsv\\fR for \\fBmatrix\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
+        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, \\fBjunit\\fR, and \\fBcsv\\fR for \\fBscan\\fR and \\fBcheck\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR, \\fBgithub\\fR, \\fBhtml\\fR, and \\fBjunit\\fR for \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR, and \\fBcsv\\fR for \\fBmatrix\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -519,7 +533,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B csv");
     let _ = writeln!(
         out,
-        "Strict RFC 4180 CSV compatibility table (\\fBmatrix\\fR only) with \\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells for CI ingestion and spreadsheets."
+        "Strict RFC 4180 CSV output for \\fBscan\\fR, \\fBcheck\\fR (\\fBpath,arch,container,profile,status,min_profile,total_insns,non_baseline_insns,features,violation_count\\fR), and \\fBmatrix\\fR (\\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells) for DuckDB, pandas, CI ingestion, and spreadsheets."
     );
 
     // CONFIGURATION FILE
@@ -765,6 +779,23 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Export a recursive directory scan as strict RFC 4180 CSV or filter specific members inside a static archive:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit scan \\-r ./dist/ \\-\\-format csv \\-\\-out audit.csv"
+    );
+    let _ = writeln!(
+        out,
+        "isa\\-audit check ./build/libvendor.a \\-\\-target x86\\-64\\-v3 \\-\\-member \"core_*.o\" \\-\\-exclude\\-member \"*_avx512.o\""
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -858,6 +889,8 @@ mod tests {
             "powershell",
             "\\-\\-recursive",
             "\\-\\-exclude",
+            "\\-\\-member",
+            "\\-\\-exclude\\-member",
             "\\-\\-fail\\-fast",
             "\\-\\-fail\\-on\\-regression",
             "\\-\\-format",

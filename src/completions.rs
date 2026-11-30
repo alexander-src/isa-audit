@@ -59,7 +59,8 @@ const SUBCOMMANDS: &[&str] = &[
     "help",
 ];
 
-const ALL_FORMATS: &str = "text json sarif markdown github html junit";
+const AUDIT_FORMATS: &str = "text json sarif markdown github html junit csv";
+const DIFF_FORMATS: &str = "text json sarif markdown github html junit";
 const MATRIX_FORMATS: &str = "text json markdown html csv";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
@@ -108,7 +109,8 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    local subcommands=\"{subcommands}\"");
     let _ = writeln!(out, "    local profiles=\"{profiles}\"");
     let _ = writeln!(out, "    local features=\"{features}\"");
-    let _ = writeln!(out, "    local formats=\"{ALL_FORMATS}\"");
+    let _ = writeln!(out, "    local audit_formats=\"{AUDIT_FORMATS}\"");
+    let _ = writeln!(out, "    local diff_formats=\"{DIFF_FORMATS}\"");
     let _ = writeln!(out, "    local matrix_formats=\"{MATRIX_FORMATS}\"");
     let _ = writeln!(out, "    local profile_formats=\"{PROFILE_FORMATS}\"");
     let _ = writeln!(out, "    local bench_formats=\"{BENCH_FORMATS}\"");
@@ -181,7 +183,11 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                *) COMPREPLY=( $(compgen -W \"$formats\" -- \"$cur\") ) ;;"
+        "                diff) COMPREPLY=( $(compgen -W \"$diff_formats\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(
+        out,
+        "                *) COMPREPLY=( $(compgen -W \"$audit_formats\" -- \"$cur\") ) ;;"
     );
     let _ = writeln!(out, "            esac");
     let _ = writeln!(out, "            return 0");
@@ -192,7 +198,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(
         out,
-        "        -s|--section|--allow-symbol|--exclude|--top|--top-symbols|--max-findings|--max-samples|-n|--iterations)"
+        "        -s|--section|--allow-symbol|--exclude|--member|--exclude-member|--top|--top-symbols|--max-findings|--max-samples|-n|--iterations)"
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -203,7 +209,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --profile --allow-symbol --ignore-ifunc --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --top --max-findings -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude --member --exclude-member -q --quiet -f --format -o --out -s --section --forbid --target -t --profile --allow-symbol --ignore-ifunc --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --top --max-findings -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -216,7 +222,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --member --exclude-member --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -229,7 +235,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -p --profiles --arch --allow-symbol --ignore-ifunc -r --recursive --exclude -s --section -f --format --theme -o --out -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -p --profiles --arch --allow-symbol --ignore-ifunc -r --recursive --exclude --member --exclude-member -s --section -f --format --theme -o --out -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -415,8 +421,16 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         out,
         "                        '*--exclude[Exclude matching directory entries]:glob:' \\"
     );
+    let _ = writeln!(
+        out,
+        "                        '*--member[Include only matching archive members]:glob:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '*--exclude-member[Exclude matching archive members]:glob:' \\"
+    );
     let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
-    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({AUDIT_FORMATS})' \\");
     let _ = writeln!(
         out,
         "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
@@ -500,10 +514,18 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "                        '*--member[Include only matching archive members]:glob:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '*--exclude-member[Exclude matching archive members]:glob:' \\"
+    );
+    let _ = writeln!(
+        out,
         "                        '--fail-fast[Stop batch check after first failing target]' \\"
     );
     let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
-    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({AUDIT_FORMATS})' \\");
     let _ = writeln!(
         out,
         "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
@@ -570,6 +592,14 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         out,
         "                        '*--exclude[Exclude matching directory entries]:glob:' \\"
     );
+    let _ = writeln!(
+        out,
+        "                        '*--member[Include only matching archive members]:glob:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '*--exclude-member[Exclude matching archive members]:glob:' \\"
+    );
     let _ = writeln!(out, "                        '(-s --section)'{{-s,--section}}'[Audit only section NAME]:section:' \\");
     let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({MATRIX_FORMATS})' \\");
     let _ = writeln!(
@@ -606,7 +636,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         "                        '--by-symbol[Attribute added/removed ISA features to ELF symbols]' \\"
     );
     let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
-    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({DIFF_FORMATS})' \\");
     let _ = writeln!(
         out,
         "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
@@ -813,6 +843,14 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix' -l member -r -d 'Include only matching archive members'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix' -l exclude-member -r -d 'Exclude matching archive members'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from matrix' -s p -l profiles -xa '{profiles}' -d 'Restrict matrix to listed profiles'"
     );
     let _ = writeln!(
@@ -845,7 +883,11 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -s f -l format -xa '{ALL_FORMATS}' -d 'Output format'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s f -l format -xa '{AUDIT_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from diff' -s f -l format -xa '{DIFF_FORMATS}' -d 'Output format'"
     );
     let _ = writeln!(
         out,
@@ -966,7 +1008,8 @@ fn render_powershell(profiles: &str, features: &str) -> String {
         .join(", ");
     let profiles_arr = ps_string_array(profiles);
     let features_arr = ps_string_array(features);
-    let all_formats_arr = ps_string_array(ALL_FORMATS);
+    let audit_formats_arr = ps_string_array(AUDIT_FORMATS);
+    let diff_formats_arr = ps_string_array(DIFF_FORMATS);
     let matrix_formats_arr = ps_string_array(MATRIX_FORMATS);
     let profile_formats_arr = ps_string_array(PROFILE_FORMATS);
     let bench_formats_arr = ps_string_array(BENCH_FORMATS);
@@ -993,7 +1036,8 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    $subcommands = @({subcommands_arr})");
     let _ = writeln!(out, "    $profiles = @({profiles_arr})");
     let _ = writeln!(out, "    $features = @({features_arr})");
-    let _ = writeln!(out, "    $allFormats = @({all_formats_arr})");
+    let _ = writeln!(out, "    $auditFormats = @({audit_formats_arr})");
+    let _ = writeln!(out, "    $diffFormats = @({diff_formats_arr})");
     let _ = writeln!(out, "    $matrixFormats = @({matrix_formats_arr})");
     let _ = writeln!(out, "    $profileFormats = @({profile_formats_arr})");
     let _ = writeln!(out, "    $benchFormats = @({bench_formats_arr})");
@@ -1063,7 +1107,11 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                default {{ $candidates = $allFormats }}"
+        "                'diff' {{ $candidates = $diffFormats }}"
+    );
+    let _ = writeln!(
+        out,
+        "                default {{ $candidates = $auditFormats }}"
     );
     let _ = writeln!(out, "            }}");
     let _ = writeln!(out, "        }}");
@@ -1071,15 +1119,15 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            switch ($subcmd) {{");
     let _ = writeln!(
         out,
-        "                'scan' {{ $candidates = @('-c', '--config', '--arch', '-r', '--recursive', '--exclude', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--forbid', '-t', '--target', '--profile', '--allow-symbol', '--ignore-ifunc', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--top', '--max-findings', '-h', '--help') }}"
+        "                'scan' {{ $candidates = @('-c', '--config', '--arch', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--forbid', '-t', '--target', '--profile', '--allow-symbol', '--ignore-ifunc', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--top', '--max-findings', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
-        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--fail-fast', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
+        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '--fail-fast', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
-        "                'matrix' {{ $candidates = @('-c', '--config', '-p', '--profiles', '--arch', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '-s', '--section', '-f', '--format', '--theme', '-o', '--out', '-h', '--help') }}"
+        "                'matrix' {{ $candidates = @('-c', '--config', '-p', '--profiles', '--arch', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '-s', '--section', '-f', '--format', '--theme', '-o', '--out', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
@@ -1165,6 +1213,8 @@ mod tests {
             "--ignore-ifunc",
             "--ignore",
             "--exclude",
+            "--member",
+            "--exclude-member",
             "--fail-fast",
             "--format",
             "--section",

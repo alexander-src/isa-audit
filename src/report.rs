@@ -5,6 +5,7 @@ use crate::analyzer::{AuditReport, FeatureSample, Finding, SymbolSummary};
 use crate::config::CustomProfile;
 use crate::diff::{DiffReport, DirDiffEntry, DirDiffReport, SymbolFeatureAttribution};
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
+use crate::matrix::csv_escape;
 
 pub use crate::html::{
     render_batch_html, render_batch_html_with_top_symbols, render_diff_html, render_dir_diff_html,
@@ -3274,6 +3275,64 @@ pub fn render_batch_github(reports: &[AuditReport]) -> String {
     out
 }
 
+/// Renders a single audited binary/archive report as strict RFC 4180 CSV.
+///
+/// Header columns:
+/// `path,arch,container,profile,status,min_profile,total_insns,non_baseline_insns,features,violation_count`
+pub fn render_csv(report: &AuditReport) -> String {
+    render_batch_csv(std::slice::from_ref(report))
+}
+
+/// Renders one or more audited binary/archive reports as strict RFC 4180 CSV.
+///
+/// Header columns:
+/// `path,arch,container,profile,status,min_profile,total_insns,non_baseline_insns,features,violation_count`
+pub fn render_batch_csv(reports: &[AuditReport]) -> String {
+    let mut out = String::with_capacity(128 + reports.len() * 128);
+    out.push_str(
+        "path,arch,container,profile,status,min_profile,total_insns,non_baseline_insns,features,violation_count\n",
+    );
+    for report in reports {
+        let status = if report.forbidden_policy.is_empty() {
+            "SCAN"
+        } else if report.passed() {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        let non_baseline_insns: u64 = report
+            .feature_counts
+            .iter()
+            .filter(|(f, _)| !f.is_baseline())
+            .map(|(_, &c)| c)
+            .sum();
+        let mut feature_ids: Vec<&str> = report
+            .feature_counts
+            .keys()
+            .filter(|f| !f.is_baseline())
+            .map(|f| f.id())
+            .collect();
+        feature_ids.sort_unstable();
+        let features_str = feature_ids.join(";");
+
+        let _ = writeln!(
+            out,
+            "{},{},{},{},{},{},{},{},{},{}",
+            csv_escape(&report.path),
+            csv_escape(report.arch.as_str()),
+            csv_escape(report.container),
+            csv_escape(report.target_profile.as_deref().unwrap_or("")),
+            status,
+            csv_escape(report.min_profile),
+            report.total_instructions,
+            non_baseline_insns,
+            csv_escape(&features_str),
+            report.total_violations
+        );
+    }
+    out
+}
+
 /// Summary metrics for an `isa-audit bench` throughput run.
 #[derive(Debug, Clone)]
 pub struct BenchReport {
@@ -3477,6 +3536,8 @@ mod tests {
         let report = AuditReport {
             path: ".\\build\\my app\\kernel [1].o".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -3635,6 +3696,8 @@ mod tests {
         let report = AuditReport {
             path: "app.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![
                 SectionSummary {
@@ -3701,6 +3764,8 @@ mod tests {
         let report = AuditReport {
             path: "dir|1/bin`x\ny\rz.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -3759,6 +3824,8 @@ mod tests {
         let report = AuditReport {
             path: "app.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -3823,6 +3890,8 @@ mod tests {
         let failing = AuditReport {
             path: "dir:1/my,bin%2.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -3936,6 +4005,8 @@ mod tests {
         let pass_rep = AuditReport {
             path: "build/a.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -3962,6 +4033,8 @@ mod tests {
         let fail_rep = AuditReport {
             path: "build/b fma.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: vec![SectionSummary {
                 name: ".text".to_string(),
@@ -4033,6 +4106,8 @@ mod tests {
         let rep_a = AuditReport {
             path: "build/a.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: Vec::new(),
             total_bytes_scanned: 16,
@@ -4060,6 +4135,8 @@ mod tests {
         let rep_b = AuditReport {
             path: "build/b.a".to_string(),
             arch: TargetArch::X86_64,
+            container: "archive",
+            target_profile: None,
             members_scanned: vec!["kern.o".to_string()],
             sections_scanned: Vec::new(),
             total_bytes_scanned: 32,
@@ -4129,6 +4206,8 @@ mod tests {
         let rep = AuditReport {
             path: "dispatch.elf".to_string(),
             arch: TargetArch::X86_64,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: Vec::new(),
             total_bytes_scanned: 24,

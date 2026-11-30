@@ -764,6 +764,8 @@ mod tests {
         AuditReport {
             path: path.to_string(),
             arch,
+            container: "elf64",
+            target_profile: None,
             members_scanned: Vec::new(),
             sections_scanned: Vec::new(),
             total_bytes_scanned: 32,
