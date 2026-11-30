@@ -656,6 +656,188 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
     assert!(hc_out.contains("--allow") && hc_out.contains("PRECEDENCE:"));
 }
 
+fn build_elf_with_symbols(text: &[u8], symbols: &[(&str, u64, u64)]) -> Vec<u8> {
+    let text_vaddr: u64 = 0x401000;
+    let mut buf = vec![0u8; 64];
+
+    let text_off = buf.len() as u64;
+    buf.extend_from_slice(text);
+
+    let shstrtab_off = buf.len() as u64;
+    let shstrtab = b"\0.text\0.shstrtab\0.strtab\0.symtab\0";
+    buf.extend_from_slice(shstrtab);
+
+    let strtab_off = buf.len() as u64;
+    let mut strtab = vec![0u8];
+    let mut name_offs = Vec::new();
+    for &(name, _, _) in symbols {
+        name_offs.push(strtab.len() as u32);
+        strtab.extend_from_slice(name.as_bytes());
+        strtab.push(0);
+    }
+    buf.extend_from_slice(&strtab);
+
+    while buf.len() % 8 != 0 {
+        buf.push(0);
+    }
+    let symtab_off = buf.len() as u64;
+    buf.extend_from_slice(&[0u8; 24]); // STN_UNDEF
+    for (idx, &(_, rel_off, size)) in symbols.iter().enumerate() {
+        let mut ent = [0u8; 24];
+        ent[0..4].copy_from_slice(&name_offs[idx].to_le_bytes());
+        ent[4] = (1 << 4) | 2; // STB_GLOBAL | STT_FUNC
+        ent[6..8].copy_from_slice(&1u16.to_le_bytes());
+        ent[8..16].copy_from_slice(&(text_vaddr + rel_off).to_le_bytes());
+        ent[16..24].copy_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&ent);
+    }
+    let symtab_size = (buf.len() as u64) - symtab_off;
+
+    while buf.len() % 8 != 0 {
+        buf.push(0);
+    }
+    let shoff = buf.len() as u64;
+
+    let push_shdr = |out: &mut Vec<u8>,
+                     sh_name: u32,
+                     sh_type: u32,
+                     sh_flags: u64,
+                     sh_addr: u64,
+                     sh_offset: u64,
+                     sh_size: u64,
+                     sh_link: u32,
+                     sh_entsize: u64| {
+        let mut sh = [0u8; 64];
+        sh[0..4].copy_from_slice(&sh_name.to_le_bytes());
+        sh[4..8].copy_from_slice(&sh_type.to_le_bytes());
+        sh[8..16].copy_from_slice(&sh_flags.to_le_bytes());
+        sh[16..24].copy_from_slice(&sh_addr.to_le_bytes());
+        sh[24..32].copy_from_slice(&sh_offset.to_le_bytes());
+        sh[32..40].copy_from_slice(&sh_size.to_le_bytes());
+        sh[40..44].copy_from_slice(&sh_link.to_le_bytes());
+        sh[56..64].copy_from_slice(&sh_entsize.to_le_bytes());
+        out.extend_from_slice(&sh);
+    };
+
+    push_shdr(&mut buf, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_shdr(
+        &mut buf,
+        1,
+        1,
+        0x6,
+        text_vaddr,
+        text_off,
+        text.len() as u64,
+        0,
+        0,
+    );
+    push_shdr(
+        &mut buf,
+        7,
+        3,
+        0,
+        0,
+        shstrtab_off,
+        shstrtab.len() as u64,
+        0,
+        0,
+    );
+    push_shdr(&mut buf, 17, 3, 0, 0, strtab_off, strtab.len() as u64, 0, 0);
+    push_shdr(&mut buf, 25, 2, 0, 0, symtab_off, symtab_size, 3, 24);
+
+    buf[0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
+    buf[4] = 2;
+    buf[5] = 1;
+    buf[6] = 1;
+    buf[16..18].copy_from_slice(&2u16.to_le_bytes());
+    buf[18..20].copy_from_slice(&62u16.to_le_bytes());
+    buf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    buf[24..32].copy_from_slice(&text_vaddr.to_le_bytes());
+    buf[40..48].copy_from_slice(&shoff.to_le_bytes());
+    buf[52..54].copy_from_slice(&64u16.to_le_bytes());
+    buf[58..60].copy_from_slice(&64u16.to_le_bytes());
+    buf[60..62].copy_from_slice(&5u16.to_le_bytes());
+    buf[62..64].copy_from_slice(&2u16.to_le_bytes());
+    buf
+}
+
+#[test]
+fn cli_by_symbol_ranks_symbols_and_respects_top_in_text_json_and_markdown() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let fixture = std::env::temp_dir().join(format!("isa_audit_bysym_{pid}.elf"));
+
+    // baseline_fn @ 0 (len 2): nop; ret
+    // avx_fn      @ 2 (len 5): vaddps ymm0, ymm1, ymm2; ret
+    // fma_fn      @ 7 (len 11): vfmadd213ps xmm0, xmm1, xmm2 x2; ret
+    let code = [
+        0x90, 0xc3, // baseline_fn
+        0xc5, 0xf4, 0x58, 0xc2, 0xc3, // avx_fn
+        0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc3, // fma_fn
+    ];
+    let elf = build_elf_with_symbols(
+        &code,
+        &[("baseline_fn", 0, 2), ("avx_fn", 2, 5), ("fma_fn", 7, 11)],
+    );
+    fs::write(&fixture, elf).expect("write symbol fixture");
+    let fpath = fixture.to_str().unwrap();
+
+    // 1. Default scan JSON omits by_symbol
+    let plain = Command::new(bin)
+        .args(["scan", fpath, "--format=json"])
+        .output()
+        .expect("run plain scan json");
+    assert_eq!(plain.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&plain.stdout).contains("\"by_symbol\""));
+
+    // 2. scan --by-symbol --format=json includes ranked by_symbol (fma_fn before avx_fn, no baseline_fn)
+    let json = Command::new(bin)
+        .args(["scan", fpath, "--by-symbol", "--format=json"])
+        .output()
+        .expect("run by-symbol scan json");
+    assert_eq!(json.status.code(), Some(0));
+    let jtxt = String::from_utf8_lossy(&json.stdout);
+    assert!(jtxt.contains("\"by_symbol\": ["));
+    let pos_fma = jtxt.find("\"symbol\": \"fma_fn\"").expect("fma_fn in json");
+    let pos_avx = jtxt.find("\"symbol\": \"avx_fn\"").expect("avx_fn in json");
+    assert!(
+        pos_fma < pos_avx,
+        "higher ISA tier symbol fma_fn must rank before avx_fn"
+    );
+    assert!(!jtxt.contains("\"symbol\": \"baseline_fn\""));
+
+    // 3. scan --by-symbol --top=1 text output shows only top symbol
+    let text = Command::new(bin)
+        .args(["scan", fpath, "--by-symbol", "--top=1"])
+        .output()
+        .expect("run by-symbol scan text");
+    assert_eq!(text.status.code(), Some(0));
+    let ttxt = String::from_utf8_lossy(&text.stdout);
+    assert!(ttxt.contains("Non-Baseline ISA Features by Symbol (showing 1 of 2):"));
+    assert!(ttxt.contains("fma_fn"));
+    assert!(!ttxt.contains("avx_fn"));
+    assert!(ttxt.contains("1 additional symbol(s) omitted"));
+
+    // 4. check --by-symbol --format=markdown works cleanly
+    let md = Command::new(bin)
+        .args([
+            "check",
+            fpath,
+            "--target=x86-64-v3",
+            "--by-symbol",
+            "--format=markdown",
+        ])
+        .output()
+        .expect("run by-symbol check markdown");
+    assert_eq!(md.status.code(), Some(0));
+    let mtxt = String::from_utf8_lossy(&md.stdout);
+    assert!(mtxt.contains("#### Non-Baseline ISA Features by Symbol (showing 2 of 2)"));
+    assert!(mtxt.contains("| `fma_fn` | `x86-64-v3` | 2 | FMA3 (2) |"));
+    assert!(mtxt.contains("| `avx_fn` | `avx-no-fma` | 1 | AVX (1) |"));
+
+    let _ = fs::remove_file(&fixture);
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn cli_self_scan_verifies_linux_x86_64_binary_is_baseline() {

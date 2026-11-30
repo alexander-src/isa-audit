@@ -517,3 +517,120 @@ impl<'a> ElfBinary<'a> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_elf_with_symbols(mut symbols: Vec<SymbolSpan>) -> ElfBinary<'static> {
+        symbols.sort_by(|a, b| {
+            a.section_index
+                .cmp(&b.section_index)
+                .then_with(|| a.addr.cmp(&b.addr))
+                .then_with(|| b.size.cmp(&a.size))
+        });
+        symbols.dedup_by(|a, b| {
+            a.section_index == b.section_index && a.addr == b.addr && a.size == b.size
+        });
+        ElfBinary {
+            elf_type: 2,
+            entry_point: 0x401000,
+            exec_sections: Vec::new(),
+            symbols,
+        }
+    }
+
+    #[test]
+    fn resolve_symbol_checks_start_middle_exclusive_end_and_gaps() {
+        let elf = make_elf_with_symbols(vec![
+            SymbolSpan {
+                name: "second_fn".to_string(),
+                section_index: 1,
+                addr: 0x401040,
+                size: 0x10,
+            },
+            SymbolSpan {
+                name: "first_fn".to_string(),
+                section_index: 1,
+                addr: 0x401010,
+                size: 0x20,
+            },
+        ]);
+
+        // Before first symbol
+        assert_eq!(elf.resolve_symbol(1, 0x40100f), None);
+        // Exact start, middle, and last inclusive byte
+        assert_eq!(elf.resolve_symbol(1, 0x401010), Some(("first_fn", 0)));
+        assert_eq!(elf.resolve_symbol(1, 0x401017), Some(("first_fn", 7)));
+        assert_eq!(elf.resolve_symbol(1, 0x40102f), Some(("first_fn", 0x1f)));
+        // Exclusive end of first_fn and gap before second_fn
+        assert_eq!(elf.resolve_symbol(1, 0x401030), None);
+        assert_eq!(elf.resolve_symbol(1, 0x40103f), None);
+        // Second symbol start and exclusive end
+        assert_eq!(elf.resolve_symbol(1, 0x401040), Some(("second_fn", 0)));
+        assert_eq!(elf.resolve_symbol(1, 0x401050), None);
+        // Wrong section index
+        assert_eq!(elf.resolve_symbol(2, 0x401010), None);
+    }
+
+    #[test]
+    fn resolve_symbol_handles_overlapping_zero_size_and_extended_u32_sections() {
+        // Deliberately unsorted inputs including overlapping outer/inner spans,
+        // a zero-size assembly label, and extended u32 section indices > u16::MAX.
+        let elf = make_elf_with_symbols(vec![
+            SymbolSpan {
+                name: "high_sec_b".to_string(),
+                section_index: 70_001,
+                addr: 0x500000,
+                size: 0x10,
+            },
+            SymbolSpan {
+                name: "asm_label".to_string(),
+                section_index: 2,
+                addr: 0x402000,
+                size: 0,
+            },
+            SymbolSpan {
+                name: "inner_alias".to_string(),
+                section_index: 1,
+                addr: 0x401000,
+                size: 0x10,
+            },
+            SymbolSpan {
+                name: "outer_wrapper".to_string(),
+                section_index: 1,
+                addr: 0x401000,
+                size: 0x40,
+            },
+            SymbolSpan {
+                name: "high_sec_a".to_string(),
+                section_index: 70_000,
+                addr: 0x500000,
+                size: 0x10,
+            },
+        ]);
+
+        // Inside inner alias and beyond inner alias into outer_wrapper
+        assert_eq!(elf.resolve_symbol(1, 0x401008), Some(("inner_alias", 8)));
+        assert_eq!(
+            elf.resolve_symbol(1, 0x401020),
+            Some(("outer_wrapper", 0x20))
+        );
+        assert_eq!(elf.resolve_symbol(1, 0x401040), None);
+
+        // Zero-size label proximity fallback (< 0x1000)
+        assert_eq!(elf.resolve_symbol(2, 0x402100), Some(("asm_label", 0x100)));
+        assert_eq!(elf.resolve_symbol(2, 0x403000), None);
+
+        // Extended u32 section indices stay isolated from truncated u16 values
+        assert_eq!(
+            elf.resolve_symbol(70_000, 0x500004),
+            Some(("high_sec_a", 4))
+        );
+        assert_eq!(
+            elf.resolve_symbol(70_001, 0x500004),
+            Some(("high_sec_b", 4))
+        );
+        assert_eq!(elf.resolve_symbol(70_000 & 0xFFFF, 0x500004), None);
+    }
+}

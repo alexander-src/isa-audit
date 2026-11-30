@@ -22,6 +22,17 @@ jobs:
       - name: Clippy lints
         run: cargo clippy --all-targets -- -D warnings
       - name: Run unit, robustness, and GCC ground-truth tests
-        run: cargo test --verbose
+        run: cargo test --all-targets --verbose
+      - name: Run doc tests
+        run: cargo test --doc
       - name: Release build check
         run: cargo build --release
+
+  msrv:
+    name: MSRV (Rust 1.75)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.75.0
+      - name: Check MSRV compilation and tests
+        run: cargo test --all-targets
