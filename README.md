@@ -1,28 +1,29 @@
 # isa-audit
 
-Static x86-64 and AArch64 ELF64, Mach-O, and PE32+ instruction auditor written in safe Rust with zero dependencies.
+Static x86-64, AArch64, and RISC-V 64 ELF64, Mach-O, and PE32+ instruction auditor written in safe Rust with zero dependencies.
 
 ![demo](assets/demo.png)
 
 ## Why
 
-A single stray `FMA3`, `AVX2`, `AVX-512`, or `ARM-SVE` instruction inside a rarely hit error path crashes older CPUs with `SIGILL` in production. Running tests only exercises code paths that actually execute.
+A single stray `FMA3`, `AVX2`, `AVX-512`, `ARM-SVE`, or `RV-V` instruction inside a rarely hit error path crashes older CPUs with `SIGILL` in production. Running tests only exercises code paths that actually execute.
 
-`isa-audit` scans every executable section across x86-64 and AArch64 ELF64 binaries (`SHF_EXECINSTR`, with `PT_LOAD` fallback on section-stripped files), little-endian 64-bit Mach-O binaries (`LC_SEGMENT_64` and `LC_SYMTAB`), macOS Universal/Fat containers (`FAT_MAGIC` / `FAT_MAGIC_64`), Windows 64-bit PE32+ binaries (`AMD64`/`ARM64` `.exe` and `.dll`, with Export Directory and COFF symbol tables), Unix `ar` (`.a` and GNU thin `!<thin>`) archives, and directory trees (`-r`). It resyncs at function symbol boundaries and reports the exact file, archive member or Fat slice, virtual address, symbol offset, and raw bytes of any forbidden instruction.
+`isa-audit` scans every executable section across x86-64, AArch64, and RISC-V 64 ELF64 binaries (`SHF_EXECINSTR`, with `PT_LOAD` fallback on section-stripped files), little-endian 64-bit Mach-O binaries (`LC_SEGMENT_64` and `LC_SYMTAB`), macOS Universal/Fat containers (`FAT_MAGIC` / `FAT_MAGIC_64`), Windows 64-bit PE32+ binaries (`AMD64`/`ARM64` `.exe` and `.dll`, with Export Directory and COFF symbol tables), Unix `ar` (`.a` and GNU thin `!<thin>`) archives, and directory trees (`-r`). It resyncs at function symbol boundaries and reports the exact file, archive member or Fat slice, virtual address, symbol offset, and raw bytes of any forbidden instruction.
 
 ## Usage
 
 Grab a prebuilt binary (with bundled `isa-audit.1` manpage) from [Releases](https://github.com/alexander-src/isa-audit/releases), or build from source (`cargo build --release`, ~1s offline):
 
 ```bash
-# Inspect ISA extensions in an x86-64 or AArch64 binary, .a archive, or directory tree
+# Inspect ISA extensions in an x86-64, AArch64, or RISC-V 64 binary, .a archive, or directory tree
 isa-audit scan /path/to/binary --by-symbol
 isa-audit scan -r ./build/ --exclude "*.debug" --format json
 
-# Fail CI if any instruction exceeds an x86-64 or AArch64 target profile
+# Fail CI if any instruction exceeds an x86-64, AArch64, or RISC-V 64 target profile
 isa-audit check ./build/app --target avx-no-fma
 isa-audit check ./build/app --target x86-64-v2 --allow aes,pclmulqdq
 isa-audit check -r ./dist/arm64/ --target graviton3 --fail-fast --format github
+isa-audit check ./dist/app-riscv64 --target rva22u64 --by-symbol
 isa-audit check ./dist/macos-universal --arch x86-64 --target x86-64-v3
 isa-audit check ./dist/native.dll --target x86-64-v3 --by-symbol
 
@@ -101,7 +102,16 @@ ignore_ifunc = true
 | `neoverse-v1` | `graviton3` | armv8.4-a + BF16, I8MM, SVE |
 | `neoverse-v2` | `graviton4` | neoverse-v1 + BTI, SVE2 |
 
-`isa-audit` tracks 61 ISA feature variants across x86-64 (44) and AArch64 (17). In `--allow`, `--forbid`, and `--ignore`, `avx512` expands all 13 AVX-512 variants, `avx512-v4` expands `avx512f`, `avx512vl`, `avx512bw`, `avx512dq`, and `avx512cd`, and `bmi` expands `bmi1` and `bmi2`.
+### RISC-V 64
+
+| Profile | Aliases | Allowed Extensions |
+| :--- | :--- | :--- |
+| `rv64gc` | `rv64imafdc` | Baseline RV64GC (I, M, A, F, D, C) |
+| `rva20u64` | `rva20` | RVA20U64 application profile (RV64GC floor) |
+| `rva22u64` | `rva22` | rva20u64 + Zba, Zbb, Zbs, Zfh/Zfhmin |
+| `rva23u64` | `rva23` | rva22u64 + V (RVV 1.0), Zicond, Zcb |
+
+`isa-audit` tracks 73 ISA feature variants across x86-64 (44), AArch64 (17), and RISC-V 64 (12). In `--allow`, `--forbid`, and `--ignore`, `avx512` expands all 13 AVX-512 variants, `avx512-v4` expands `avx512f`, `avx512vl`, `avx512bw`, `avx512dq`, and `avx512cd`, `bmi` expands `bmi1` and `bmi2`, `rv-b` (`bitmanip`) expands `rv-zba`, `rv-zbb`, and `rv-zbs`, and `rv-zkn` (`zkn`) expands `rv-zknd`, `rv-zkne`, and `rv-zknh`.
 
 ## Speed
 
@@ -118,7 +128,7 @@ Release build on Linux x86-64 (measured with `oa compare`, `pairs=11`, `warmup=2
 - Static scan only: cannot inspect JITed, encrypted, or self-modifying code.
 - Inline data tables placed inside `.text` without symbol markers can trigger byte-step resynchronization.
 - Recursive directory walks (`-r`) skip symbolic links to avoid symlink loops and duplicate scans.
-- Supports 64-bit x86-64 and AArch64 ELF64 binaries, little-endian 64-bit Mach-O and Universal/Fat binaries, Windows 64-bit PE32+ binaries (`.exe`/`.dll`), and Unix `ar` (`.a`, including GNU thin `!<thin>`) archives (no 32-bit ELF32/Mach-O32/PE32).
+- Supports 64-bit x86-64, AArch64, and RISC-V 64 ELF64 binaries, little-endian 64-bit Mach-O and Universal/Fat binaries, Windows 64-bit PE32+ binaries (`.exe`/`.dll`), and Unix `ar` (`.a`, including GNU thin `!<thin>`) archives (no 32-bit ELF32/Mach-O32/PE32).
 
 ## License
 

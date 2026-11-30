@@ -67,7 +67,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".SH NAME");
     let _ = writeln!(
         out,
-        "isa\\-audit \\- static x86\\-64 and AArch64 ELF64, Mach\\-O, PE32+, and archive ISA feature auditor"
+        "isa\\-audit \\- static x86\\-64, AArch64, and RISC\\-V 64 ELF64, Mach\\-O, PE32+, and archive ISA feature auditor"
     );
 
     // SYNOPSIS
@@ -125,7 +125,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(
         out,
-        "statically decodes every executable instruction in x86\\-64 and AArch64 ELF64 binaries (EM_X86_64, EM_AARCH64), little\\-endian 64\\-bit Mach\\-O binaries (MH_MAGIC_64), macOS Universal/Fat containers (FAT_MAGIC, FAT_MAGIC_64), Windows 64\\-bit PE32+ binaries (AMD64 0x8664 and ARM64 0xAA64 \\&.exe and \\&.dll), Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
+        "statically decodes every executable instruction in x86\\-64, AArch64, and RISC\\-V 64 ELF64 binaries (EM_X86_64, EM_AARCH64, EM_RISCV), little\\-endian 64\\-bit Mach\\-O binaries (MH_MAGIC_64), macOS Universal/Fat containers (FAT_MAGIC, FAT_MAGIC_64), Windows 64\\-bit PE32+ binaries (AMD64 0x8664 and ARM64 0xAA64 \\&.exe and \\&.dll), Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
@@ -173,14 +173,14 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B profiles");
     let _ = writeln!(
         out,
-        "List all built\\-in x86\\-64 and AArch64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, or markdown format."
+        "List all built\\-in x86\\-64, AArch64, and RISC\\-V 64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, or markdown format."
     );
 
     let _ = writeln!(out, ".TP");
     let _ = writeln!(out, ".B explain");
     let _ = writeln!(
         out,
-        "Display a concise systems reference for any tracked x86\\-64 or AArch64 ISA feature or target profile (minimum profile, example CPU generations, \\fBgcc\\fR/\\fBclang\\fR and \\fBrustc\\fR flags, and representative instructions). Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
+        "Display a concise systems reference for any tracked x86\\-64, AArch64, or RISC\\-V 64 ISA feature or target profile (minimum profile, example CPU generations, \\fBgcc\\fR/\\fBclang\\fR and \\fBrustc\\fR flags, and representative instructions). Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
     );
 
     let _ = writeln!(out, ".TP");
@@ -220,14 +220,14 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-t \", \" \\-\\-target \" \" \\fIPROFILE\\fR");
     let _ = writeln!(
         out,
-        "Enforce a built\\-in x86\\-64 or AArch64 microarchitecture profile (\\fBscan\\fR, \\fBcheck\\fR). Architecture mismatches between the target profile and scanned binaries fail with exit status 2."
+        "Enforce a built\\-in x86\\-64, AArch64, or RISC\\-V 64 microarchitecture profile (alias: \\fB\\-\\-profile\\fR; \\fBscan\\fR, \\fBcheck\\fR). Architecture mismatches between the target profile and scanned binaries fail with exit status 2."
     );
 
     let _ = writeln!(out, ".TP");
-    let _ = writeln!(out, ".BI \\-\\-arch \" x86\\-64|aarch64\"");
+    let _ = writeln!(out, ".BI \\-\\-arch \" x86\\-64|aarch64|riscv64\"");
     let _ = writeln!(
         out,
-        "Select a single architecture slice when auditing, diffing, or benchmarking a Mach\\-O Universal/Fat binary, or assert the architecture of a single\\-arch binary (aliases: \\fBx86_64\\fR, \\fBamd64\\fR, \\fBarm64\\fR)."
+        "Select a single architecture slice when auditing, diffing, or benchmarking a Mach\\-O Universal/Fat binary, or assert the architecture of a single\\-arch binary (aliases: \\fBx86_64\\fR, \\fBamd64\\fR, \\fBarm64\\fR, \\fBrv64\\fR, \\fBriscv\\fR)."
     );
 
     let _ = writeln!(out, ".TP");
@@ -315,7 +315,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-l \", \" \\-\\-list");
     let _ = writeln!(
         out,
-        "List all documented x86\\-64 and AArch64 ISA features and target profiles in \\fBexplain\\fR."
+        "List all documented x86\\-64, AArch64, and RISC\\-V 64 ISA features and target profiles in \\fBexplain\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -372,7 +372,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".SH ARCHITECTURES AND PROFILES");
     let _ = writeln!(
         out,
-        "\\fBisa\\-audit\\fR supports 61 ISA feature variants (44 x86\\-64 and 17 AArch64, including baselines) and 15 built\\-in microarchitecture profiles (9 x86\\-64 and 6 AArch64)."
+        "\\fBisa\\-audit\\fR supports 73 ISA feature variants (44 x86\\-64, 17 AArch64, and 12 RISC\\-V 64, including baselines) and 19 built\\-in microarchitecture profiles (9 x86\\-64, 6 AArch64, and 4 RISC\\-V 64)."
     );
 
     let _ = writeln!(out, ".SS x86\\-64 Profiles");
@@ -380,6 +380,9 @@ pub fn render_manpage() -> String {
 
     let _ = writeln!(out, ".SS AArch64 Profiles");
     write_profile_list(&mut out, TargetProfile::AARCH64_ALL);
+
+    let _ = writeln!(out, ".SS RISC\\-V 64 Profiles");
+    write_profile_list(&mut out, TargetProfile::RISCV64_ALL);
 
     let _ = writeln!(out, ".SS Tracked ISA Features and Group Aliases");
     let _ = writeln!(out, ".TP");
@@ -389,10 +392,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B AArch64 features");
     let _ = writeln!(out, "{}", feature_ids_for_arch(TargetArch::AArch64));
     let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B RISC\\-V 64 features");
+    let _ = writeln!(out, "{}", feature_ids_for_arch(TargetArch::RiscV64));
+    let _ = writeln!(out, ".TP");
     let _ = writeln!(out, ".B Group aliases");
     let _ = writeln!(
         out,
-        "\\fBavx512\\fR expands all 13 AVX\\-512 variants; \\fBavx512\\-v4\\fR expands \\fBavx512f\\fR, \\fBavx512vl\\fR, \\fBavx512bw\\fR, \\fBavx512dq\\fR, and \\fBavx512cd\\fR; \\fBbmi\\fR expands \\fBbmi1\\fR and \\fBbmi2\\fR."
+        "\\fBavx512\\fR expands all 13 AVX\\-512 variants; \\fBavx512\\-v4\\fR expands \\fBavx512f\\fR, \\fBavx512vl\\fR, \\fBavx512bw\\fR, \\fBavx512dq\\fR, and \\fBavx512cd\\fR; \\fBbmi\\fR expands \\fBbmi1\\fR and \\fBbmi2\\fR; \\fBrv\\-b\\fR (\\fBbitmanip\\fR) expands \\fBrv\\-zba\\fR, \\fBrv\\-zbb\\fR, and \\fBrv\\-zbs\\fR; \\fBrv\\-zkn\\fR (\\fBzkn\\fR) expands \\fBrv\\-zknd\\fR, \\fBrv\\-zkne\\fR, and \\fBrv\\-zknh\\fR."
     );
 
     // OUTPUT FORMATS
@@ -500,6 +506,19 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "isa\\-audit check \\-r ./dist/arm64/ \\-\\-target graviton3 \\-\\-exclude \"*.debug\" \\-\\-fail\\-fast"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Enforce the RISC\\-V RVA22U64 profile on a RISC\\-V 64 ELF64 binary (rejecting RVV 1.0 or Zicond):"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit check ./dist/app\\-riscv64 \\-\\-target rva22u64 \\-\\-by\\-symbol"
     );
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");

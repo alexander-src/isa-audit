@@ -11,6 +11,7 @@ const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const EM_X86_64: u16 = 62;
 const EM_AARCH64: u16 = 183;
+const EM_RISCV: u16 = 243;
 const SNIFF_BYTES: usize = 20;
 
 /// Options controlling target discovery across files and directories.
@@ -195,7 +196,7 @@ pub fn is_auditable_header(header: &[u8]) -> bool {
         && header[5] == ELFDATA2LSB
     {
         let e_machine = u16::from_le_bytes([header[18], header[19]]);
-        return matches!(e_machine, EM_X86_64 | EM_AARCH64);
+        return matches!(e_machine, EM_X86_64 | EM_AARCH64 | EM_RISCV);
     }
     if header.len() >= 8 {
         let magic_le = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
@@ -329,11 +330,12 @@ mod tests {
     fn sniffs_x86_64_aarch64_elf64_and_archives_and_rejects_other_formats() {
         assert!(is_auditable_header(&fake_elf_header(2, 1, 62)));
         assert!(is_auditable_header(&fake_elf_header(2, 1, 183)));
+        assert!(is_auditable_header(&fake_elf_header(2, 1, 243)));
         assert!(is_auditable_header(b"!<arch>\nrest"));
         assert!(is_auditable_header(b"!<thin>\nrest"));
 
-        // Reject RISC-V ELF64, ELF32 x86, big-endian ELF64, short buffers, and plain text.
-        assert!(!is_auditable_header(&fake_elf_header(2, 1, 243)));
+        // Reject PowerPC64 ELF64, ELF32 x86, big-endian ELF64, short buffers, and plain text.
+        assert!(!is_auditable_header(&fake_elf_header(2, 1, 21)));
         assert!(!is_auditable_header(&fake_elf_header(1, 1, 3)));
         assert!(!is_auditable_header(&fake_elf_header(2, 2, 62)));
         assert!(!is_auditable_header(b"\x7fELF\x02\x01"));
@@ -353,7 +355,7 @@ mod tests {
         let top_thin = root.join("c_thin.a");
         let top_arm = root.join("d_arm64.elf");
         let top_txt = root.join("notes.txt");
-        let top_riscv = root.join("riscv64.elf");
+        let top_ppc64 = root.join("ppc64.elf");
         let top_elf32 = root.join("x86_32.elf");
         let nested_elf = sub.join("deep.elf");
         let nested_doc = sub.join("readme.md");
@@ -363,7 +365,7 @@ mod tests {
         fs::write(&top_thin, b"!<thin>\n").unwrap();
         fs::write(&top_arm, fake_elf_header(2, 1, 183)).unwrap();
         fs::write(&top_txt, b"plain text file\n").unwrap();
-        fs::write(&top_riscv, fake_elf_header(2, 1, 243)).unwrap();
+        fs::write(&top_ppc64, fake_elf_header(2, 1, 21)).unwrap();
         fs::write(&top_elf32, fake_elf_header(1, 1, 3)).unwrap();
         fs::write(&nested_elf, fake_elf_header(2, 1, 62)).unwrap();
         fs::write(&nested_doc, b"# docs\n").unwrap();

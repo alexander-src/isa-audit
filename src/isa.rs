@@ -2,27 +2,30 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-/// Supported ELF64 target architectures.
+/// Supported 64-bit target architectures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TargetArch {
     X86_64,
     AArch64,
+    RiscV64,
 }
 
 impl TargetArch {
-    /// Canonical lowercase architecture name (`"x86-64"` or `"aarch64"`).
+    /// Canonical lowercase architecture name (`"x86-64"`, `"aarch64"`, or `"riscv64"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             TargetArch::X86_64 => "x86-64",
             TargetArch::AArch64 => "aarch64",
+            TargetArch::RiscV64 => "riscv64",
         }
     }
 
-    /// Short slice identifier used when labeling Universal/Fat binary slices (`"x86_64"` or `"arm64"`).
+    /// Short slice identifier used when labeling Universal/Fat binary slices (`"x86_64"`, `"arm64"`, or `"riscv64"`).
     pub const fn slice_label(self) -> &'static str {
         match self {
             TargetArch::X86_64 => "x86_64",
             TargetArch::AArch64 => "arm64",
+            TargetArch::RiscV64 => "riscv64",
         }
     }
 
@@ -31,6 +34,7 @@ impl TargetArch {
         match self {
             TargetArch::X86_64 => IsaFeature::Baseline,
             TargetArch::AArch64 => IsaFeature::Armv8Base,
+            TargetArch::RiscV64 => IsaFeature::RiscvBase,
         }
     }
 }
@@ -42,8 +46,9 @@ impl FromStr for TargetArch {
         match s.trim().to_ascii_lowercase().as_str() {
             "x86-64" | "x86_64" | "amd64" | "x64" => Ok(TargetArch::X86_64),
             "aarch64" | "arm64" => Ok(TargetArch::AArch64),
+            "riscv64" | "rv64" | "riscv" => Ok(TargetArch::RiscV64),
             other => Err(format!(
-                "unsupported architecture '{other}' (expected x86-64 or aarch64)"
+                "unsupported architecture '{other}' (expected x86-64, aarch64, or riscv64)"
             )),
         }
     }
@@ -55,7 +60,7 @@ impl fmt::Display for TargetArch {
     }
 }
 
-/// CPU ISA extensions tracked by `isa-audit` across x86-64 and AArch64.
+/// CPU ISA extensions tracked by `isa-audit` across x86-64, AArch64, and RISC-V 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IsaFeature {
     Baseline,
@@ -119,6 +124,18 @@ pub enum IsaFeature {
     ArmI8mm,
     ArmSve,
     ArmSve2,
+    RiscvBase,
+    RiscvZba,
+    RiscvZbb,
+    RiscvZbc,
+    RiscvZbs,
+    RiscvZfh,
+    RiscvV,
+    RiscvZknd,
+    RiscvZkne,
+    RiscvZknh,
+    RiscvZicond,
+    RiscvZcb,
 }
 
 impl IsaFeature {
@@ -185,12 +202,24 @@ impl IsaFeature {
         IsaFeature::ArmI8mm,
         IsaFeature::ArmSve,
         IsaFeature::ArmSve2,
+        IsaFeature::RiscvBase,
+        IsaFeature::RiscvZba,
+        IsaFeature::RiscvZbb,
+        IsaFeature::RiscvZbc,
+        IsaFeature::RiscvZbs,
+        IsaFeature::RiscvZfh,
+        IsaFeature::RiscvV,
+        IsaFeature::RiscvZknd,
+        IsaFeature::RiscvZkne,
+        IsaFeature::RiscvZknh,
+        IsaFeature::RiscvZicond,
+        IsaFeature::RiscvZcb,
     ];
 
     /// Total number of `IsaFeature` variants (including baselines).
     pub const COUNT: usize = Self::ALL.len();
 
-    /// All non-baseline features across x86-64 and AArch64 in canonical display order.
+    /// All non-baseline features across x86-64, AArch64, and RISC-V 64 in canonical display order.
     pub const ALL_EXTENSIONS: &'static [IsaFeature] = &[
         IsaFeature::Sse3,
         IsaFeature::Ssse3,
@@ -251,6 +280,17 @@ impl IsaFeature {
         IsaFeature::ArmI8mm,
         IsaFeature::ArmSve,
         IsaFeature::ArmSve2,
+        IsaFeature::RiscvZba,
+        IsaFeature::RiscvZbb,
+        IsaFeature::RiscvZbc,
+        IsaFeature::RiscvZbs,
+        IsaFeature::RiscvZfh,
+        IsaFeature::RiscvV,
+        IsaFeature::RiscvZknd,
+        IsaFeature::RiscvZkne,
+        IsaFeature::RiscvZknh,
+        IsaFeature::RiscvZicond,
+        IsaFeature::RiscvZcb,
     ];
 
     /// Target architecture that defines this ISA feature.
@@ -274,14 +314,29 @@ impl IsaFeature {
             | IsaFeature::ArmI8mm
             | IsaFeature::ArmSve
             | IsaFeature::ArmSve2 => TargetArch::AArch64,
+            IsaFeature::RiscvBase
+            | IsaFeature::RiscvZba
+            | IsaFeature::RiscvZbb
+            | IsaFeature::RiscvZbc
+            | IsaFeature::RiscvZbs
+            | IsaFeature::RiscvZfh
+            | IsaFeature::RiscvV
+            | IsaFeature::RiscvZknd
+            | IsaFeature::RiscvZkne
+            | IsaFeature::RiscvZknh
+            | IsaFeature::RiscvZicond
+            | IsaFeature::RiscvZcb => TargetArch::RiscV64,
             _ => TargetArch::X86_64,
         }
     }
 
-    /// Returns true if this feature represents an architecture baseline (`Baseline` or `Armv8Base`).
+    /// Returns true if this feature represents an architecture baseline (`Baseline`, `Armv8Base`, or `RiscvBase`).
     #[inline]
     pub const fn is_baseline(self) -> bool {
-        matches!(self, IsaFeature::Baseline | IsaFeature::Armv8Base)
+        matches!(
+            self,
+            IsaFeature::Baseline | IsaFeature::Armv8Base | IsaFeature::RiscvBase
+        )
     }
 
     /// Bijective index in `0..Self::COUNT` for dense array counting and `u128` bitmasks.
@@ -349,6 +404,18 @@ impl IsaFeature {
             IsaFeature::ArmI8mm => 58,
             IsaFeature::ArmSve => 59,
             IsaFeature::ArmSve2 => 60,
+            IsaFeature::RiscvBase => 61,
+            IsaFeature::RiscvZba => 62,
+            IsaFeature::RiscvZbb => 63,
+            IsaFeature::RiscvZbc => 64,
+            IsaFeature::RiscvZbs => 65,
+            IsaFeature::RiscvZfh => 66,
+            IsaFeature::RiscvV => 67,
+            IsaFeature::RiscvZknd => 68,
+            IsaFeature::RiscvZkne => 69,
+            IsaFeature::RiscvZknh => 70,
+            IsaFeature::RiscvZicond => 71,
+            IsaFeature::RiscvZcb => 72,
         }
     }
 
@@ -416,6 +483,18 @@ impl IsaFeature {
             IsaFeature::ArmI8mm => "arm-i8mm",
             IsaFeature::ArmSve => "arm-sve",
             IsaFeature::ArmSve2 => "arm-sve2",
+            IsaFeature::RiscvBase => "rv64-base",
+            IsaFeature::RiscvZba => "rv-zba",
+            IsaFeature::RiscvZbb => "rv-zbb",
+            IsaFeature::RiscvZbc => "rv-zbc",
+            IsaFeature::RiscvZbs => "rv-zbs",
+            IsaFeature::RiscvZfh => "rv-zfh",
+            IsaFeature::RiscvV => "rv-v",
+            IsaFeature::RiscvZknd => "rv-zknd",
+            IsaFeature::RiscvZkne => "rv-zkne",
+            IsaFeature::RiscvZknh => "rv-zknh",
+            IsaFeature::RiscvZicond => "rv-zicond",
+            IsaFeature::RiscvZcb => "rv-zcb",
         }
     }
 
@@ -483,6 +562,18 @@ impl IsaFeature {
             IsaFeature::ArmI8mm => "ARM-I8MM",
             IsaFeature::ArmSve => "ARM-SVE",
             IsaFeature::ArmSve2 => "ARM-SVE2",
+            IsaFeature::RiscvBase => "RV64GC (Base)",
+            IsaFeature::RiscvZba => "RV-Zba",
+            IsaFeature::RiscvZbb => "RV-Zbb",
+            IsaFeature::RiscvZbc => "RV-Zbc",
+            IsaFeature::RiscvZbs => "RV-Zbs",
+            IsaFeature::RiscvZfh => "RV-Zfh",
+            IsaFeature::RiscvV => "RV-V",
+            IsaFeature::RiscvZknd => "RV-Zknd",
+            IsaFeature::RiscvZkne => "RV-Zkne",
+            IsaFeature::RiscvZknh => "RV-Zknh",
+            IsaFeature::RiscvZicond => "RV-Zicond",
+            IsaFeature::RiscvZcb => "RV-Zcb",
         }
     }
 
@@ -595,6 +686,18 @@ impl FromStr for IsaFeature {
             "arm-i8mm" | "arm_i8mm" | "i8mm" => Ok(IsaFeature::ArmI8mm),
             "arm-sve" | "arm_sve" | "sve" => Ok(IsaFeature::ArmSve),
             "arm-sve2" | "arm_sve2" | "sve2" => Ok(IsaFeature::ArmSve2),
+            "rv64-base" | "rv64_base" | "riscv64-base" => Ok(IsaFeature::RiscvBase),
+            "rv-zba" | "rv_zba" | "zba" => Ok(IsaFeature::RiscvZba),
+            "rv-zbb" | "rv_zbb" | "zbb" => Ok(IsaFeature::RiscvZbb),
+            "rv-zbc" | "rv_zbc" | "zbc" => Ok(IsaFeature::RiscvZbc),
+            "rv-zbs" | "rv_zbs" | "zbs" => Ok(IsaFeature::RiscvZbs),
+            "rv-zfh" | "rv_zfh" | "zfh" | "zfhmin" => Ok(IsaFeature::RiscvZfh),
+            "rv-v" | "rv_v" | "rvv" | "riscv-v" => Ok(IsaFeature::RiscvV),
+            "rv-zknd" | "rv_zknd" | "zknd" => Ok(IsaFeature::RiscvZknd),
+            "rv-zkne" | "rv_zkne" | "zkne" => Ok(IsaFeature::RiscvZkne),
+            "rv-zknh" | "rv_zknh" | "zknh" => Ok(IsaFeature::RiscvZknh),
+            "rv-zicond" | "rv_zicond" | "zicond" => Ok(IsaFeature::RiscvZicond),
+            "rv-zcb" | "rv_zcb" | "zcb" => Ok(IsaFeature::RiscvZcb),
             other => Err(format!("unknown ISA feature '{other}'")),
         }
     }
@@ -627,6 +730,16 @@ pub fn parse_feature_list(spec: &str) -> Result<BTreeSet<IsaFeature>, String> {
                 set.insert(IsaFeature::Bmi1);
                 set.insert(IsaFeature::Bmi2);
             }
+            "rv-b" | "rv_b" | "bitmanip" => {
+                set.insert(IsaFeature::RiscvZba);
+                set.insert(IsaFeature::RiscvZbb);
+                set.insert(IsaFeature::RiscvZbs);
+            }
+            "rv-zkn" | "rv_zkn" | "zkn" => {
+                set.insert(IsaFeature::RiscvZknd);
+                set.insert(IsaFeature::RiscvZkne);
+                set.insert(IsaFeature::RiscvZknh);
+            }
             _ => {
                 set.insert(IsaFeature::from_str(&token)?);
             }
@@ -635,7 +748,7 @@ pub fn parse_feature_list(spec: &str) -> Result<BTreeSet<IsaFeature>, String> {
     Ok(set)
 }
 
-/// Standard x86-64 and AArch64 microarchitecture compatibility profiles.
+/// Standard x86-64, AArch64, and RISC-V 64 microarchitecture compatibility profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetProfile {
     X86_64V1,
@@ -653,6 +766,10 @@ pub enum TargetProfile {
     Armv84A,
     NeoverseV1,
     NeoverseV2,
+    Rv64Gc,
+    Rva20U64,
+    Rva22U64,
+    Rva23U64,
 }
 
 impl TargetProfile {
@@ -679,7 +796,15 @@ impl TargetProfile {
         TargetProfile::NeoverseV2,
     ];
 
-    /// All built-in target profiles (x86-64 profiles followed by AArch64 profiles).
+    /// All built-in RISC-V 64 target profiles in ascending capability order.
+    pub const RISCV64_ALL: &'static [TargetProfile] = &[
+        TargetProfile::Rv64Gc,
+        TargetProfile::Rva20U64,
+        TargetProfile::Rva22U64,
+        TargetProfile::Rva23U64,
+    ];
+
+    /// All built-in target profiles (x86-64, AArch64, and RISC-V 64).
     pub const ALL: &'static [TargetProfile] = &[
         TargetProfile::X86_64V1,
         TargetProfile::X86_64V2,
@@ -696,6 +821,10 @@ impl TargetProfile {
         TargetProfile::Armv84A,
         TargetProfile::NeoverseV1,
         TargetProfile::NeoverseV2,
+        TargetProfile::Rv64Gc,
+        TargetProfile::Rva20U64,
+        TargetProfile::Rva22U64,
+        TargetProfile::Rva23U64,
     ];
 
     /// Returns the ascending profile list for `arch`.
@@ -703,6 +832,7 @@ impl TargetProfile {
         match arch {
             TargetArch::X86_64 => Self::X86_64_ALL,
             TargetArch::AArch64 => Self::AARCH64_ALL,
+            TargetArch::RiscV64 => Self::RISCV64_ALL,
         }
     }
 
@@ -715,6 +845,10 @@ impl TargetProfile {
             | TargetProfile::Armv84A
             | TargetProfile::NeoverseV1
             | TargetProfile::NeoverseV2 => TargetArch::AArch64,
+            TargetProfile::Rv64Gc
+            | TargetProfile::Rva20U64
+            | TargetProfile::Rva22U64
+            | TargetProfile::Rva23U64 => TargetArch::RiscV64,
             _ => TargetArch::X86_64,
         }
     }
@@ -736,6 +870,10 @@ impl TargetProfile {
             TargetProfile::Armv84A => "armv8.4-a",
             TargetProfile::NeoverseV1 => "neoverse-v1",
             TargetProfile::NeoverseV2 => "neoverse-v2",
+            TargetProfile::Rv64Gc => "rv64gc",
+            TargetProfile::Rva20U64 => "rva20u64",
+            TargetProfile::Rva22U64 => "rva22u64",
+            TargetProfile::Rva23U64 => "rva23u64",
         }
     }
 
@@ -757,6 +895,10 @@ impl TargetProfile {
             TargetProfile::Armv84A => &[],
             TargetProfile::NeoverseV1 => &["graviton3"],
             TargetProfile::NeoverseV2 => &["graviton4"],
+            TargetProfile::Rv64Gc => &["rv64imafdc"],
+            TargetProfile::Rva20U64 => &["rva20"],
+            TargetProfile::Rva22U64 => &["rva22"],
+            TargetProfile::Rva23U64 => &["rva23"],
         }
     }
 
@@ -780,12 +922,35 @@ impl TargetProfile {
             TargetProfile::Armv84A => "armv8.2-a + SHA3, PAUTH",
             TargetProfile::NeoverseV1 => "armv8.4-a + BF16, I8MM, SVE",
             TargetProfile::NeoverseV2 => "neoverse-v1 + BTI, SVE2",
+            TargetProfile::Rv64Gc => "Baseline RV64GC (I+M+A+F+D+C)",
+            TargetProfile::Rva20U64 => "RVA20U64 user-mode profile (RV64GC baseline)",
+            TargetProfile::Rva22U64 => "rva20u64 + Zba, Zbb, Zbs, Zfh/Zfhmin",
+            TargetProfile::Rva23U64 => "rva22u64 + V (RVV 1.0), Zicond, Zcb",
         }
     }
 
     /// Returns the set of features permitted under this microarchitecture profile.
     pub fn allowed_features(self) -> BTreeSet<IsaFeature> {
         let mut s = BTreeSet::new();
+        if self.arch() == TargetArch::RiscV64 {
+            s.insert(IsaFeature::RiscvBase);
+            if matches!(self, TargetProfile::Rva22U64 | TargetProfile::Rva23U64) {
+                s.extend([
+                    IsaFeature::RiscvZba,
+                    IsaFeature::RiscvZbb,
+                    IsaFeature::RiscvZbs,
+                    IsaFeature::RiscvZfh,
+                ]);
+            }
+            if matches!(self, TargetProfile::Rva23U64) {
+                s.extend([
+                    IsaFeature::RiscvV,
+                    IsaFeature::RiscvZicond,
+                    IsaFeature::RiscvZcb,
+                ]);
+            }
+            return s;
+        }
         if self.arch() == TargetArch::AArch64 {
             s.insert(IsaFeature::Armv8Base);
             if matches!(
@@ -974,8 +1139,12 @@ impl FromStr for TargetProfile {
             "armv8.4-a" | "armv84a" => Ok(TargetProfile::Armv84A),
             "neoverse-v1" | "graviton3" => Ok(TargetProfile::NeoverseV1),
             "neoverse-v2" | "graviton4" => Ok(TargetProfile::NeoverseV2),
+            "rv64gc" | "rv64imafdc" => Ok(TargetProfile::Rv64Gc),
+            "rva20u64" | "rva20" => Ok(TargetProfile::Rva20U64),
+            "rva22u64" | "rva22" => Ok(TargetProfile::Rva22U64),
+            "rva23u64" | "rva23" => Ok(TargetProfile::Rva23U64),
             other => Err(format!(
-                "unknown target profile '{other}' (expected x86-64: x86-64-v1..v4, avx-no-fma, icelake, zen4, zen5, sapphirerapids; or aarch64: armv8.0-a, armv8.1-a, armv8.2-a, armv8.4-a, neoverse-v1, neoverse-v2)"
+                "unknown target profile '{other}' (expected x86-64: x86-64-v1..v4, avx-no-fma, icelake, zen4, zen5, sapphirerapids; aarch64: armv8.0-a, armv8.1-a, armv8.2-a, armv8.4-a, neoverse-v1, neoverse-v2; or riscv64: rv64gc, rva20u64, rva22u64, rva23u64)"
             )),
         }
     }
@@ -1003,10 +1172,10 @@ pub fn infer_min_profile(observed: &BTreeSet<IsaFeature>) -> &'static str {
 /// Ascending rank for profile tier sorting within an architecture (`custom`/`mixed` highest).
 pub(crate) fn profile_rank(profile: &str) -> u8 {
     match profile {
-        "x86-64-v1" | "armv8.0-a" => 0,
-        "x86-64-v2" | "armv8.1-a" => 1,
-        "avx-no-fma" | "armv8.2-a" => 2,
-        "x86-64-v3" | "armv8.4-a" => 3,
+        "x86-64-v1" | "armv8.0-a" | "rv64gc" => 0,
+        "x86-64-v2" | "armv8.1-a" | "rva20u64" => 1,
+        "avx-no-fma" | "armv8.2-a" | "rva22u64" => 2,
+        "x86-64-v3" | "armv8.4-a" | "rva23u64" => 3,
         "x86-64-v4" | "neoverse-v1" => 4,
         "icelake" | "neoverse-v2" => 5,
         "zen4" => 6,
@@ -1052,9 +1221,15 @@ mod tests {
                 "neoverse-v2",
             ]
         );
-        assert_eq!(TargetProfile::ALL.len(), 15);
+        let rv_profiles = TargetProfile::RISCV64_ALL;
+        assert_eq!(rv_profiles.len(), 4);
+        assert_eq!(
+            rv_profiles.iter().map(|p| p.id()).collect::<Vec<_>>(),
+            vec!["rv64gc", "rva20u64", "rva22u64", "rva23u64"]
+        );
+        assert_eq!(TargetProfile::ALL.len(), 19);
 
-        // Each profile list is strictly ascending within its architecture.
+        // Each profile list is ascending within its architecture.
         for group in [x86_profiles, arm_profiles] {
             for pair in group.windows(2) {
                 let prev = pair[0].allowed_features();
@@ -1067,6 +1242,25 @@ mod tests {
                 );
             }
         }
+        // RVA20U64 shares the RV64GC computational opcode set; RVA22U64 and RVA23U64 strictly expand it.
+        for pair in rv_profiles.windows(2) {
+            let prev = pair[0].allowed_features();
+            let next = pair[1].allowed_features();
+            assert!(
+                prev.is_subset(&next),
+                "{} should be a subset of {}",
+                pair[0].id(),
+                pair[1].id()
+            );
+        }
+        assert!(
+            TargetProfile::Rva20U64.allowed_features().len()
+                < TargetProfile::Rva22U64.allowed_features().len()
+        );
+        assert!(
+            TargetProfile::Rva22U64.allowed_features().len()
+                < TargetProfile::Rva23U64.allowed_features().len()
+        );
 
         // Allowed and forbidden sets cleanly partition same-architecture extensions.
         for &p in TargetProfile::ALL {
@@ -1397,6 +1591,53 @@ mod tests {
             ),
             "neoverse-v2"
         );
+
+        // RISC-V 64 profile inference
+        assert_eq!(
+            infer_min_profile_for_arch(TargetArch::RiscV64, &BTreeSet::new()),
+            "rv64gc"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::RiscV64,
+                &BTreeSet::from([IsaFeature::RiscvBase])
+            ),
+            "rv64gc"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::RiscV64,
+                &BTreeSet::from([
+                    IsaFeature::RiscvZba,
+                    IsaFeature::RiscvZbb,
+                    IsaFeature::RiscvZbs,
+                    IsaFeature::RiscvZfh,
+                ])
+            ),
+            "rva22u64"
+        );
+        assert_eq!(
+            infer_min_profile_for_arch(
+                TargetArch::RiscV64,
+                &BTreeSet::from([
+                    IsaFeature::RiscvV,
+                    IsaFeature::RiscvZicond,
+                    IsaFeature::RiscvZcb,
+                ])
+            ),
+            "rva23u64"
+        );
+        for custom_rv in [
+            IsaFeature::RiscvZbc,
+            IsaFeature::RiscvZknd,
+            IsaFeature::RiscvZkne,
+            IsaFeature::RiscvZknh,
+        ] {
+            assert_eq!(
+                infer_min_profile_for_arch(TargetArch::RiscV64, &BTreeSet::from([custom_rv])),
+                "custom"
+            );
+        }
     }
 
     #[test]
@@ -1412,13 +1653,15 @@ mod tests {
     fn feature_count_all_and_index_are_bijective_within_u128() {
         const _: () = assert!(IsaFeature::COUNT <= 128);
         assert_eq!(IsaFeature::ALL.len(), IsaFeature::COUNT);
-        assert_eq!(IsaFeature::ALL_EXTENSIONS.len() + 2, IsaFeature::COUNT);
+        assert_eq!(IsaFeature::ALL_EXTENSIONS.len() + 3, IsaFeature::COUNT);
         assert_eq!(IsaFeature::Baseline.index(), 0);
         assert_eq!(IsaFeature::ALL[0], IsaFeature::Baseline);
         assert!(IsaFeature::Baseline.is_baseline());
         assert!(IsaFeature::Armv8Base.is_baseline());
+        assert!(IsaFeature::RiscvBase.is_baseline());
         assert_eq!(IsaFeature::Baseline.arch(), TargetArch::X86_64);
         assert_eq!(IsaFeature::Armv8Base.arch(), TargetArch::AArch64);
+        assert_eq!(IsaFeature::RiscvBase.arch(), TargetArch::RiscV64);
 
         let mut seen = [false; IsaFeature::COUNT];
         for (pos, &feat) in IsaFeature::ALL.iter().enumerate() {

@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::archive::{is_archive, is_thin_archive, Archive, OwnedArchive};
 use crate::decoder::{decode_fast_baseline_x86, decode_one, DecodedInsn};
 use crate::decoder_aarch64::{decode_one_aarch64, A64_TOP_BYTE_FLAGS};
+use crate::decoder_riscv64::{decode_one_riscv64, RV32_OPCODE_HAS_EXT};
 use crate::elf::{try_load_selective_elf, ElfBinary, ExecSection, OwnedSelectiveElf};
 use crate::isa::{
     infer_min_profile_for_arch, parse_feature_list, profile_rank, IsaFeature, TargetArch,
@@ -1134,6 +1135,125 @@ fn scan_boundary_slice(
                 if !rem.is_empty() {
                     let _ = sec_vaddr;
                     sec_invalid += 1;
+                }
+            }
+            sec_insns += fast_baseline;
+            local_counts[baseline_idx] += fast_baseline;
+        }
+        TargetArch::RiscV64 => {
+            let mut fast_baseline = 0u64;
+            for window in boundaries.windows(2) {
+                let (range_start, range_end) = (window[0], window[1]);
+                let mut pos = range_start;
+                if !baseline_forbidden {
+                    while pos + 4 <= range_end {
+                        let b0 = sec_bytes[pos];
+                        // Fast path: 32-bit guaranteed-baseline major opcode (116 of 128 opcodes)
+                        if (b0 & 0x03) == 0x03 && (b0 & 0x1F) != 0x1F {
+                            if !RV32_OPCODE_HAS_EXT[(b0 & 0x7F) as usize] {
+                                fast_baseline += 1;
+                                pos += 4;
+                                continue;
+                            }
+                        } else if (b0 & 0x03) != 0x03 {
+                            // Fast path: 16-bit compressed instructions outside Zcb spaces
+                            let hw = u16::from_le_bytes([b0, sec_bytes[pos + 1]]);
+                            if (hw & 0xE003) != 0x8000 && (hw & 0xFC03) != 0x9C01 {
+                                fast_baseline += 1;
+                                pos += 2;
+                                continue;
+                            }
+                        }
+                        let insn = decode_one_riscv64(&sec_bytes[pos..range_end]);
+                        let step = (insn.len as usize).max(1);
+                        if insn.invalid {
+                            sec_invalid += 1;
+                        } else {
+                            let feat_idx = insn.feature.index();
+                            if feat_idx == baseline_idx {
+                                fast_baseline += 1;
+                            } else {
+                                sec_insns += 1;
+                                local_counts[feat_idx] += 1;
+                                let feat_bit = 1u128 << feat_idx;
+                                let is_forbidden = (forbidden_mask & feat_bit) != 0;
+                                if track_by_symbol || is_forbidden {
+                                    record_special(
+                                        member,
+                                        elf,
+                                        sec,
+                                        sym_lo,
+                                        sym_hi,
+                                        opts,
+                                        compiled_rules,
+                                        has_suppression,
+                                        finding_budget,
+                                        pos,
+                                        step,
+                                        range_end,
+                                        insn,
+                                        feat_idx,
+                                        feat_bit,
+                                        track_by_symbol,
+                                        is_forbidden,
+                                        &mut sym_cache,
+                                        &mut sym_cursor,
+                                        &mut hot_sym,
+                                        &mut local_sym_counts,
+                                        &mut total_violations,
+                                        &mut suppressed_violations,
+                                        &mut findings,
+                                    );
+                                }
+                            }
+                        }
+                        pos += step;
+                    }
+                }
+
+                while pos < range_end {
+                    let insn = decode_one_riscv64(&sec_bytes[pos..range_end]);
+                    let step = (insn.len as usize).max(1);
+                    if insn.invalid {
+                        sec_invalid += 1;
+                    } else {
+                        sec_insns += 1;
+                        let feat_idx = insn.feature.index();
+                        local_counts[feat_idx] += 1;
+
+                        let track_sym = track_by_symbol && feat_idx != baseline_idx;
+                        let feat_bit = 1u128 << feat_idx;
+                        let is_forbidden = (forbidden_mask & feat_bit) != 0;
+                        if track_sym || is_forbidden {
+                            record_special(
+                                member,
+                                elf,
+                                sec,
+                                sym_lo,
+                                sym_hi,
+                                opts,
+                                compiled_rules,
+                                has_suppression,
+                                finding_budget,
+                                pos,
+                                step,
+                                range_end,
+                                insn,
+                                feat_idx,
+                                feat_bit,
+                                track_sym,
+                                is_forbidden,
+                                &mut sym_cache,
+                                &mut sym_cursor,
+                                &mut hot_sym,
+                                &mut local_sym_counts,
+                                &mut total_violations,
+                                &mut suppressed_violations,
+                                &mut findings,
+                            );
+                        }
+                    }
+                    pos += step;
                 }
             }
             sec_insns += fast_baseline;

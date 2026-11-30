@@ -633,6 +633,114 @@ pub fn feature_reference(feature: IsaFeature) -> FeatureReference {
             "SVE2 widening/narrowing integer, MATCH, HISTCNT",
             "ARMv9 Scalable Vector Extension 2 adding NEON-parity integer/DSP ops, histograms, and string matching.",
         ),
+        IsaFeature::RiscvBase => (
+            "All RV64GC CPUs (SiFive U74/P550, StarFive JH7110, SpacemiT X60, T-Head C910)",
+            "-march=rv64gc",
+            "n/a (mandatory in Linux RV64GC psABI)",
+            "-C target-cpu=generic-rv64",
+            "n/a (mandatory in riscv64gc ABI)",
+            "ADD, LD/SD, MUL/DIV, LR/SC, AMO*, FLD/FSD, FADD.D, C.ADDI/C.LD",
+            "Mandatory Linux RV64GC baseline combining RV64I integer, M multiply/divide, A atomics, F/D floating-point, and C compressed instructions.",
+        ),
+        IsaFeature::RiscvZba => (
+            "SiFive P550/P670, StarFive JH7110, SpacemiT X60, Tenstorrent Ascalon (RVA22+)",
+            "-march=rv64gc_zba",
+            "-march=rv64gc",
+            "-C target-feature=+zba",
+            "-C target-feature=-zba",
+            "SH1ADD, SH2ADD, SH3ADD, ADD.UW, SH1ADD.UW, SH2ADD.UW, SH3ADD.UW, SLLI.UW",
+            "Address generation bitmanip instructions combining shifted array indexing and 32-bit unsigned zero-extension.",
+        ),
+        IsaFeature::RiscvZbb => (
+            "SiFive P550/P670, StarFive JH7110, SpacemiT X60, Tenstorrent Ascalon (RVA22+)",
+            "-march=rv64gc_zbb",
+            "-march=rv64gc",
+            "-C target-feature=+zbb",
+            "-C target-feature=-zbb",
+            "ANDN, ORN, XNOR, CLZ, CTZ, CPOP, MAX/MIN, SEXT.B/H, ZEXT.H, ROL/ROR, ORC.B, REV8",
+            "Basic bit-manipulation instructions including bit counts, min/max, sign/zero extensions, rotates, and byte-swap (REV8).",
+        ),
+        IsaFeature::RiscvZbc => (
+            "SiFive P670, SpacemiT X60, Tenstorrent Ascalon, scalar crypto cores",
+            "-march=rv64gc_zbc",
+            "-march=rv64gc",
+            "-C target-feature=+zbc",
+            "-C target-feature=-zbc",
+            "CLMUL, CLMULH, CLMULR",
+            "Carry-less 64-bit polynomial multiplication accelerating CRC32, AES-GCM (GHASH), and Reed-Solomon coding.",
+        ),
+        IsaFeature::RiscvZbs => (
+            "SiFive P550/P670, StarFive JH7110, SpacemiT X60, Tenstorrent Ascalon (RVA22+)",
+            "-march=rv64gc_zbs",
+            "-march=rv64gc",
+            "-C target-feature=+zbs",
+            "-C target-feature=-zbs",
+            "BCLR/BCLRI, BEXT/BEXTI, BINV/BINVI, BSET/BSETI",
+            "Single-bit clear, extract, invert, and set instructions on 64-bit registers for bitmaps and bitfields.",
+        ),
+        IsaFeature::RiscvZfh => (
+            "SpacemiT X60, SiFive P670/X280, T-Head C910/C920, RVA22/RVA23 cores",
+            "-march=rv64gc_zfh (or _zfhmin for convert/load/store)",
+            "-march=rv64gc",
+            "-C target-feature=+zfh",
+            "-C target-feature=-zfh",
+            "FLH, FSH, FADD.H, FMUL.H, FMADD.H, FCVT.S.H, FCVT.H.S, FMV.X.H",
+            "IEEE 754 scalar half-precision (FP16) load/store, conversion (Zfhmin), and arithmetic instructions (Zfh).",
+        ),
+        IsaFeature::RiscvV => (
+            "SpacemiT X60 (Banana Pi F3), SiFive P670/X280, Sophgo SG2380, Tenstorrent Ascalon (RVA23)",
+            "-march=rv64gcv",
+            "-march=rv64gc",
+            "-C target-feature=+v",
+            "-C target-feature=-v",
+            "VSETVLI, VLE32.V, VSE32.V, VADD.VV, VFMACC.VV, VSLIDEUP",
+            "RISC-V Vector 1.0 (RVV) vector-length-agnostic SIMD with configurable VLEN, LMUL register grouping, and predication.",
+        ),
+        IsaFeature::RiscvZknd => (
+            "SiFive P670, SpacemiT X60, Tenstorrent Ascalon, scalar crypto cores",
+            "-march=rv64gc_zknd",
+            "-march=rv64gc",
+            "-C target-feature=+zknd",
+            "-C target-feature=-zknd",
+            "AES64DS, AES64DSM, AES64IM",
+            "Scalar 64-bit NIST AES decryption rounds and Inverse MixColumns for constant-time hardware AES decryption.",
+        ),
+        IsaFeature::RiscvZkne => (
+            "SiFive P670, SpacemiT X60, Tenstorrent Ascalon, scalar crypto cores",
+            "-march=rv64gc_zkne",
+            "-march=rv64gc",
+            "-C target-feature=+zkne",
+            "-C target-feature=-zkne",
+            "AES64ES, AES64ESM, AES64KS1I, AES64KS2",
+            "Scalar 64-bit NIST AES encryption rounds and key schedule expansion instructions for TLS and disk encryption.",
+        ),
+        IsaFeature::RiscvZknh => (
+            "SiFive P670, SpacemiT X60, Tenstorrent Ascalon, scalar crypto cores",
+            "-march=rv64gc_zknh",
+            "-march=rv64gc",
+            "-C target-feature=+zknh",
+            "-C target-feature=-zknh",
+            "SHA256SIG0/1, SHA256SUM0/1, SHA512SIG0/1, SHA512SUM0/1",
+            "Scalar NIST SHA-256 and SHA-512 sigma and sum round primitives accelerating cryptographic hashing.",
+        ),
+        IsaFeature::RiscvZicond => (
+            "RVA23U64 cores (SiFive P870, Tenstorrent Ascalon, Ventana Veyron V2)",
+            "-march=rv64gc_zicond",
+            "-march=rv64gc",
+            "-C target-feature=+zicond",
+            "-C target-feature=-zicond",
+            "CZERO.EQZ, CZERO.NEZ",
+            "Branchless conditional zeroing instructions eliminating mispredicted short branches in select and clamp code.",
+        ),
+        IsaFeature::RiscvZcb => (
+            "RVA23U64 cores (SiFive P670/P870, SpacemiT X60, Tenstorrent Ascalon)",
+            "-march=rv64gc_zcb",
+            "-march=rv64gc",
+            "-C target-feature=+zcb",
+            "-C target-feature=-zcb",
+            "C.LBU, C.LH, C.LHU, C.SB, C.SH, C.ZEXT.B/H/W, C.SEXT.B/H, C.NOT, C.MUL",
+            "Additional 16-bit compressed byte/halfword memory, sign/zero extend, bitwise NOT, and multiply ops for code density.",
+        ),
     };
 
     FeatureReference {
@@ -743,6 +851,30 @@ pub fn profile_reference(profile: TargetProfile) -> ProfileReference {
             "-C target-cpu=neoverse-v2",
             "ARMv9 cloud server profile extending Neoverse V1 with Branch Target Identification (BTI) and SVE2.",
         ),
+        TargetProfile::Rv64Gc => (
+            "All Linux RV64GC boards and servers (SiFive HiFive Unmatched / U74, StarFive VisionFive 2, T-Head C910)",
+            "-march=rv64gc",
+            "-C target-cpu=generic-rv64",
+            "Universal Linux RV64GC (IMAFDC) baseline safe on all standard 64-bit RISC-V Linux systems.",
+        ),
+        TargetProfile::Rva20U64 => (
+            "SiFive U74, StarFive JH7110, T-Head C910, all RVA20U64 Linux SBCs",
+            "-march=rva20u64 (or -march=rv64gc)",
+            "-C target-cpu=generic-rv64",
+            "RISC-V RVA20U64 application profile matching RV64GC (IMAFDC + Zicsr + Zicntr + Zihpm) as the Debian/Fedora RV64 floor.",
+        ),
+        TargetProfile::Rva22U64 => (
+            "SiFive P550/P670, StarFive JH7110 (Zba/Zbb), SpacemiT X60",
+            "-march=rva22u64 (or -march=rv64gc_zba_zbb_zbs_zfhmin)",
+            "-C target-feature=+zba,+zbb,+zbs,+zfhmin",
+            "RISC-V RVA22U64 profile adding mandatory B bitmanip (Zba, Zbb, Zbs) and Zfhmin FP16 conversions.",
+        ),
+        TargetProfile::Rva23U64 => (
+            "SiFive P670/P870, Tenstorrent Ascalon, RVA23U64 Linux distros (Ubuntu 25.10+)",
+            "-march=rva23u64 (or -march=rv64gcv_zba_zbb_zbs_zfhmin_zicond_zcb)",
+            "-C target-feature=+rva23u64",
+            "RISC-V RVA23U64 profile mandating RVV 1.0 vectors, Zicond conditional ops, and Zcb compressed ops on top of RVA22U64.",
+        ),
     };
 
     ProfileReference {
@@ -807,7 +939,11 @@ pub fn render_explain_text(target: ExplainTarget) -> String {
             let _ = writeln!(out, "  cpus          : {}", info.cpu_examples);
             let _ = writeln!(out, "  gcc / clang   : {}", info.gcc_clang_flag);
             let _ = writeln!(out, "  rustc         : {}", info.rustc_flag);
-            let _ = writeln!(out, "  adds          : {}", added_ids.join(", "));
+            if added_ids.is_empty() {
+                let _ = writeln!(out, "  adds          : (none beyond previous profile)");
+            } else {
+                let _ = writeln!(out, "  adds          : {}", added_ids.join(", "));
+            }
             let _ = writeln!(
                 out,
                 "  features ({:2}) : {}",
@@ -1024,8 +1160,8 @@ mod tests {
 
     #[test]
     fn resolves_and_documents_every_feature_and_profile() {
-        assert_eq!(IsaFeature::ALL.len(), 61);
-        assert_eq!(TargetProfile::ALL.len(), 15);
+        assert_eq!(IsaFeature::ALL.len(), 73);
+        assert_eq!(TargetProfile::ALL.len(), 19);
 
         for &feat in IsaFeature::ALL {
             assert_eq!(
@@ -1100,11 +1236,35 @@ mod tests {
             resolve_explain_target("lse").unwrap(),
             ExplainTarget::Feature(IsaFeature::ArmLse)
         );
+        assert_eq!(
+            resolve_explain_target("rva22").unwrap(),
+            ExplainTarget::Profile(TargetProfile::Rva22U64)
+        );
+        assert_eq!(
+            resolve_explain_target("rva23").unwrap(),
+            ExplainTarget::Profile(TargetProfile::Rva23U64)
+        );
+        assert_eq!(
+            resolve_explain_target("zba").unwrap(),
+            ExplainTarget::Feature(IsaFeature::RiscvZba)
+        );
+        assert_eq!(
+            resolve_explain_target("rvv").unwrap(),
+            ExplainTarget::Feature(IsaFeature::RiscvV)
+        );
+        assert_eq!(
+            resolve_explain_target("zicond").unwrap(),
+            ExplainTarget::Feature(IsaFeature::RiscvZicond)
+        );
+        assert_eq!(
+            resolve_explain_target("zcb").unwrap(),
+            ExplainTarget::Feature(IsaFeature::RiscvZcb)
+        );
         assert!(resolve_explain_target("not_a_real_isa").is_err());
         assert!(resolve_explain_target("   ").is_err());
 
         let list_txt = render_explain_list_text();
-        assert!(list_txt.contains("15 profiles, 61 features"));
+        assert!(list_txt.contains("19 profiles, 73 features"));
         assert!(!list_txt.contains('\u{2014}'));
         assert!(!list_txt.contains('\u{2013}'));
 
@@ -1112,5 +1272,7 @@ mod tests {
         assert!(list_json.contains("\"mode\": \"explain-list\""));
         assert!(list_json.contains("\"id\": \"avx512fp16\""));
         assert!(list_json.contains("\"id\": \"neoverse-v2\""));
+        assert!(list_json.contains("\"id\": \"rv-v\""));
+        assert!(list_json.contains("\"id\": \"rva23u64\""));
     }
 }

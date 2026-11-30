@@ -221,18 +221,23 @@ fn rejects_corrupted_truncated_and_non_x86_64_inputs_gracefully() {
         ElfError::UnsupportedEndianness(2)
     );
 
-    // RISC-V (EM_RISCV = 243) rejected; AArch64 (EM_AARCH64 = 183) accepted
-    let mut riscv = valid.clone();
-    riscv[18..20].copy_from_slice(&243u16.to_le_bytes());
+    // PowerPC64 (EM_PPC64 = 21) rejected; AArch64 (EM_AARCH64 = 183) and RISC-V (EM_RISCV = 243) accepted
+    let mut ppc64 = valid.clone();
+    ppc64[18..20].copy_from_slice(&21u16.to_le_bytes());
     assert_eq!(
-        ElfBinary::parse(&riscv).unwrap_err(),
-        ElfError::UnsupportedMachine(243)
+        ElfBinary::parse(&ppc64).unwrap_err(),
+        ElfError::UnsupportedMachine(21)
     );
 
     let mut arm64 = valid.clone();
     arm64[18..20].copy_from_slice(&183u16.to_le_bytes());
     let parsed_arm64 = ElfBinary::parse(&arm64).expect("AArch64 ELF64 must parse");
     assert_eq!(parsed_arm64.arch, isa_audit::isa::TargetArch::AArch64);
+
+    let mut riscv64 = valid.clone();
+    riscv64[18..20].copy_from_slice(&243u16.to_le_bytes());
+    let parsed_rv64 = ElfBinary::parse(&riscv64).expect("RISC-V 64 ELF64 must parse");
+    assert_eq!(parsed_rv64.arch, isa_audit::isa::TargetArch::RiscV64);
 
     // Integer overflow in e_shoff rejected cleanly
     let mut overflow_shoff = valid.clone();
