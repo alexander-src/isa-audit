@@ -65,12 +65,22 @@ pub fn render_text(report: &AuditReport, top_n: usize) -> String {
     if !report.forbidden_policy.is_empty() {
         let status = if report.passed() { "PASS" } else { "FAIL" };
         let forbidden_list: Vec<&str> = report.forbidden_policy.iter().map(|f| f.id()).collect();
-        let _ = writeln!(
-            out,
-            "  policy-status : {status} (forbid: {}, violations: {})",
-            forbidden_list.join(", "),
-            report.total_violations
-        );
+        if report.suppressed_violations > 0 {
+            let _ = writeln!(
+                out,
+                "  policy-status : {status} (forbid: {}, violations: {}, suppressed: {})",
+                forbidden_list.join(", "),
+                report.total_violations,
+                report.suppressed_violations
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  policy-status : {status} (forbid: {}, violations: {})",
+                forbidden_list.join(", "),
+                report.total_violations
+            );
+        }
     }
 
     let _ = writeln!(out, "\nISA Feature Breakdown:");
@@ -208,6 +218,11 @@ fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
         out,
         "{pad}  \"total_violations\": {},",
         report.total_violations
+    );
+    let _ = writeln!(
+        out,
+        "{pad}  \"suppressed_violations\": {},",
+        report.suppressed_violations
     );
     let _ = writeln!(
         out,
@@ -776,12 +791,22 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
     if !report.forbidden_policy.is_empty() {
         let status = if report.passed() { "PASS" } else { "FAIL" };
         let forbidden_list: Vec<&str> = report.forbidden_policy.iter().map(|f| f.id()).collect();
-        let _ = writeln!(
-            summary,
-            "- Policy status: **{status}** (forbid: `{}`, violations: {})",
-            forbidden_list.join(", "),
-            report.total_violations
-        );
+        if report.suppressed_violations > 0 {
+            let _ = writeln!(
+                summary,
+                "- Policy status: **{status}** (forbid: `{}`, violations: {}, suppressed: {})",
+                forbidden_list.join(", "),
+                report.total_violations,
+                report.suppressed_violations
+            );
+        } else {
+            let _ = writeln!(
+                summary,
+                "- Policy status: **{status}** (forbid: `{}`, violations: {})",
+                forbidden_list.join(", "),
+                report.total_violations
+            );
+        }
     }
     out.push_str(&summary);
     out.push('\n');
@@ -1231,6 +1256,7 @@ struct BatchTotals {
     total_instructions: u64,
     invalid_steps: u64,
     total_violations: u64,
+    suppressed_violations: u64,
     violations_truncated: bool,
     forbidden_policy: BTreeSet<IsaFeature>,
     feature_counts: BTreeMap<IsaFeature, u64>,
@@ -1246,6 +1272,7 @@ impl BatchTotals {
         let mut total_instructions = 0u64;
         let mut invalid_steps = 0u64;
         let mut total_violations = 0u64;
+        let mut suppressed_violations = 0u64;
         let mut violations_truncated = false;
         let mut forbidden_policy = BTreeSet::new();
         let mut feature_counts: BTreeMap<IsaFeature, u64> = BTreeMap::new();
@@ -1255,6 +1282,7 @@ impl BatchTotals {
             total_instructions += r.total_instructions;
             invalid_steps += r.invalid_steps;
             total_violations += r.total_violations;
+            suppressed_violations += r.suppressed_violations;
             violations_truncated |= r.violations_truncated;
             forbidden_policy.extend(r.forbidden_policy.iter().copied());
             for (&feat, &count) in &r.feature_counts {
@@ -1274,6 +1302,7 @@ impl BatchTotals {
             total_instructions,
             invalid_steps,
             total_violations,
+            suppressed_violations,
             violations_truncated,
             forbidden_policy,
             feature_counts,
@@ -1329,12 +1358,22 @@ pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n:
     if !totals.forbidden_policy.is_empty() {
         let status = if totals.passed { "PASS" } else { "FAIL" };
         let forbidden_list: Vec<&str> = totals.forbidden_policy.iter().map(|f| f.id()).collect();
-        let _ = writeln!(
-            out,
-            "  policy-status : {status} (forbid: {}, violations: {})",
-            forbidden_list.join(", "),
-            totals.total_violations
-        );
+        if totals.suppressed_violations > 0 {
+            let _ = writeln!(
+                out,
+                "  policy-status : {status} (forbid: {}, violations: {}, suppressed: {})",
+                forbidden_list.join(", "),
+                totals.total_violations,
+                totals.suppressed_violations
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  policy-status : {status} (forbid: {}, violations: {})",
+                forbidden_list.join(", "),
+                totals.total_violations
+            );
+        }
     }
 
     let _ = writeln!(out, "\nAudited Files:");
@@ -1498,6 +1537,11 @@ pub fn render_batch_json(reports: &[AuditReport], skipped_non_elf: usize) -> Str
     let _ = writeln!(out, "  \"total_violations\": {},", totals.total_violations);
     let _ = writeln!(
         out,
+        "  \"suppressed_violations\": {},",
+        totals.suppressed_violations
+    );
+    let _ = writeln!(
+        out,
         "  \"violations_truncated\": {},",
         totals.violations_truncated
     );
@@ -1557,12 +1601,22 @@ pub fn render_batch_markdown(
     if !totals.forbidden_policy.is_empty() {
         let status = if totals.passed { "PASS" } else { "FAIL" };
         let forbidden_list: Vec<&str> = totals.forbidden_policy.iter().map(|f| f.id()).collect();
-        let _ = writeln!(
-            out,
-            "- Policy status: **{status}** (forbid: `{}`, violations: {})",
-            forbidden_list.join(", "),
-            totals.total_violations
-        );
+        if totals.suppressed_violations > 0 {
+            let _ = writeln!(
+                out,
+                "- Policy status: **{status}** (forbid: `{}`, violations: {}, suppressed: {})",
+                forbidden_list.join(", "),
+                totals.total_violations,
+                totals.suppressed_violations
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- Policy status: **{status}** (forbid: `{}`, violations: {})",
+                forbidden_list.join(", "),
+                totals.total_violations
+            );
+        }
     }
 
     let _ = writeln!(
@@ -1918,6 +1972,7 @@ mod tests {
             min_profile: "x86-64-v3",
             forbidden_policy,
             total_violations: 3,
+            suppressed_violations: 0,
             violations_truncated: false,
             findings: vec![
                 Finding {
@@ -2073,6 +2128,7 @@ mod tests {
             min_profile: "x86-64-v3",
             forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
             total_violations: 5,
+            suppressed_violations: 0,
             violations_truncated: true,
             findings: vec![Finding {
                 member: None,
@@ -2124,6 +2180,7 @@ mod tests {
             min_profile: "x86-64-v3",
             forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
             total_violations: 1,
+            suppressed_violations: 0,
             violations_truncated: false,
             findings: vec![Finding {
                 member: Some("mem|a`b.o".to_string()),
@@ -2176,6 +2233,7 @@ mod tests {
             min_profile: "x86-64-v3",
             forbidden_policy: BTreeSet::new(),
             total_violations: 0,
+            suppressed_violations: 0,
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: Some(vec![
@@ -2235,6 +2293,7 @@ mod tests {
             min_profile: "x86-64-v3",
             forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
             total_violations: 3,
+            suppressed_violations: 0,
             violations_truncated: true,
             findings: vec![Finding {
                 member: Some("unit.o".to_string()),
@@ -2338,6 +2397,7 @@ mod tests {
             min_profile: "avx-no-fma",
             forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
             total_violations: 0,
+            suppressed_violations: 0,
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: None,
@@ -2359,6 +2419,7 @@ mod tests {
             min_profile: "x86-64-v3",
             forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
             total_violations: 1,
+            suppressed_violations: 0,
             violations_truncated: false,
             findings: vec![Finding {
                 member: None,
@@ -2418,6 +2479,7 @@ mod tests {
             min_profile: "avx-no-fma",
             forbidden_policy: BTreeSet::new(),
             total_violations: 0,
+            suppressed_violations: 0,
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: Some(vec![SymbolSummary {
@@ -2440,6 +2502,7 @@ mod tests {
             min_profile: "zen5",
             forbidden_policy: BTreeSet::new(),
             total_violations: 0,
+            suppressed_violations: 0,
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: Some(vec![SymbolSummary {
@@ -2489,5 +2552,49 @@ mod tests {
             .contains("Non-Baseline ISA Features by Symbol: (none)"));
         assert!(render_batch_markdown(&[empty_rep], 0, 10)
             .contains("#### Non-Baseline ISA Features by Symbol\n\n_None._"));
+    }
+
+    #[test]
+    fn renders_suppressed_violations_across_text_json_markdown_and_batch() {
+        let rep = AuditReport {
+            path: "dispatch.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: Vec::new(),
+            total_bytes_scanned: 24,
+            total_instructions: 6,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Avx2, 3)]),
+            min_profile: "x86-64-v3",
+            forbidden_policy: BTreeSet::from([IsaFeature::Avx2]),
+            total_violations: 0,
+            suppressed_violations: 3,
+            violations_truncated: false,
+            findings: Vec::new(),
+            by_symbol: None,
+        };
+
+        let text = render_text(&rep, 10);
+        assert!(text.contains("policy-status : PASS (forbid: avx2, violations: 0, suppressed: 3)"));
+
+        let json = render_json(&rep);
+        assert!(json.contains("\"passed\": true"));
+        assert!(json.contains("\"total_violations\": 0"));
+        assert!(json.contains("\"suppressed_violations\": 3"));
+
+        let md = render_markdown(&rep, 10);
+        assert!(
+            md.contains("- Policy status: **PASS** (forbid: `avx2`, violations: 0, suppressed: 3)")
+        );
+
+        let batch_text = render_batch_text(std::slice::from_ref(&rep), 0, 10);
+        assert!(batch_text
+            .contains("policy-status : PASS (forbid: avx2, violations: 0, suppressed: 3)"));
+
+        let batch_json = render_batch_json(std::slice::from_ref(&rep), 0);
+        assert!(batch_json.contains("\"suppressed_violations\": 3"));
+
+        let batch_md = render_batch_markdown(&[rep], 0, 10);
+        assert!(batch_md
+            .contains("- Policy status: **PASS** (forbid: `avx2`, violations: 0, suppressed: 3)"));
     }
 }

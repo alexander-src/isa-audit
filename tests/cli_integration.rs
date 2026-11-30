@@ -1652,3 +1652,321 @@ fn cli_batch_by_symbol_renders_in_text_markdown_and_json() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn build_elf_with_ifunc_flags(text: &[u8], symbols: &[(&str, u64, u64, bool)]) -> Vec<u8> {
+    let basic: Vec<(&str, u64, u64)> = symbols.iter().map(|&(n, o, s, _)| (n, o, s)).collect();
+    let mut elf = build_elf_with_symbols(text, &basic);
+    let shoff = u64::from_le_bytes(elf[40..48].try_into().unwrap()) as usize;
+    let symtab_sh = shoff + 4 * 64;
+    let symtab_off =
+        u64::from_le_bytes(elf[symtab_sh + 24..symtab_sh + 32].try_into().unwrap()) as usize;
+    for (idx, &(_, _, _, is_ifunc)) in symbols.iter().enumerate() {
+        if is_ifunc {
+            let ent = symtab_off + (idx + 1) * 24;
+            elf[ent + 4] = (1 << 4) | 10; // STB_GLOBAL | STT_GNU_IFUNC
+        }
+    }
+    elf
+}
+
+#[test]
+fn cli_allow_symbol_and_ignore_ifunc_enforce_scoped_suppression() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_allow_sym_cli_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create allow-symbol temp dir");
+
+    // 1. Binary with foo_avx2 (AVX2 + FMA3) and bar_scalar (AVX2)
+    let mut mixed_code = Vec::new();
+    // 0..11: foo_avx2 -> vpermq (AVX2, 6B) + vfmadd213ps (FMA3, 5B)
+    mixed_code.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]);
+    mixed_code.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]);
+    // 11..17: bar_scalar -> vpermq (AVX2, 6B)
+    mixed_code.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]);
+    let mixed_path = dir.join("mixed.elf");
+    fs::write(
+        &mixed_path,
+        build_elf_with_symbols(&mixed_code, &[("foo_avx2", 0, 11), ("bar_scalar", 11, 6)]),
+    )
+    .unwrap();
+
+    // Scoped rule '*_avx2=avx,avx2' suppresses AVX2 in foo_avx2 (1 suppressed),
+    // but FMA3 in foo_avx2 and AVX2 in bar_scalar MUST still fail (2 violations).
+    let partial = Command::new(bin)
+        .args([
+            "check",
+            mixed_path.to_str().unwrap(),
+            "--target=x86-64-v2",
+            "--allow-symbol",
+            "*_avx2=avx,avx2",
+            "--format=json",
+        ])
+        .output()
+        .expect("run partial allow-symbol check");
+    assert_eq!(partial.status.code(), Some(1));
+    let pj = String::from_utf8_lossy(&partial.stdout);
+    validate_rfc8259_json(&pj).expect("partial allow-symbol JSON valid");
+    assert!(pj.contains("\"passed\": false"));
+    assert!(pj.contains("\"total_violations\": 2"));
+    assert!(pj.contains("\"suppressed_violations\": 1"));
+    assert!(pj.contains("\"feature\": \"fma3\""));
+    assert!(pj.contains("\"symbol\": \"bar_scalar\""));
+
+    // 2. Binary with foo_avx2 (AVX2 only) + bar_scalar (baseline ret)
+    let mut clean_dispatch = Vec::new();
+    // 0..6: foo_avx2 -> vpermq (AVX2, 6B)
+    clean_dispatch.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]);
+    // 6..7: bar_scalar -> ret (baseline, 1B)
+    clean_dispatch.push(0xc3);
+    let dispatch_path = dir.join("dispatch_ok.elf");
+    fs::write(
+        &dispatch_path,
+        build_elf_with_symbols(&clean_dispatch, &[("foo_avx2", 0, 6), ("bar_scalar", 6, 1)]),
+    )
+    .unwrap();
+
+    // Passes across text, json, markdown, and sarif with suppressed=1
+    let pass_txt = Command::new(bin)
+        .args([
+            "check",
+            dispatch_path.to_str().unwrap(),
+            "--target=x86-64-v2",
+            "--allow-symbol=*_avx2=avx,avx2",
+        ])
+        .output()
+        .expect("run passing allow-symbol text");
+    assert_eq!(pass_txt.status.code(), Some(0));
+    let pt = String::from_utf8_lossy(&pass_txt.stdout);
+    assert!(pt.contains("policy-status : PASS"));
+    assert!(pt.contains("suppressed: 1"));
+
+    let pass_md = Command::new(bin)
+        .args([
+            "check",
+            dispatch_path.to_str().unwrap(),
+            "--target=x86-64-v2",
+            "--allow-symbol=*_avx2=avx,avx2",
+            "--format=markdown",
+        ])
+        .output()
+        .expect("run passing allow-symbol markdown");
+    assert_eq!(pass_md.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&pass_md.stdout).contains("suppressed: 1"));
+
+    let pass_sarif = Command::new(bin)
+        .args([
+            "check",
+            dispatch_path.to_str().unwrap(),
+            "--target=x86-64-v2",
+            "--allow-symbol=*_avx2=avx,avx2",
+            "--format=sarif",
+        ])
+        .output()
+        .expect("run passing allow-symbol sarif");
+    assert_eq!(pass_sarif.status.code(), Some(0));
+    let ps = String::from_utf8_lossy(&pass_sarif.stdout);
+    validate_rfc8259_json(&ps).expect("allow-symbol SARIF valid");
+    assert!(ps.contains("\"results\": []"));
+
+    // 3. --ignore-ifunc suppresses STT_GNU_IFUNC violations while flagging regular STT_FUNC
+    let mut ifunc_code = Vec::new();
+    // 0..5: resolver_ifunc (STT_GNU_IFUNC) -> vfmadd213ps (FMA3, 5B)
+    ifunc_code.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]);
+    // 5..6: plain_fn (STT_FUNC) -> ret (1B)
+    ifunc_code.push(0xc3);
+    let ifunc_path = dir.join("ifunc_only.elf");
+    fs::write(
+        &ifunc_path,
+        build_elf_with_ifunc_flags(
+            &ifunc_code,
+            &[("resolver_ifunc", 0, 5, true), ("plain_fn", 5, 1, false)],
+        ),
+    )
+    .unwrap();
+
+    let without_ignore = Command::new(bin)
+        .args(["check", ifunc_path.to_str().unwrap(), "--target=x86-64-v2"])
+        .output()
+        .expect("run check without --ignore-ifunc");
+    assert_eq!(without_ignore.status.code(), Some(1));
+
+    let with_ignore = Command::new(bin)
+        .args([
+            "check",
+            ifunc_path.to_str().unwrap(),
+            "--target=x86-64-v2",
+            "--ignore-ifunc",
+            "--format=json",
+        ])
+        .output()
+        .expect("run check with --ignore-ifunc");
+    assert_eq!(with_ignore.status.code(), Some(0));
+    let wi = String::from_utf8_lossy(&with_ignore.stdout);
+    validate_rfc8259_json(&wi).expect("ignore-ifunc JSON valid");
+    assert!(wi.contains("\"passed\": true"));
+    assert!(wi.contains("\"total_violations\": 0"));
+    assert!(wi.contains("\"suppressed_violations\": 1"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_config_file_overrides_exclude_and_fail_fast_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_cfg_batch_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    let tests_dir = dir.join("tests");
+    let vendor_dir = dir.join("third_party").join("vendor");
+    fs::create_dir_all(&tests_dir).unwrap();
+    fs::create_dir_all(&vendor_dir).unwrap();
+
+    // main_app.elf: aesenc (AES, 5B) in regular fn + vpermq (AVX2, 6B) in hot_avx2 + vfmadd213ps (FMA3, 5B) in ifunc_disp
+    let mut main_code = Vec::new();
+    main_code.extend_from_slice(&[0x66, 0x0f, 0x38, 0xdc, 0xc1]); // aesenc (0..5)
+    main_code.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]); // vpermq (5..11)
+    main_code.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]); // vfmadd213ps (11..16)
+    fs::write(
+        dir.join("main_app.elf"),
+        build_elf_with_ifunc_flags(
+            &main_code,
+            &[
+                ("crypto_fn", 0, 5, false),
+                ("hot_avx2", 5, 6, false),
+                ("ifunc_disp", 11, 5, true),
+            ],
+        ),
+    )
+    .unwrap();
+
+    // Excluded failing binaries: *.debug, tests/*, **/vendor/**
+    let fma_elf = build_minimal_elf(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc3]);
+    fs::write(dir.join("symbols.debug"), &fma_elf).unwrap();
+    fs::write(tests_dir.join("unit_fma.elf"), &fma_elf).unwrap();
+    fs::write(vendor_dir.join("libbad.elf"), &fma_elf).unwrap();
+
+    let cfg_path = dir.join("isa-audit.toml");
+    fs::write(
+        &cfg_path,
+        r#"
+# Policy for release verification
+target = "x86-64-v2"
+allow = ["aes"]
+forbid = ["avx512f"]
+section = ".text"
+max_findings = 10
+exclude = ["*.debug", "tests/*"]
+ignore_ifunc = true
+
+[allow_symbols]
+"*_avx2" = ["avx", "avx2"]
+"#,
+    )
+    .unwrap();
+
+    // 1. Config + CLI --exclude extends config exclude list so only main_app.elf is audited and passes!
+    let pass = Command::new(bin)
+        .args([
+            "check",
+            "-r",
+            dir.to_str().unwrap(),
+            "-c",
+            cfg_path.to_str().unwrap(),
+            "--exclude=**/vendor/**",
+            "--format=json",
+        ])
+        .output()
+        .expect("run config-driven recursive check");
+    assert_eq!(
+        pass.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&pass.stderr)
+    );
+    let pj = String::from_utf8_lossy(&pass.stdout);
+    validate_rfc8259_json(&pj).expect("config batch JSON valid");
+    assert!(pj.contains("\"passed\": true"));
+    assert!(pj.contains("\"files_scanned\": 1"));
+    assert!(pj.contains("\"total_violations\": 0"));
+    assert!(pj.contains("\"suppressed_violations\": 2"));
+
+    // 2. CLI --forbid overrides config allow = ["aes"] -> must fail on crypto_fn's aesenc!
+    let cli_override = Command::new(bin)
+        .args([
+            "check",
+            dir.join("main_app.elf").to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--forbid=aes",
+            "--format=json",
+        ])
+        .output()
+        .expect("run config with CLI --forbid override");
+    assert_eq!(cli_override.status.code(), Some(1));
+    let cj = String::from_utf8_lossy(&cli_override.stdout);
+    validate_rfc8259_json(&cj).expect("override JSON valid");
+    assert!(cj.contains("\"passed\": false"));
+    assert!(cj.contains("\"total_violations\": 1"));
+    assert!(cj.contains("\"feature\": \"aes\""));
+
+    // 3. Invalid TOML config exits 2 with exact 1-based line number on stderr
+    let bad_cfg = dir.join("bad.toml");
+    fs::write(&bad_cfg, "target = \"x86-64-v2\"\nnot_a_key = 42\n").unwrap();
+    let bad_out = Command::new(bin)
+        .args([
+            "check",
+            dir.join("main_app.elf").to_str().unwrap(),
+            "-c",
+            bad_cfg.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run invalid config");
+    assert_eq!(bad_out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(err.contains("line 2:"), "stderr was: {err}");
+
+    // 4. --fail-fast stops batch check right after the first failing target file
+    let ff_dir = dir.join("failfast_suite");
+    fs::create_dir_all(&ff_dir).unwrap();
+    fs::write(ff_dir.join("01_bad.elf"), &fma_elf).unwrap();
+    fs::write(ff_dir.join("02_bad.elf"), &fma_elf).unwrap();
+    fs::write(ff_dir.join("03_bad.elf"), &fma_elf).unwrap();
+
+    let full_batch = Command::new(bin)
+        .args([
+            "check",
+            "-r",
+            ff_dir.to_str().unwrap(),
+            "--target=x86-64-v2",
+            "--format=json",
+        ])
+        .output()
+        .expect("run full batch check");
+    assert_eq!(full_batch.status.code(), Some(1));
+    let full_j = String::from_utf8_lossy(&full_batch.stdout);
+    validate_rfc8259_json(&full_j).expect("full batch JSON valid");
+    assert!(full_j.contains("\"files_scanned\": 3"));
+    assert!(full_j.contains("\"files_failed\": 3"));
+
+    let fast_batch = Command::new(bin)
+        .args([
+            "check",
+            "-r",
+            ff_dir.to_str().unwrap(),
+            "--target=x86-64-v2",
+            "--fail-fast",
+            "--format=json",
+        ])
+        .output()
+        .expect("run fail-fast batch check");
+    assert_eq!(fast_batch.status.code(), Some(1));
+    let fast_j = String::from_utf8_lossy(&fast_batch.stdout);
+    validate_rfc8259_json(&fast_j).expect("fail-fast batch JSON valid");
+    assert!(fast_j.contains("\"files_scanned\": 1"));
+    assert!(fast_j.contains("\"files_failed\": 1"));
+    assert!(fast_j.contains("01_bad.elf"));
+    assert!(!fast_j.contains("02_bad.elf"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

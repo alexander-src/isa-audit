@@ -94,6 +94,8 @@ pub struct SymbolSpan {
     pub section_index: u32,
     pub addr: u64,
     pub size: u64,
+    /// True when the symbol originated from an `STT_GNU_IFUNC` (type 10) ELF symbol entry.
+    pub is_ifunc: bool,
 }
 
 /// Parsed view over an x86-64 ELF64 binary.
@@ -449,6 +451,7 @@ impl<'a> ElfBinary<'a> {
                                             section_index,
                                             addr: st_value,
                                             size: st_size,
+                                            is_ifunc: st_type == STT_GNU_IFUNC,
                                         });
                                     }
                                 }
@@ -469,9 +472,18 @@ impl<'a> ElfBinary<'a> {
                 .cmp(&b.section_index)
                 .then_with(|| a.addr.cmp(&b.addr))
                 .then_with(|| b.size.cmp(&a.size))
+                .then_with(|| b.is_ifunc.cmp(&a.is_ifunc))
         });
-        symbols.dedup_by(|a, b| {
-            a.section_index == b.section_index && a.addr == b.addr && a.size == b.size
+        symbols.dedup_by(|later, kept| {
+            if later.section_index == kept.section_index
+                && later.addr == kept.addr
+                && later.size == kept.size
+            {
+                kept.is_ifunc |= later.is_ifunc;
+                true
+            } else {
+                false
+            }
         });
 
         Ok(ElfBinary {
@@ -547,9 +559,18 @@ mod tests {
                 .cmp(&b.section_index)
                 .then_with(|| a.addr.cmp(&b.addr))
                 .then_with(|| b.size.cmp(&a.size))
+                .then_with(|| b.is_ifunc.cmp(&a.is_ifunc))
         });
-        symbols.dedup_by(|a, b| {
-            a.section_index == b.section_index && a.addr == b.addr && a.size == b.size
+        symbols.dedup_by(|later, kept| {
+            if later.section_index == kept.section_index
+                && later.addr == kept.addr
+                && later.size == kept.size
+            {
+                kept.is_ifunc |= later.is_ifunc;
+                true
+            } else {
+                false
+            }
         });
         ElfBinary {
             elf_type: 2,
@@ -567,12 +588,14 @@ mod tests {
                 section_index: 1,
                 addr: 0x401040,
                 size: 0x10,
+                is_ifunc: false,
             },
             SymbolSpan {
                 name: "first_fn".to_string(),
                 section_index: 1,
                 addr: 0x401010,
                 size: 0x20,
+                is_ifunc: false,
             },
         ]);
 
@@ -602,30 +625,35 @@ mod tests {
                 section_index: 70_001,
                 addr: 0x500000,
                 size: 0x10,
+                is_ifunc: false,
             },
             SymbolSpan {
                 name: "asm_label".to_string(),
                 section_index: 2,
                 addr: 0x402000,
                 size: 0,
+                is_ifunc: false,
             },
             SymbolSpan {
                 name: "inner_alias".to_string(),
                 section_index: 1,
                 addr: 0x401000,
                 size: 0x10,
+                is_ifunc: false,
             },
             SymbolSpan {
                 name: "outer_wrapper".to_string(),
                 section_index: 1,
                 addr: 0x401000,
                 size: 0x40,
+                is_ifunc: false,
             },
             SymbolSpan {
                 name: "high_sec_a".to_string(),
                 section_index: 70_000,
                 addr: 0x500000,
                 size: 0x10,
+                is_ifunc: false,
             },
         ]);
 

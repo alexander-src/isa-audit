@@ -512,6 +512,10 @@ fn captures_stt_gnu_ifunc_and_skips_reserved_section_indices() {
     let elf = ElfBinary::parse(&elf_bytes).expect("IFUNC ELF must parse");
     assert_eq!(elf.symbols.len(), 1, "SHN_ABS symbol must be skipped");
     assert_eq!(elf.symbols[0].name, "ifunc_fma_resolver");
+    assert!(
+        elf.symbols[0].is_ifunc,
+        "STT_GNU_IFUNC flag must be recorded"
+    );
 
     let mut forbidden = BTreeSet::new();
     forbidden.insert(IsaFeature::Fma3);
@@ -519,17 +523,32 @@ fn captures_stt_gnu_ifunc_and_skips_reserved_section_indices() {
         "ifunc.elf",
         &elf,
         &AuditOptions {
-            forbidden,
+            forbidden: forbidden.clone(),
             ..AuditOptions::default()
         },
     );
     assert!(!rep.passed());
     assert_eq!(rep.total_violations, 1);
+    assert_eq!(rep.suppressed_violations, 0);
     assert_eq!(
         rep.findings[0].symbol.as_deref(),
         Some("ifunc_fma_resolver")
     );
     assert_eq!(rep.findings[0].symbol_offset, 0);
+
+    let rep_ignored = audit_binary(
+        "ifunc.elf",
+        &elf,
+        &AuditOptions {
+            forbidden,
+            ignore_ifunc: true,
+            ..AuditOptions::default()
+        },
+    );
+    assert!(rep_ignored.passed());
+    assert_eq!(rep_ignored.total_violations, 0);
+    assert_eq!(rep_ignored.suppressed_violations, 1);
+    assert!(rep_ignored.findings.is_empty());
 
     for cut in 0..elf_bytes.len() {
         let _ = ElfBinary::parse(&elf_bytes[..cut]);
