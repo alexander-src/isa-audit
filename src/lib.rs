@@ -17,6 +17,7 @@ pub mod isa;
 pub mod junit;
 pub mod macho;
 pub mod manpage;
+pub mod matrix;
 pub mod pe;
 pub mod report;
 pub mod snapshot;

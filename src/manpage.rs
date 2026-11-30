@@ -81,6 +81,10 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIPATH\\fR...");
     let _ = writeln!(out, ".br");
     let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B matrix");
+    let _ = writeln!(out, "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIPATH\\fR...");
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(out, ".B diff");
     let _ = writeln!(
         out,
@@ -156,6 +160,13 @@ pub fn render_manpage() -> String {
     );
 
     let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B matrix");
+    let _ = writeln!(
+        out,
+        "Decode each binary, archive, or directory tree once and evaluate compatibility against every built\\-in profile for its architecture (plus custom \\fB[profiles.<name>]\\fR definitions from \\fB\\-c\\fR, or a subset via \\fB\\-p\\fR/\\fB\\-\\-profiles\\fR). Reports minimum built\\-in profile and per\\-profile PASS/FAIL blocking features in \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, or \\fBhtml\\fR (with \\fB\\-\\-theme auto|dark|light\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
     let _ = writeln!(out, ".B diff");
     let _ = writeln!(
         out,
@@ -213,7 +224,24 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-c \", \" \\-\\-config \" \" \\fIFILE\\fR");
     let _ = writeln!(
         out,
-        "Load policy defaults and custom \\fB[profiles.<name>]\\fR definitions from a TOML configuration file (\\fBscan\\fR, \\fBcheck\\fR, \\fBprofiles\\fR, \\fBexplain\\fR). CLI flags override config values; \\fB\\-\\-allow\\-symbol\\fR and \\fB\\-\\-exclude\\fR append to config lists."
+        "Load policy defaults and custom \\fB[profiles.<name>]\\fR definitions from a TOML configuration file (\\fBscan\\fR, \\fBcheck\\fR, \\fBmatrix\\fR, \\fBprofiles\\fR, \\fBexplain\\fR). CLI flags override config values; \\fB\\-\\-allow\\-symbol\\fR and \\fB\\-\\-exclude\\fR append to config lists."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(
+        out,
+        ".BR \\-p \", \" \\-\\-profiles \" \" \\fIP1,P2,...\\fR"
+    );
+    let _ = writeln!(
+        out,
+        "Restrict \\fBmatrix\\fR evaluation to a comma\\-separated list of built\\-in or custom profiles (repeatable; aliases supported)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-theme \" auto|dark|light\"");
+    let _ = writeln!(
+        out,
+        "Select color theme for \\fBmatrix \\-\\-format html\\fR output (default: \\fBauto\\fR using \\fBprefers\\-color\\-scheme\\fR)."
     );
 
     let _ = writeln!(out, ".TP");
@@ -657,6 +685,19 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Evaluate a single\\-pass compatibility matrix across all built\\-in and custom profiles and write a dark HTML grid:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit matrix \\-r ./dist/ \\-c isa\\-audit.toml \\-\\-format html \\-\\-theme dark \\-\\-out matrix.html"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -703,6 +744,7 @@ mod tests {
         for sub in [
             ".B scan",
             ".B check",
+            ".B matrix",
             ".B diff",
             ".B bench",
             ".B profiles",
@@ -734,6 +776,8 @@ mod tests {
 
         for flag in [
             "\\-\\-config",
+            "\\-\\-profiles",
+            "\\-\\-theme",
             "\\-\\-arch",
             "\\-\\-allow\\-symbol",
             "\\-\\-ignore\\-ifunc",

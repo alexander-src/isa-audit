@@ -33,6 +33,10 @@ isa-audit check -c isa-audit.toml --target prod-fleet --ignore-ifunc --allow-sym
 isa-audit profiles -c isa-audit.toml
 isa-audit explain prod-fleet -c isa-audit.toml
 
+# Decode once and render a multi-profile compatibility matrix across built-in and custom profiles
+isa-audit matrix ./build/app -c isa-audit.toml
+isa-audit matrix -r ./dist/ --profiles x86-64-v2,x86-64-v3,x86-64-v4 --format html --theme dark --out matrix.html
+
 # Fail CI if a new build or release directory introduces unexpected ISA extensions
 isa-audit diff ./build/before.elf ./build/after.elf --by-symbol --fail-on-regression
 isa-audit diff -r ./release-old/ ./release-new/ --ignore avx2 --format markdown --out diff.md

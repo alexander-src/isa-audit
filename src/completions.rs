@@ -48,6 +48,7 @@ impl FromStr for Shell {
 const SUBCOMMANDS: &[&str] = &[
     "scan",
     "check",
+    "matrix",
     "diff",
     "bench",
     "profiles",
@@ -58,9 +59,11 @@ const SUBCOMMANDS: &[&str] = &[
 ];
 
 const ALL_FORMATS: &str = "text json sarif markdown github html junit";
+const MATRIX_FORMATS: &str = "text json markdown html";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
 const EXPLAIN_FORMATS: &str = "text json";
+const THEME_NAMES: &str = "auto dark light";
 const SHELL_NAMES: &str = "bash zsh fish powershell";
 const ARCH_NAMES: &str = "x86-64 aarch64 riscv64";
 
@@ -104,9 +107,11 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    local profiles=\"{profiles}\"");
     let _ = writeln!(out, "    local features=\"{features}\"");
     let _ = writeln!(out, "    local formats=\"{ALL_FORMATS}\"");
+    let _ = writeln!(out, "    local matrix_formats=\"{MATRIX_FORMATS}\"");
     let _ = writeln!(out, "    local profile_formats=\"{PROFILE_FORMATS}\"");
     let _ = writeln!(out, "    local bench_formats=\"{BENCH_FORMATS}\"");
     let _ = writeln!(out, "    local explain_formats=\"{EXPLAIN_FORMATS}\"");
+    let _ = writeln!(out, "    local themes=\"{THEME_NAMES}\"");
     let _ = writeln!(out, "    local shells=\"{SHELL_NAMES}\"");
     let _ = writeln!(out, "    local arches=\"{ARCH_NAMES}\"");
     let _ = writeln!(out);
@@ -119,10 +124,17 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    fi");
     let _ = writeln!(out);
     let _ = writeln!(out, "    case \"$prev\" in");
-    let _ = writeln!(out, "        -t|--target|--profile)");
+    let _ = writeln!(out, "        -t|--target|--profile|-p|--profiles)");
     let _ = writeln!(
         out,
         "            COMPREPLY=( $(compgen -W \"$profiles\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        --theme)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"$themes\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -142,6 +154,10 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        -f|--format)");
     let _ = writeln!(out, "            case \"$subcmd\" in");
+    let _ = writeln!(
+        out,
+        "                matrix) COMPREPLY=( $(compgen -W \"$matrix_formats\" -- \"$cur\") ) ;;"
+    );
     let _ = writeln!(
         out,
         "                profiles) COMPREPLY=( $(compgen -W \"$profile_formats\" -- \"$cur\") ) ;;"
@@ -192,6 +208,19 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -f -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        matrix)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-c --config -p --profiles --arch --allow-symbol --ignore-ifunc -r --recursive --exclude -s --section -f --format --theme -o --out -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -294,6 +323,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "        'check:Enforce an ISA target profile or feature allow/forbid policy'"
+    );
+    let _ = writeln!(
+        out,
+        "        'matrix:Single-pass compatibility matrix across all built-in and custom profiles'"
     );
     let _ = writeln!(
         out,
@@ -476,6 +509,49 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "                        '*:path:_files'");
     let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                matrix)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-c --config)'{{-c,--config}}'[Load TOML policy and custom profiles]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '*'{{-p,--profiles}}'[Restrict matrix to listed profiles]:profiles:({profiles})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--arch[Select Universal/Fat architecture slice]:arch:({ARCH_NAMES})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '*--allow-symbol[Exempt matching symbol glob]:rule:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--ignore-ifunc[Exempt STT_GNU_IFUNC symbols]' \\"
+    );
+    let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively scan directories]' \\");
+    let _ = writeln!(
+        out,
+        "                        '*--exclude[Exclude matching directory entries]:glob:' \\"
+    );
+    let _ = writeln!(out, "                        '(-s --section)'{{-s,--section}}'[Audit only section NAME]:section:' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({MATRIX_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '--theme[HTML color theme]:theme:({THEME_NAMES})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '*:path:_files'");
+    let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                diff)");
     let _ = writeln!(out, "                    _arguments \\");
     let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively diff two directories]' \\");
@@ -628,6 +704,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a matrix -d 'Single-pass compatibility matrix across profiles'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -f -n '__fish_use_subcommand' -a diff -d 'Compare ISA features between two binaries'"
     );
     let _ = writeln!(
@@ -659,19 +739,31 @@ fn render_fish(profiles: &str, features: &str) -> String {
     // scan & check shared flags
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check profiles explain' -s c -l config -r -F -d 'Load TOML policy config file'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix profiles explain' -s c -l config -r -F -d 'Load TOML policy config file'"
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench' -l arch -xa '{ARCH_NAMES}' -d 'Select Universal/Fat architecture slice'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench' -l arch -xa '{ARCH_NAMES}' -d 'Select Universal/Fat architecture slice'"
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -s r -l recursive -d 'Recursively scan or diff directories'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff' -s r -l recursive -d 'Recursively scan or diff directories'"
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -l exclude -r -d 'Exclude matching directory entries'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff' -l exclude -r -d 'Exclude matching directory entries'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from matrix' -s p -l profiles -xa '{profiles}' -d 'Restrict matrix to listed profiles'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from matrix' -s f -l format -xa '{MATRIX_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from matrix' -l theme -xa '{THEME_NAMES}' -d 'HTML color theme'"
     );
     let _ = writeln!(
         out,
@@ -679,11 +771,11 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l allow-symbol -r -d 'Allow features inside matching symbol glob'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix' -l allow-symbol -r -d 'Allow features inside matching symbol glob'"
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l ignore-ifunc -d 'Suppress violations inside STT_GNU_IFUNC symbols'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix' -l ignore-ifunc -d 'Suppress violations inside STT_GNU_IFUNC symbols'"
     );
     let _ = writeln!(
         out,
@@ -699,11 +791,11 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles explain completions man' -s o -l out -r -F -d 'Write output to file'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench profiles explain completions man' -s o -l out -r -F -d 'Write output to file'"
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench' -s s -l section -r -d 'Audit only section NAME'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench' -s s -l section -r -d 'Audit only section NAME'"
     );
     let _ = writeln!(
         out,
@@ -783,7 +875,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles explain completions man' -s h -l help -d 'Show help'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check matrix diff bench profiles explain completions man' -s h -l help -d 'Show help'"
     );
     out
 }
@@ -805,9 +897,11 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let profiles_arr = ps_string_array(profiles);
     let features_arr = ps_string_array(features);
     let all_formats_arr = ps_string_array(ALL_FORMATS);
+    let matrix_formats_arr = ps_string_array(MATRIX_FORMATS);
     let profile_formats_arr = ps_string_array(PROFILE_FORMATS);
     let bench_formats_arr = ps_string_array(BENCH_FORMATS);
     let explain_formats_arr = ps_string_array(EXPLAIN_FORMATS);
+    let themes_arr = ps_string_array(THEME_NAMES);
     let shells_arr = ps_string_array(SHELL_NAMES);
     let arches_arr = ps_string_array(ARCH_NAMES);
 
@@ -829,9 +923,11 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    $profiles = @({profiles_arr})");
     let _ = writeln!(out, "    $features = @({features_arr})");
     let _ = writeln!(out, "    $allFormats = @({all_formats_arr})");
+    let _ = writeln!(out, "    $matrixFormats = @({matrix_formats_arr})");
     let _ = writeln!(out, "    $profileFormats = @({profile_formats_arr})");
     let _ = writeln!(out, "    $benchFormats = @({bench_formats_arr})");
     let _ = writeln!(out, "    $explainFormats = @({explain_formats_arr})");
+    let _ = writeln!(out, "    $themes = @({themes_arr})");
     let _ = writeln!(out, "    $shells = @({shells_arr})");
     let _ = writeln!(out, "    $arches = @({arches_arr})");
     let _ = writeln!(out);
@@ -864,8 +960,9 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    switch ($prev) {{");
     let _ = writeln!(
         out,
-        "        {{ $_ -in @('-t', '--target', '--profile') }} {{ $candidates = $profiles }}"
+        "        {{ $_ -in @('-t', '--target', '--profile', '-p', '--profiles') }} {{ $candidates = $profiles }}"
     );
+    let _ = writeln!(out, "        '--theme' {{ $candidates = $themes }}");
     let _ = writeln!(out, "        '--arch' {{ $candidates = $arches }}");
     let _ = writeln!(
         out,
@@ -873,6 +970,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "        {{ $_ -in @('-f', '--format') }} {{");
     let _ = writeln!(out, "            switch ($subcmd) {{");
+    let _ = writeln!(
+        out,
+        "                'matrix' {{ $candidates = $matrixFormats }}"
+    );
     let _ = writeln!(
         out,
         "                'profiles' {{ $candidates = $profileFormats }}"
@@ -900,6 +1001,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--fail-fast', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'matrix' {{ $candidates = @('-c', '--config', '-p', '--profiles', '--arch', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '-s', '--section', '-f', '--format', '--theme', '-o', '--out', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
@@ -973,6 +1078,8 @@ mod tests {
             "--arch",
             "--target",
             "--profile",
+            "--profiles",
+            "--theme",
             "--allow",
             "--forbid",
             "--allow-symbol",
