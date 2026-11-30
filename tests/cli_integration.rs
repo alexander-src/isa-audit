@@ -674,7 +674,7 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
         .output()
         .expect("run isa-audit help completions");
     assert_eq!(help_comp.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&help_comp.stdout).contains("<bash|zsh|fish>"));
+    assert!(String::from_utf8_lossy(&help_comp.stdout).contains("<bash|zsh|fish|powershell>"));
 
     let help_check = Command::new(bin)
         .args(["help", "check"])

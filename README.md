@@ -17,6 +17,7 @@ Grab a prebuilt binary (with bundled `isa-audit.1` manpage) from [Releases](http
 ```bash
 # Inspect ISA extensions in an x86-64, AArch64, or RISC-V 64 binary, .a archive, or directory tree
 isa-audit scan /path/to/binary --by-symbol
+isa-audit scan /path/to/binary --show-offsets --show-bytes --max-samples 5
 isa-audit scan -r ./build/ --exclude "*.debug" --format json
 
 # Fail CI if any instruction exceeds an x86-64, AArch64, or RISC-V 64 target profile
@@ -52,10 +53,27 @@ isa-audit explain avx512bf16
 isa-audit explain graviton3 --format json
 isa-audit explain --list
 isa-audit completions bash --out /etc/bash_completion.d/isa-audit
+isa-audit completions powershell --out isa-audit.ps1
 isa-audit man --out /usr/local/share/man/man1/isa-audit.1
 ```
 
 Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, architecture mismatch, I/O, archive, or malformed binary error.
+
+## GitHub Action
+
+Use the composite action (`action.yml`) in CI to verify release checksums against `SHA256SUMS.txt`, enforce target profiles, and emit GitHub annotations, step summaries, SARIF, HTML, or JSON reports:
+
+```yaml
+- uses: alexander-src/isa-audit@v0.7.0
+  with:
+    version: v0.7.0
+    paths: ./target/release/my-app
+    target: x86-64-v3
+    by-symbol: 'true'
+    show-offsets: 'true'
+    sarif-file: isa-audit.sarif
+    html-file: isa-audit.html
+```
 
 ## Configuration
 

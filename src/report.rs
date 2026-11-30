@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::analyzer::{AuditReport, Finding, SymbolSummary};
+use crate::analyzer::{AuditReport, FeatureSample, Finding, SymbolSummary};
 use crate::diff::{DiffReport, DirDiffEntry, DirDiffReport, SymbolFeatureAttribution};
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
 
@@ -27,6 +27,146 @@ fn hex_bytes(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+fn hex_bytes_compact(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn write_samples_text(
+    out: &mut String,
+    samples: &BTreeMap<IsaFeature, Vec<FeatureSample>>,
+    feature_counts: &BTreeMap<IsaFeature, u64>,
+    show_bytes: bool,
+) {
+    if samples.is_empty() {
+        let _ = writeln!(out, "\nISA Extension Sample Sites: (none)");
+        return;
+    }
+    let _ = writeln!(out, "\nISA Extension Sample Sites:");
+    let mut first_vaddr: Option<u64> = None;
+    for (&feat, list) in samples {
+        let total = feature_counts
+            .get(&feat)
+            .copied()
+            .unwrap_or(list.len() as u64);
+        let _ = writeln!(
+            out,
+            "  {} ({}) [showing {} of {}]:",
+            feat.label(),
+            feat.id(),
+            list.len(),
+            total
+        );
+        for s in list {
+            if first_vaddr.is_none() {
+                first_vaddr = Some(s.vaddr);
+            }
+            let sec = match &s.member {
+                Some(m) => format!("{m}:{}", s.section),
+                None => s.section.clone(),
+            };
+            let sym = match &s.symbol {
+                Some(name) => format!("{name}+0x{:x}", s.symbol_offset),
+                None => "<unknown>".to_string(),
+            };
+            if show_bytes {
+                let _ = writeln!(
+                    out,
+                    "    vaddr=0x{:x}  file=0x{:x}  {:<16} {:<28} {:<12} [{}]",
+                    s.vaddr,
+                    s.file_offset,
+                    sec,
+                    sym,
+                    s.mnemonic,
+                    hex_bytes_compact(&s.bytes)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    vaddr=0x{:x}  file=0x{:x}  {:<16} {:<28} {}",
+                    s.vaddr, s.file_offset, sec, sym, s.mnemonic
+                );
+            }
+        }
+    }
+    if let Some(addr) = first_vaddr {
+        let _ = writeln!(out, "  tip: objdump -d --start-address=0x{addr:x}");
+    }
+}
+
+fn write_samples_markdown(
+    out: &mut String,
+    samples: &[(&str, &FeatureSample)],
+    include_file_col: bool,
+    show_bytes: bool,
+) {
+    if samples.is_empty() {
+        let _ = writeln!(out, "\n#### ISA Extension Sample Sites\n\n_None._");
+        return;
+    }
+    let _ = writeln!(out, "\n#### ISA Extension Sample Sites\n");
+    match (include_file_col, show_bytes) {
+        (false, false) => {
+            let _ = writeln!(
+                out,
+                "| Feature | Section | VAddr | File Offset | Symbol | Mnemonic |"
+            );
+            let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+        }
+        (false, true) => {
+            let _ = writeln!(
+                out,
+                "| Feature | Section | VAddr | File Offset | Symbol | Mnemonic | Bytes |"
+            );
+            let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+        }
+        (true, false) => {
+            let _ = writeln!(
+                out,
+                "| File | Feature | Section | VAddr | File Offset | Symbol | Mnemonic |"
+            );
+            let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+        }
+        (true, true) => {
+            let _ = writeln!(
+                out,
+                "| File | Feature | Section | VAddr | File Offset | Symbol | Mnemonic | Bytes |"
+            );
+            let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
+        }
+    }
+    for &(path, s) in samples {
+        let sec = match &s.member {
+            Some(m) => format!("{m}:{}", s.section),
+            None => s.section.clone(),
+        };
+        let sym = match &s.symbol {
+            Some(name) => format!("{name}+0x{:x}", s.symbol_offset),
+            None => "<unknown>".to_string(),
+        };
+        if include_file_col {
+            let _ = write!(out, "| {} ", md_code_span(path));
+        }
+        let _ = write!(
+            out,
+            "| {} | {} | `0x{:x}` | `0x{:x}` | {} | {} |",
+            s.feature.label(),
+            md_code_span(&sec),
+            s.vaddr,
+            s.file_offset,
+            md_code_span(&sym),
+            md_code_span(s.mnemonic),
+        );
+        if show_bytes {
+            let _ = write!(out, " `{}` |", hex_bytes_compact(&s.bytes));
+        }
+        out.push('\n');
+    }
 }
 
 fn write_json_str(out: &mut String, s: &str) {
@@ -138,15 +278,28 @@ pub fn render_text(report: &AuditReport, top_n: usize) -> String {
                 Some(member) => format!("{member}:{base_loc}"),
                 None => base_loc,
             };
-            let _ = writeln!(
-                out,
-                "  0x{:012x}  {:<10} {:<14} {:<36} [{}]",
-                f.vaddr,
-                f.feature.label(),
-                f.mnemonic,
-                loc,
-                hex_bytes(&f.bytes)
-            );
+            if report.feature_samples.is_some() {
+                let _ = writeln!(
+                    out,
+                    "  0x{:012x}  file=0x{:x}  {:<10} {:<14} {:<36} [{}]",
+                    f.vaddr,
+                    f.file_offset,
+                    f.feature.label(),
+                    f.mnemonic,
+                    loc,
+                    hex_bytes(&f.bytes)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  0x{:012x}  {:<10} {:<14} {:<36} [{}]",
+                    f.vaddr,
+                    f.feature.label(),
+                    f.mnemonic,
+                    loc,
+                    hex_bytes(&f.bytes)
+                );
+            }
         }
         if report.violations_truncated || shown < report.findings.len() {
             let _ = writeln!(
@@ -155,6 +308,10 @@ pub fn render_text(report: &AuditReport, top_n: usize) -> String {
                 report.total_violations.saturating_sub(shown as u64)
             );
         }
+    }
+
+    if let Some(ref samples) = report.feature_samples {
+        write_samples_text(&mut out, samples, &report.feature_counts, report.show_bytes);
     }
 
     if let Some(ref syms) = report.by_symbol {
@@ -320,21 +477,31 @@ fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
         };
         let _ = writeln!(
             out,
-            "{pad}    {{\"member\": {}, \"feature\": {}, \"mnemonic\": {}, \"section\": {}, \"vaddr\": {}, \"symbol\": {}, \"symbol_offset\": {}, \"bytes\": {}}}{comma}",
+            "{pad}    {{\"member\": {}, \"feature\": {}, \"mnemonic\": {}, \"section\": {}, \"vaddr\": {}, \"file_offset\": {}, \"symbol\": {}, \"symbol_offset\": {}, \"bytes\": {}}}{comma}",
             member_json,
             json_escape(f.feature.id()),
             json_escape(f.mnemonic),
             json_escape(&f.section),
             json_escape(&format!("0x{:x}", f.vaddr)),
+            json_escape(&format!("0x{:x}", f.file_offset)),
             sym_json,
             f.symbol_offset,
             json_escape(&hex_bytes(&f.bytes))
         );
     }
+    let has_by_symbol = report.by_symbol.is_some();
+    let has_samples = report.feature_samples.is_some();
+    let findings_comma = if has_by_symbol || has_samples {
+        ","
+    } else {
+        ""
+    };
+    let _ = writeln!(out, "{pad}  ]{findings_comma}");
+
     if let Some(ref syms) = report.by_symbol {
-        let _ = writeln!(out, "{pad}  ],");
+        let syms_comma = if has_samples { "," } else { "" };
         if syms.is_empty() {
-            let _ = writeln!(out, "{pad}  \"by_symbol\": []");
+            let _ = writeln!(out, "{pad}  \"by_symbol\": []{syms_comma}");
         } else {
             out.reserve(syms.len().saturating_mul(200));
             let _ = writeln!(out, "{pad}  \"by_symbol\": [");
@@ -369,10 +536,50 @@ fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
                     out.push_str("}}\n");
                 }
             }
-            let _ = writeln!(out, "{pad}  ]");
+            let _ = writeln!(out, "{pad}  ]{syms_comma}");
         }
-    } else {
-        let _ = writeln!(out, "{pad}  ]");
+    }
+
+    if let Some(ref samples) = report.feature_samples {
+        if samples.is_empty() {
+            let _ = writeln!(out, "{pad}  \"samples\": {{}}");
+        } else {
+            let _ = writeln!(out, "{pad}  \"samples\": {{");
+            let total_feats = samples.len();
+            for (f_idx, (feat, list)) in samples.iter().enumerate() {
+                let f_comma = if f_idx + 1 < total_feats { "," } else { "" };
+                if list.is_empty() {
+                    let _ = writeln!(out, "{pad}    {}: []{f_comma}", json_escape(feat.id()));
+                } else {
+                    let _ = writeln!(out, "{pad}    {}: [", json_escape(feat.id()));
+                    for (s_idx, s) in list.iter().enumerate() {
+                        let s_comma = if s_idx + 1 < list.len() { "," } else { "" };
+                        let member_json = match &s.member {
+                            Some(m) => json_escape(m),
+                            None => "null".to_string(),
+                        };
+                        let sym_json = match &s.symbol {
+                            Some(sym) => json_escape(sym),
+                            None => "null".to_string(),
+                        };
+                        let _ = writeln!(
+                            out,
+                            "{pad}      {{\"member\": {}, \"section\": {}, \"vaddr\": {}, \"file_offset\": {}, \"symbol\": {}, \"symbol_offset\": {}, \"mnemonic\": {}, \"bytes\": {}}}{s_comma}",
+                            member_json,
+                            json_escape(&s.section),
+                            json_escape(&format!("0x{:x}", s.vaddr)),
+                            json_escape(&format!("0x{:x}", s.file_offset)),
+                            sym_json,
+                            s.symbol_offset,
+                            json_escape(s.mnemonic),
+                            json_escape(&hex_bytes_compact(&s.bytes))
+                        );
+                    }
+                    let _ = writeln!(out, "{pad}    ]{f_comma}");
+                }
+            }
+            let _ = writeln!(out, "{pad}  }}");
+        }
     }
     let _ = write!(out, "{pad}}}");
 }
@@ -494,75 +701,176 @@ fn write_sarif_driver_header(out: &mut String, rules: &[SarifRule]) {
 pub fn render_sarif(report: &AuditReport) -> String {
     let mut rule_indices: BTreeMap<IsaFeature, usize> = BTreeMap::new();
     let mut rules: Vec<SarifRule> = Vec::new();
-    for f in &report.findings {
-        rule_indices.entry(f.feature).or_insert_with(|| {
-            let idx = rules.len();
-            rules.push(SarifRule {
-                id: format!("isa-audit/forbidden-{}", f.feature.id()),
-                name: format!("Forbidden{}", sarif_rule_pascal_suffix(f.feature)),
-                short_description: format!("Forbidden {} instruction", f.feature.label()),
-                full_description: format!(
-                    "Detects {} {} instructions disallowed by the configured isa-audit policy.",
-                    report.arch,
-                    f.feature.label()
-                ),
-                default_level: "error",
+    let emit_sample_notes = report.findings.is_empty()
+        && report.forbidden_policy.is_empty()
+        && report.feature_samples.is_some();
+
+    if !report.findings.is_empty() {
+        for f in &report.findings {
+            rule_indices.entry(f.feature).or_insert_with(|| {
+                let idx = rules.len();
+                rules.push(SarifRule {
+                    id: format!("isa-audit/forbidden-{}", f.feature.id()),
+                    name: format!("Forbidden{}", sarif_rule_pascal_suffix(f.feature)),
+                    short_description: format!("Forbidden {} instruction", f.feature.label()),
+                    full_description: format!(
+                        "Detects {} {} instructions disallowed by the configured isa-audit policy.",
+                        report.arch,
+                        f.feature.label()
+                    ),
+                    default_level: "error",
+                });
+                idx
             });
-            idx
-        });
+        }
+    } else if emit_sample_notes {
+        if let Some(ref sample_map) = report.feature_samples {
+            for (&feat, list) in sample_map {
+                if !list.is_empty() {
+                    rule_indices.entry(feat).or_insert_with(|| {
+                        let idx = rules.len();
+                        rules.push(SarifRule {
+                            id: format!("isa-audit/sample-{}", feat.id()),
+                            name: format!("Sample{}", sarif_rule_pascal_suffix(feat)),
+                            short_description: format!("Sample {} instruction", feat.label()),
+                            full_description: format!(
+                                "Records sample {} {} instruction sites for binary ISA debugging.",
+                                report.arch,
+                                feat.label()
+                            ),
+                            default_level: "note",
+                        });
+                        idx
+                    });
+                }
+            }
+        }
     }
 
     let mut out = String::new();
     write_sarif_driver_header(&mut out, &rules);
 
     let uri = sarif_uri(&report.path);
-    if report.findings.is_empty() {
-        out.push_str("      \"results\": []\n    }\n  ]\n}\n");
+    if !report.findings.is_empty() {
+        out.push_str("      \"results\": [\n");
+        for (idx, f) in report.findings.iter().enumerate() {
+            let comma = if idx + 1 < report.findings.len() {
+                ","
+            } else {
+                ""
+            };
+            let rule_index = rule_indices[&f.feature];
+            let rule_id = &rules[rule_index].id;
+            let loc_part = match &f.member {
+                Some(m) => format!("{m}:{}", f.section),
+                None => f.section.clone(),
+            };
+            let sym_part = match &f.symbol {
+                Some(s) => format!(" in {s}+0x{:x}", f.symbol_offset),
+                None => String::new(),
+            };
+            let msg = if report.feature_samples.is_some() {
+                format!(
+                    "Forbidden {} instruction ({}) at 0x{:x} (file 0x{:x}, {loc_part}{sym_part}) [{}] (disassemble: objdump -d --start-address=0x{:x})",
+                    f.feature.label(),
+                    f.mnemonic,
+                    f.vaddr,
+                    f.file_offset,
+                    hex_bytes_compact(&f.bytes),
+                    f.vaddr
+                )
+            } else {
+                format!(
+                    "Forbidden {} instruction ({}) at 0x{:x} ({loc_part}{sym_part}) [{}]",
+                    f.feature.label(),
+                    f.mnemonic,
+                    f.vaddr,
+                    hex_bytes(&f.bytes)
+                )
+            };
+            let _ = writeln!(out, "        {{");
+            let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
+            let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
+            let _ = writeln!(out, "          \"level\": \"error\",");
+            let _ = writeln!(
+                out,
+                "          \"message\": {{\"text\": {}}},",
+                json_escape(&msg)
+            );
+            if !f.bytes.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}, \"region\": {{\"byteOffset\": {}, \"byteLength\": {}}}}}}}]",
+                    json_escape(&uri),
+                    f.file_offset,
+                    f.bytes.len()
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
+                    json_escape(&uri)
+                );
+            }
+            let _ = writeln!(out, "        }}{comma}");
+        }
+        out.push_str("      ]\n    }\n  ]\n}\n");
         return out;
     }
 
-    out.push_str("      \"results\": [\n");
-    for (idx, f) in report.findings.iter().enumerate() {
-        let comma = if idx + 1 < report.findings.len() {
-            ","
-        } else {
-            ""
-        };
-        let rule_index = rule_indices[&f.feature];
-        let rule_id = &rules[rule_index].id;
-        let loc_part = match &f.member {
-            Some(m) => format!("{m}:{}", f.section),
-            None => f.section.clone(),
-        };
-        let sym_part = match &f.symbol {
-            Some(s) => format!(" in {s}+0x{:x}", f.symbol_offset),
-            None => String::new(),
-        };
-        let msg = format!(
-            "Forbidden {} instruction ({}) at 0x{:x} ({loc_part}{sym_part}) [{}]",
-            f.feature.label(),
-            f.mnemonic,
-            f.vaddr,
-            hex_bytes(&f.bytes)
-        );
-        let _ = writeln!(out, "        {{");
-        let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
-        let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
-        let _ = writeln!(out, "          \"level\": \"error\",");
-        let _ = writeln!(
-            out,
-            "          \"message\": {{\"text\": {}}},",
-            json_escape(&msg)
-        );
-        let _ = writeln!(
-            out,
-            "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
-            json_escape(&uri)
-        );
-        let _ = writeln!(out, "        }}{comma}");
+    if emit_sample_notes {
+        let samples: Vec<&FeatureSample> = report
+            .feature_samples
+            .iter()
+            .flat_map(|m| m.values().flat_map(|v| v.iter()))
+            .collect();
+        if !samples.is_empty() {
+            out.push_str("      \"results\": [\n");
+            for (idx, s) in samples.iter().enumerate() {
+                let comma = if idx + 1 < samples.len() { "," } else { "" };
+                let rule_index = rule_indices[&s.feature];
+                let rule_id = &rules[rule_index].id;
+                let loc_part = match &s.member {
+                    Some(m) => format!("{m}:{}", s.section),
+                    None => s.section.clone(),
+                };
+                let sym_part = match &s.symbol {
+                    Some(sym) => format!(" in {sym}+0x{:x}", s.symbol_offset),
+                    None => String::new(),
+                };
+                let msg = format!(
+                    "Detected {} instruction ({}) at 0x{:x} (file 0x{:x}, {loc_part}{sym_part}) [{}] (disassemble: objdump -d --start-address=0x{:x})",
+                    s.feature.label(),
+                    s.mnemonic,
+                    s.vaddr,
+                    s.file_offset,
+                    hex_bytes_compact(&s.bytes),
+                    s.vaddr
+                );
+                let _ = writeln!(out, "        {{");
+                let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
+                let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
+                let _ = writeln!(out, "          \"level\": \"note\",");
+                let _ = writeln!(
+                    out,
+                    "          \"message\": {{\"text\": {}}},",
+                    json_escape(&msg)
+                );
+                let _ = writeln!(
+                    out,
+                    "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}, \"region\": {{\"byteOffset\": {}, \"byteLength\": {}}}}}}}]",
+                    json_escape(&uri),
+                    s.file_offset,
+                    s.bytes.len()
+                );
+                let _ = writeln!(out, "        }}{comma}");
+            }
+            out.push_str("      ]\n    }\n  ]\n}\n");
+            return out;
+        }
     }
 
-    out.push_str("      ]\n    }\n  ]\n}\n");
+    out.push_str("      \"results\": []\n    }\n  ]\n}\n");
     out
 }
 
@@ -1051,6 +1359,14 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
                 report.total_violations.saturating_sub(shown as u64)
             );
         }
+    }
+
+    if let Some(ref sample_map) = report.feature_samples {
+        let samples: Vec<(&str, &FeatureSample)> = sample_map
+            .values()
+            .flat_map(|v| v.iter().map(|s| (report.path.as_str(), s)))
+            .collect();
+        write_samples_markdown(&mut out, &samples, false, report.show_bytes);
     }
 
     if let Some(ref syms) = report.by_symbol {
@@ -2193,6 +2509,58 @@ pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n:
         }
     }
 
+    if reports.iter().any(|r| r.feature_samples.is_some()) {
+        let show_bytes = reports.iter().any(|r| r.show_bytes);
+        let mut any_sample = false;
+        let _ = writeln!(out, "\nISA Extension Sample Sites:");
+        for r in reports {
+            if let Some(ref sample_map) = r.feature_samples {
+                for (&feat, list) in sample_map {
+                    for s in list {
+                        any_sample = true;
+                        let sec = match &s.member {
+                            Some(m) => format!("{m}:{}", s.section),
+                            None => s.section.clone(),
+                        };
+                        let sym = match &s.symbol {
+                            Some(name) => format!("{name}+0x{:x}", s.symbol_offset),
+                            None => "<unknown>".to_string(),
+                        };
+                        if show_bytes {
+                            let _ = writeln!(
+                                out,
+                                "  {:<12} {}  vaddr=0x{:x}  file=0x{:x}  {}  {}  {}  [{}]",
+                                feat.label(),
+                                r.path,
+                                s.vaddr,
+                                s.file_offset,
+                                sec,
+                                sym,
+                                s.mnemonic,
+                                hex_bytes_compact(&s.bytes)
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "  {:<12} {}  vaddr=0x{:x}  file=0x{:x}  {}  {}  {}",
+                                feat.label(),
+                                r.path,
+                                s.vaddr,
+                                s.file_offset,
+                                sec,
+                                sym,
+                                s.mnemonic
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if !any_sample {
+            let _ = writeln!(out, "  (none)");
+        }
+    }
+
     if let Some(all_syms) = collect_batch_symbols(reports) {
         if all_syms.is_empty() {
             let _ = writeln!(out, "\nNon-Baseline ISA Features by Symbol: (none)");
@@ -2446,6 +2814,20 @@ pub fn render_batch_markdown(
         }
     }
 
+    if reports.iter().any(|r| r.feature_samples.is_some()) {
+        let show_bytes = reports.iter().any(|r| r.show_bytes);
+        let all_samples: Vec<(&str, &FeatureSample)> = reports
+            .iter()
+            .flat_map(|r| {
+                r.feature_samples.iter().flat_map(move |m| {
+                    m.values()
+                        .flat_map(move |v| v.iter().map(move |s| (r.path.as_str(), s)))
+                })
+            })
+            .collect();
+        write_samples_markdown(&mut out, &all_samples, true, show_bytes);
+    }
+
     if let Some(all_syms) = collect_batch_symbols(reports) {
         if all_syms.is_empty() {
             let _ = writeln!(out, "\n#### Non-Baseline ISA Features by Symbol\n\n_None._");
@@ -2497,10 +2879,11 @@ pub fn render_batch_markdown(
 pub fn render_batch_sarif(reports: &[AuditReport]) -> String {
     let mut rule_indices: BTreeMap<IsaFeature, usize> = BTreeMap::new();
     let mut rules: Vec<SarifRule> = Vec::new();
-    let mut entries: Vec<(String, &Finding)> = Vec::new();
+    let mut entries: Vec<(String, bool, &Finding)> = Vec::new();
 
     for report in reports {
         let uri = sarif_uri(&report.path);
+        let with_offsets = report.feature_samples.is_some();
         for f in &report.findings {
             rule_indices.entry(f.feature).or_insert_with(|| {
                 let idx = rules.len();
@@ -2509,62 +2892,169 @@ pub fn render_batch_sarif(reports: &[AuditReport]) -> String {
                     name: format!("Forbidden{}", sarif_rule_pascal_suffix(f.feature)),
                     short_description: format!("Forbidden {} instruction", f.feature.label()),
                     full_description: format!(
-                        "Detects x86-64 {} instructions disallowed by the configured isa-audit policy.",
+                        "Detects {} {} instructions disallowed by the configured isa-audit policy.",
+                        report.arch,
                         f.feature.label()
                     ),
                     default_level: "error",
                 });
                 idx
             });
-            entries.push((uri.clone(), f));
+            entries.push((uri.clone(), with_offsets, f));
+        }
+    }
+
+    let emit_sample_notes = entries.is_empty()
+        && reports.iter().all(|r| r.forbidden_policy.is_empty())
+        && reports.iter().any(|r| r.feature_samples.is_some());
+
+    let mut sample_entries: Vec<(String, &FeatureSample)> = Vec::new();
+    if emit_sample_notes {
+        for report in reports {
+            let uri = sarif_uri(&report.path);
+            if let Some(ref sample_map) = report.feature_samples {
+                for (&feat, list) in sample_map {
+                    if !list.is_empty() {
+                        rule_indices.entry(feat).or_insert_with(|| {
+                            let idx = rules.len();
+                            rules.push(SarifRule {
+                                id: format!("isa-audit/sample-{}", feat.id()),
+                                name: format!("Sample{}", sarif_rule_pascal_suffix(feat)),
+                                short_description: format!("Sample {} instruction", feat.label()),
+                                full_description: format!(
+                                    "Records sample {} {} instruction sites for binary ISA debugging.",
+                                    report.arch,
+                                    feat.label()
+                                ),
+                                default_level: "note",
+                            });
+                            idx
+                        });
+                        for s in list {
+                            sample_entries.push((uri.clone(), s));
+                        }
+                    }
+                }
+            }
         }
     }
 
     let mut out = String::new();
     write_sarif_driver_header(&mut out, &rules);
 
-    if entries.is_empty() {
-        out.push_str("      \"results\": []\n    }\n  ]\n}\n");
+    if !entries.is_empty() {
+        out.push_str("      \"results\": [\n");
+        for (idx, (uri, with_offsets, f)) in entries.iter().enumerate() {
+            let comma = if idx + 1 < entries.len() { "," } else { "" };
+            let rule_index = rule_indices[&f.feature];
+            let rule_id = &rules[rule_index].id;
+            let loc_part = match &f.member {
+                Some(m) => format!("{m}:{}", f.section),
+                None => f.section.clone(),
+            };
+            let sym_part = match &f.symbol {
+                Some(s) => format!(" in {s}+0x{:x}", f.symbol_offset),
+                None => String::new(),
+            };
+            let msg = if *with_offsets {
+                format!(
+                    "Forbidden {} instruction ({}) at 0x{:x} (file 0x{:x}, {loc_part}{sym_part}) [{}] (disassemble: objdump -d --start-address=0x{:x})",
+                    f.feature.label(),
+                    f.mnemonic,
+                    f.vaddr,
+                    f.file_offset,
+                    hex_bytes_compact(&f.bytes),
+                    f.vaddr
+                )
+            } else {
+                format!(
+                    "Forbidden {} instruction ({}) at 0x{:x} ({loc_part}{sym_part}) [{}]",
+                    f.feature.label(),
+                    f.mnemonic,
+                    f.vaddr,
+                    hex_bytes(&f.bytes)
+                )
+            };
+            let _ = writeln!(out, "        {{");
+            let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
+            let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
+            let _ = writeln!(out, "          \"level\": \"error\",");
+            let _ = writeln!(
+                out,
+                "          \"message\": {{\"text\": {}}},",
+                json_escape(&msg)
+            );
+            if !f.bytes.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}, \"region\": {{\"byteOffset\": {}, \"byteLength\": {}}}}}}}]",
+                    json_escape(uri),
+                    f.file_offset,
+                    f.bytes.len()
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
+                    json_escape(uri)
+                );
+            }
+            let _ = writeln!(out, "        }}{comma}");
+        }
+        out.push_str("      ]\n    }\n  ]\n}\n");
         return out;
     }
 
-    out.push_str("      \"results\": [\n");
-    for (idx, (uri, f)) in entries.iter().enumerate() {
-        let comma = if idx + 1 < entries.len() { "," } else { "" };
-        let rule_index = rule_indices[&f.feature];
-        let rule_id = &rules[rule_index].id;
-        let loc_part = match &f.member {
-            Some(m) => format!("{m}:{}", f.section),
-            None => f.section.clone(),
-        };
-        let sym_part = match &f.symbol {
-            Some(s) => format!(" in {s}+0x{:x}", f.symbol_offset),
-            None => String::new(),
-        };
-        let msg = format!(
-            "Forbidden {} instruction ({}) at 0x{:x} ({loc_part}{sym_part}) [{}]",
-            f.feature.label(),
-            f.mnemonic,
-            f.vaddr,
-            hex_bytes(&f.bytes)
-        );
-        let _ = writeln!(out, "        {{");
-        let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
-        let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
-        let _ = writeln!(out, "          \"level\": \"error\",");
-        let _ = writeln!(
-            out,
-            "          \"message\": {{\"text\": {}}},",
-            json_escape(&msg)
-        );
-        let _ = writeln!(
-            out,
-            "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
-            json_escape(uri)
-        );
-        let _ = writeln!(out, "        }}{comma}");
+    if !sample_entries.is_empty() {
+        out.push_str("      \"results\": [\n");
+        for (idx, (uri, s)) in sample_entries.iter().enumerate() {
+            let comma = if idx + 1 < sample_entries.len() {
+                ","
+            } else {
+                ""
+            };
+            let rule_index = rule_indices[&s.feature];
+            let rule_id = &rules[rule_index].id;
+            let loc_part = match &s.member {
+                Some(m) => format!("{m}:{}", s.section),
+                None => s.section.clone(),
+            };
+            let sym_part = match &s.symbol {
+                Some(sym) => format!(" in {sym}+0x{:x}", s.symbol_offset),
+                None => String::new(),
+            };
+            let msg = format!(
+                "Detected {} instruction ({}) at 0x{:x} (file 0x{:x}, {loc_part}{sym_part}) [{}] (disassemble: objdump -d --start-address=0x{:x})",
+                s.feature.label(),
+                s.mnemonic,
+                s.vaddr,
+                s.file_offset,
+                hex_bytes_compact(&s.bytes),
+                s.vaddr
+            );
+            let _ = writeln!(out, "        {{");
+            let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
+            let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
+            let _ = writeln!(out, "          \"level\": \"note\",");
+            let _ = writeln!(
+                out,
+                "          \"message\": {{\"text\": {}}},",
+                json_escape(&msg)
+            );
+            let _ = writeln!(
+                out,
+                "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}, \"region\": {{\"byteOffset\": {}, \"byteLength\": {}}}}}}}]",
+                json_escape(uri),
+                s.file_offset,
+                s.bytes.len()
+            );
+            let _ = writeln!(out, "        }}{comma}");
+        }
+        out.push_str("      ]\n    }\n  ]\n}\n");
+        return out;
     }
-    out.push_str("      ]\n    }\n  ]\n}\n");
+
+    out.push_str("      \"results\": []\n    }\n  ]\n}\n");
     out
 }
 
@@ -2722,6 +3212,7 @@ mod tests {
                     mnemonic: "vfmadd",
                     section: ".text".to_string(),
                     vaddr: 0x401000,
+                    file_offset: 0x1000,
                     symbol: Some("kernel_fn".to_string()),
                     symbol_offset: 0,
                     bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
@@ -2732,6 +3223,7 @@ mod tests {
                     mnemonic: "vpermq",
                     section: ".text".to_string(),
                     vaddr: 0x401005,
+                    file_offset: 0x1005,
                     symbol: Some("kernel_fn".to_string()),
                     symbol_offset: 5,
                     bytes: vec![0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b],
@@ -2742,12 +3234,15 @@ mod tests {
                     mnemonic: "vfmadd",
                     section: ".text".to_string(),
                     vaddr: 0x40100b,
+                    file_offset: 0x100b,
                     symbol: Some("kernel_fn".to_string()),
                     symbol_offset: 11,
                     bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
                 },
             ],
             by_symbol: None,
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let sarif = render_sarif(&report);
@@ -2882,11 +3377,14 @@ mod tests {
                 mnemonic: "vfmadd",
                 section: ".text".to_string(),
                 vaddr: 0x402000,
+                file_offset: 0x2000,
                 symbol: None,
                 symbol_offset: 0,
                 bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let json = render_json(&report);
@@ -2935,11 +3433,14 @@ mod tests {
                 mnemonic: "vfmadd",
                 section: ".text".to_string(),
                 vaddr: 0x401000,
+                file_offset: 0x1000,
                 symbol: Some("fn|pipe`tick\nrow".to_string()),
                 symbol_offset: 0,
                 bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let md = render_markdown(&report, 10);
@@ -3002,6 +3503,8 @@ mod tests {
                     total_non_baseline: 1,
                 },
             ]),
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let text = render_text(&report, 1);
@@ -3050,11 +3553,14 @@ mod tests {
                 mnemonic: "vfmadd",
                 section: ".text".to_string(),
                 vaddr: 0x401000,
+                file_offset: 0x1000,
                 symbol: Some("fma_fn".to_string()),
                 symbol_offset: 0,
                 bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let gh_fail = render_github(&failing);
@@ -3155,6 +3661,8 @@ mod tests {
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: None,
+            feature_samples: None,
+            show_bytes: false,
         };
         let fail_rep = AuditReport {
             path: "build/b fma.elf".to_string(),
@@ -3182,11 +3690,14 @@ mod tests {
                 mnemonic: "vfmadd",
                 section: ".text".to_string(),
                 vaddr: 0x401000,
+                file_offset: 0x1000,
                 symbol: None,
                 symbol_offset: 0,
                 bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
             }],
             by_symbol: None,
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let reports = [pass_rep.clone(), fail_rep];
@@ -3246,6 +3757,8 @@ mod tests {
                 feature_counts: BTreeMap::from([(IsaFeature::Avx, 1)]),
                 total_non_baseline: 1,
             }]),
+            feature_samples: None,
+            show_bytes: false,
         };
         let rep_b = AuditReport {
             path: "build/b.a".to_string(),
@@ -3270,6 +3783,8 @@ mod tests {
                 feature_counts: BTreeMap::from([(IsaFeature::AvxVnni, 2)]),
                 total_non_baseline: 2,
             }]),
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let reports = [rep_a.clone(), rep_b];
@@ -3329,6 +3844,8 @@ mod tests {
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol: None,
+            feature_samples: None,
+            show_bytes: false,
         };
 
         let text = render_text(&rep, 10);
