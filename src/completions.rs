@@ -116,7 +116,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
-    let _ = writeln!(out, "        --allow|--forbid)");
+    let _ = writeln!(out, "        --allow|--forbid|--ignore)");
     let _ = writeln!(
         out,
         "            COMPREPLY=( $(compgen -W \"$features\" -- \"$cur\") )"
@@ -183,7 +183,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-q --quiet -f --format -o --out -s --section --fail-on-regression -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-r --recursive --exclude --ignore --by-symbol -q --quiet -f --format -o --out -s --section --fail-on-regression -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -401,6 +401,19 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                diff)");
     let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively diff two directories]' \\");
+    let _ = writeln!(
+        out,
+        "                        '*--exclude[Exclude matching directory entries]:glob:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '*--ignore[Ignore expected added ISA features]:features:({features})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--by-symbol[Attribute added/removed ISA features to ELF symbols]' \\"
+    );
     let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
     let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
     let _ = writeln!(
@@ -518,11 +531,15 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s r -l recursive -d 'Recursively scan directories'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -s r -l recursive -d 'Recursively scan or diff directories'"
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l exclude -r -d 'Exclude matching directory entries'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -l exclude -r -d 'Exclude matching directory entries'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from diff' -l ignore -xa '{features}' -d 'Ignore expected added ISA features'"
     );
     let _ = writeln!(
         out,
@@ -566,7 +583,7 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l by-symbol -d 'Group non-baseline ISA features by symbol'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -l by-symbol -d 'Group or attribute ISA features by symbol'"
     );
     let _ = writeln!(
         out,
@@ -632,6 +649,7 @@ mod tests {
             "--forbid",
             "--allow-symbol",
             "--ignore-ifunc",
+            "--ignore",
             "--exclude",
             "--fail-fast",
             "--format",

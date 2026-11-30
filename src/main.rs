@@ -8,19 +8,21 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
 
-use isa_audit::analyzer::{
-    audit_archive, audit_input, audit_path, diff_reports, AuditOptions, SymbolAllowRule,
-};
+use isa_audit::analyzer::{audit_archive, audit_input, audit_path, AuditOptions, SymbolAllowRule};
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::completions::{render_completions, Shell};
 use isa_audit::config::PolicyConfig;
+use isa_audit::diff::{
+    diff_directories, diff_reports_with_options, validate_diff_arches, DiffOptions,
+};
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::report::{
     render_batch_github, render_batch_json, render_batch_markdown, render_batch_sarif,
     render_batch_text, render_bench_json, render_bench_text, render_diff_github, render_diff_json,
-    render_diff_markdown, render_diff_sarif, render_diff_text, render_github, render_json,
-    render_markdown, render_profiles_json, render_profiles_markdown, render_profiles_text,
-    render_sarif, render_text, BenchReport, ReportFormat,
+    render_diff_markdown, render_diff_sarif, render_diff_text, render_dir_diff_github,
+    render_dir_diff_json, render_dir_diff_markdown, render_dir_diff_sarif, render_dir_diff_text,
+    render_github, render_json, render_markdown, render_profiles_json, render_profiles_markdown,
+    render_profiles_text, render_sarif, render_text, BenchReport, ReportFormat,
 };
 use isa_audit::walk::{discover_targets, DiscoverOptions};
 
@@ -61,6 +63,10 @@ enum Command {
         format: ReportFormat,
         out: Option<PathBuf>,
         fail_on_regression: bool,
+        ignore_features: BTreeSet<IsaFeature>,
+        by_symbol: bool,
+        recursive: bool,
+        excludes: Vec<String>,
         quiet: bool,
     },
     Bench {
@@ -96,7 +102,8 @@ USAGE:
                                            [-q] [--format text|json|sarif|markdown|github]
                                            [--out FILE] [--section NAME] [--by-symbol]
                                            [--max-findings N] [--top N]
-  isa-audit diff        <before> <after>   [-q] [--format text|json|sarif|markdown|github]
+  isa-audit diff        <before> <after>   [-r] [--exclude GLOB]... [--ignore FEAT,...]...
+                                           [--by-symbol] [-q] [--format text|json|sarif|markdown|github]
                                            [--out FILE] [--section NAME] [--fail-on-regression]
   isa-audit bench       <binary|archive.a> [--iterations N] [--format text|json]
                                            [--section NAME] [--out FILE]
@@ -187,11 +194,15 @@ USAGE:
   isa-audit diff [OPTIONS] [--] <before> <after>
 
 OPTIONS:
+  -r, --recursive                                 Recursively diff two directories by relative path
+      --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
+      --ignore <FEAT,...>                         Exclude expected added ISA features from regression failure (repeatable)
+      --by-symbol                                 Attribute newly added and removed ISA features to ELF symbols
   -q, --quiet                                     Suppress stdout when exit code is 0
   -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Diff only executable section NAME (errors if unmatched)
-      --fail-on-regression                        Exit 1 if <after> introduces new ISA extensions
+      --fail-on-regression                        Exit 1 if <after> introduces non-ignored ISA extensions
   -h, --help                                      Show this help message
 "
         }
@@ -580,6 +591,10 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
     let mut out: Option<PathBuf> = None;
     let mut section_filter: Option<String> = None;
     let mut fail_on_regression = false;
+    let mut ignore_features: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut by_symbol = false;
+    let mut recursive = false;
+    let mut excludes: Vec<String> = Vec::new();
     let mut quiet = false;
     let mut end_of_opts = false;
 
@@ -605,6 +620,29 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
             "-h" | "--help" => {
                 reject_inline_value(flag, inline)?;
                 return Ok(Command::Help(HelpTopic::Diff));
+            }
+            "-r" | "--recursive" => {
+                reject_inline_value(flag, inline)?;
+                recursive = true;
+            }
+            "--exclude" => {
+                let v = take_value(rest, &mut i, "--exclude", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --exclude: pattern cannot be empty".to_string());
+                }
+                excludes.push(v);
+            }
+            "--ignore" => {
+                let v = take_value(rest, &mut i, "--ignore", inline)?;
+                let parsed = parse_feature_list(&v)?;
+                if parsed.is_empty() {
+                    return Err("invalid --ignore: empty feature list".to_string());
+                }
+                ignore_features.extend(parsed);
+            }
+            "--by-symbol" => {
+                reject_inline_value(flag, inline)?;
+                by_symbol = true;
             }
             "-q" | "--quiet" => {
                 reject_inline_value(flag, inline)?;
@@ -645,6 +683,10 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
         format,
         out,
         fail_on_regression,
+        ignore_features,
+        by_symbol,
+        recursive,
+        excludes,
         quiet,
     })
 }
@@ -907,15 +949,71 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             format,
             out,
             fail_on_regression,
+            ignore_features,
+            by_symbol,
+            recursive,
+            excludes,
             quiet,
         } => {
+            let before_meta = fs::metadata(&before)
+                .map_err(|e| format!("failed to access '{}': {e}", before.display()))?;
+            let after_meta = fs::metadata(&after)
+                .map_err(|e| format!("failed to access '{}': {e}", after.display()))?;
+            if before_meta.is_dir() != after_meta.is_dir() {
+                return Err(format!(
+                    "cannot diff file against directory: '{}' vs '{}'",
+                    before.display(),
+                    after.display()
+                ));
+            }
+
+            let diff_opts = DiffOptions {
+                ignore_features,
+                by_symbol,
+            };
+
+            if before_meta.is_dir() {
+                let dir_diff = diff_directories(
+                    &before,
+                    &after,
+                    &DiscoverOptions {
+                        recursive,
+                        excludes,
+                    },
+                    section_filter,
+                    &diff_opts,
+                )?;
+                let exit_fail = fail_on_regression && dir_diff.has_regression();
+                if out.is_some() || !quiet || exit_fail {
+                    let rendered = match format {
+                        ReportFormat::Text => render_dir_diff_text(&dir_diff),
+                        ReportFormat::Json => render_dir_diff_json(&dir_diff),
+                        ReportFormat::Sarif => render_dir_diff_sarif(&dir_diff),
+                        ReportFormat::Markdown => render_dir_diff_markdown(&dir_diff),
+                        ReportFormat::Github => render_dir_diff_github(&dir_diff),
+                    };
+                    write_output(out.as_deref(), &rendered)?;
+                }
+                return Ok(if exit_fail {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                });
+            }
+
+            if recursive {
+                return Err("--recursive requires two directory paths for 'diff'".to_string());
+            }
+
             let opts = AuditOptions {
                 section_filter,
+                by_symbol,
                 ..AuditOptions::default()
             };
             let before_rep = audit_path(&before, &opts)?;
             let after_rep = audit_path(&after, &opts)?;
-            let diff = diff_reports(&before_rep, &after_rep);
+            validate_diff_arches(&before_rep, &after_rep, &diff_opts.ignore_features)?;
+            let diff = diff_reports_with_options(&before_rep, &after_rep, &diff_opts);
 
             let exit_fail = fail_on_regression && diff.has_regression();
             if out.is_some() || !quiet || exit_fail {
@@ -1213,6 +1311,12 @@ mod tests {
     fn parse_args_handles_diff_bench_profiles_and_completions() {
         let diff = parse_args(&sv(&[
             "diff",
+            "-r",
+            "--exclude=*.debug",
+            "--ignore=avx2,fma3",
+            "--ignore",
+            "arm-lse",
+            "--by-symbol",
             "-q",
             "--format=github",
             "--section=.text",
@@ -1232,11 +1336,21 @@ mod tests {
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("diff.txt")),
                 fail_on_regression: true,
+                ignore_features: BTreeSet::from([
+                    IsaFeature::Avx2,
+                    IsaFeature::Fma3,
+                    IsaFeature::ArmLse
+                ]),
+                by_symbol: true,
+                recursive: true,
+                excludes: vec!["*.debug".to_string()],
                 quiet: true,
             }
         );
         assert!(parse_args(&sv(&["diff", "only_one.elf"])).is_err());
         assert!(parse_args(&sv(&["diff", "a.elf", "b.elf", "c.elf"])).is_err());
+        assert!(parse_args(&sv(&["diff", "--ignore=notreal", "a.elf", "b.elf"])).is_err());
+        assert!(parse_args(&sv(&["diff", "--ignore=,", "a.elf", "b.elf"])).is_err());
 
         let bench = parse_args(&sv(&[
             "bench",

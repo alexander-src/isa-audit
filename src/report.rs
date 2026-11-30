@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::analyzer::{AuditReport, DiffReport, Finding, SymbolSummary};
+use crate::analyzer::{AuditReport, Finding, SymbolSummary};
+use crate::diff::{DiffReport, DirDiffEntry, DirDiffReport, SymbolFeatureAttribution};
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
 
 /// Output report format.
@@ -477,7 +478,8 @@ pub fn render_sarif(report: &AuditReport) -> String {
                 name: format!("Forbidden{}", sarif_rule_pascal_suffix(f.feature)),
                 short_description: format!("Forbidden {} instruction", f.feature.label()),
                 full_description: format!(
-                    "Detects x86-64 {} instructions disallowed by the configured isa-audit policy.",
+                    "Detects {} {} instructions disallowed by the configured isa-audit policy.",
+                    report.arch,
                     f.feature.label()
                 ),
                 default_level: "error",
@@ -540,7 +542,35 @@ pub fn render_sarif(report: &AuditReport) -> String {
     out
 }
 
-/// Renders a SARIF 2.1.0 diff report flagging newly introduced ISA extensions.
+fn format_symbol_attributions(entries: &[SymbolFeatureAttribution], max_shown: usize) -> String {
+    if entries.is_empty() {
+        return "<unknown>".to_string();
+    }
+    let shown = entries.len().min(max_shown);
+    let mut parts: Vec<String> = entries
+        .iter()
+        .take(shown)
+        .map(|s| match &s.member {
+            Some(m) => format!("{m}:{} ({})", s.symbol, s.count),
+            None => format!("{} ({})", s.symbol, s.count),
+        })
+        .collect();
+    if entries.len() > shown {
+        parts.push(format!("+{} more", entries.len() - shown));
+    }
+    parts.join(", ")
+}
+
+fn diff_symbol_suffix(diff: &DiffReport, feat: IsaFeature) -> String {
+    match diff.added_by_symbol.as_ref().and_then(|m| m.get(&feat)) {
+        Some(entries) if !entries.is_empty() => {
+            format!("; symbols: {}", format_symbol_attributions(entries, 8))
+        }
+        _ => String::new(),
+    }
+}
+
+/// Renders a SARIF 2.1.0 diff report flagging newly introduced non-ignored ISA extensions.
 pub fn render_diff_sarif(diff: &DiffReport) -> String {
     let mut rules: Vec<SarifRule> = Vec::with_capacity(diff.added_features.len());
     let mut added_list: Vec<IsaFeature> = Vec::with_capacity(diff.added_features.len());
@@ -577,8 +607,9 @@ pub fn render_diff_sarif(diff: &DiffReport) -> String {
             .find(|d| d.feature == *feat)
             .map(|d| d.after)
             .unwrap_or(0);
+        let sym_suffix = diff_symbol_suffix(diff, *feat);
         let msg = format!(
-            "ISA regression: {} newly introduced ({after_count} instruction(s)) in {} compared to {} (profile: {} -> {})",
+            "ISA regression: {} newly introduced ({after_count} instruction(s)) in {} compared to {} (profile: {} -> {}){sym_suffix}",
             feat.label(),
             diff.after_path,
             diff.before_path,
@@ -614,6 +645,7 @@ pub fn render_diff_sarif(diff: &DiffReport) -> String {
 pub fn render_diff_text(diff: &DiffReport) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "isa-audit diff:");
+    let _ = writeln!(out, "  arch          : {}", diff.arch);
     let _ = writeln!(
         out,
         "  before        : {} ({}, {} instructions)",
@@ -634,6 +666,14 @@ pub fn render_diff_text(diff: &DiffReport) -> String {
         let added: Vec<&str> = diff.added_features.iter().map(|f| f.label()).collect();
         let _ = writeln!(out, "  added         : {}", added.join(", "));
     }
+    if !diff.ignored_added_features.is_empty() {
+        let ignored: Vec<&str> = diff
+            .ignored_added_features
+            .iter()
+            .map(|f| f.label())
+            .collect();
+        let _ = writeln!(out, "  ignored       : {}", ignored.join(", "));
+    }
     if !diff.removed_features.is_empty() {
         let removed: Vec<&str> = diff.removed_features.iter().map(|f| f.label()).collect();
         let _ = writeln!(out, "  removed       : {}", removed.join(", "));
@@ -650,6 +690,8 @@ pub fn render_diff_text(diff: &DiffReport) -> String {
     for row in &diff.deltas {
         let status = if diff.added_features.contains(&row.feature) {
             "ADDED"
+        } else if diff.ignored_added_features.contains(&row.feature) {
+            "IGNORED"
         } else if diff.removed_features.contains(&row.feature) {
             "REMOVED"
         } else if row.delta != 0 {
@@ -668,45 +710,127 @@ pub fn render_diff_text(diff: &DiffReport) -> String {
         );
     }
 
+    if let Some(ref added_map) = diff.added_by_symbol {
+        if added_map.is_empty() {
+            let _ = writeln!(out, "\nAdded ISA Features by Symbol: (none)");
+        } else {
+            let _ = writeln!(out, "\nAdded ISA Features by Symbol:");
+            for (&feat, syms) in added_map {
+                let _ = writeln!(
+                    out,
+                    "  {:<18} : {}",
+                    feat.label(),
+                    format_symbol_attributions(syms, 12)
+                );
+            }
+        }
+    }
+
+    if let Some(ref removed_map) = diff.removed_by_symbol {
+        if !removed_map.is_empty() {
+            let _ = writeln!(out, "\nRemoved ISA Features by Symbol:");
+            for (&feat, syms) in removed_map {
+                let _ = writeln!(
+                    out,
+                    "  {:<18} : {}",
+                    feat.label(),
+                    format_symbol_attributions(syms, 12)
+                );
+            }
+        }
+    }
+
     out
 }
 
-/// Renders a strict RFC 8259 JSON diff report.
-pub fn render_diff_json(diff: &DiffReport) -> String {
-    let mut out = String::new();
-    out.push_str("{\n");
-    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
-    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
-    let _ = writeln!(out, "  \"mode\": \"diff\",");
+fn write_symbol_diff_map_json(
+    out: &mut String,
+    key: &str,
+    map: &BTreeMap<IsaFeature, Vec<SymbolFeatureAttribution>>,
+    pad: &str,
+    trailing_comma: bool,
+) {
+    let end_comma = if trailing_comma { "," } else { "" };
+    if map.is_empty() {
+        let _ = writeln!(out, "{pad}  \"{key}\": {{}}{end_comma}");
+        return;
+    }
+    let _ = writeln!(out, "{pad}  \"{key}\": {{");
+    let total_keys = map.len();
+    for (k_idx, (feat, syms)) in map.iter().enumerate() {
+        let k_comma = if k_idx + 1 < total_keys { "," } else { "" };
+        if syms.is_empty() {
+            let _ = writeln!(out, "{pad}    {}: []{k_comma}", json_escape(feat.id()));
+        } else {
+            let _ = writeln!(out, "{pad}    {}: [", json_escape(feat.id()));
+            for (s_idx, s) in syms.iter().enumerate() {
+                let s_comma = if s_idx + 1 < syms.len() { "," } else { "" };
+                let member_json = match &s.member {
+                    Some(m) => json_escape(m),
+                    None => "null".to_string(),
+                };
+                let _ = writeln!(
+                    out,
+                    "{pad}      {{\"member\": {}, \"symbol\": {}, \"section\": {}, \"count\": {}}}{s_comma}",
+                    member_json,
+                    json_escape(&s.symbol),
+                    json_escape(&s.section),
+                    s.count
+                );
+            }
+            let _ = writeln!(out, "{pad}    ]{k_comma}");
+        }
+    }
+    let _ = writeln!(out, "{pad}  }}{end_comma}");
+}
+
+fn write_diff_json(out: &mut String, diff: &DiffReport, rel_path: Option<&str>, pad: &str) {
+    let _ = writeln!(out, "{pad}{{");
+    if let Some(rel) = rel_path {
+        let _ = writeln!(out, "{pad}  \"rel_path\": {},", json_escape(rel));
+    } else {
+        let _ = writeln!(out, "{pad}  \"tool\": \"isa-audit\",");
+        let _ = writeln!(
+            out,
+            "{pad}  \"version\": \"{}\",",
+            env!("CARGO_PKG_VERSION")
+        );
+        let _ = writeln!(out, "{pad}  \"mode\": \"diff\",");
+    }
+    let _ = writeln!(out, "{pad}  \"arch\": {},", json_escape(diff.arch.as_str()));
     let _ = writeln!(
         out,
-        "  \"before_path\": {},",
+        "{pad}  \"before_path\": {},",
         json_escape(&diff.before_path)
     );
-    let _ = writeln!(out, "  \"after_path\": {},", json_escape(&diff.after_path));
     let _ = writeln!(
         out,
-        "  \"before_min_profile\": {},",
+        "{pad}  \"after_path\": {},",
+        json_escape(&diff.after_path)
+    );
+    let _ = writeln!(
+        out,
+        "{pad}  \"before_min_profile\": {},",
         json_escape(diff.before_min_profile)
     );
     let _ = writeln!(
         out,
-        "  \"after_min_profile\": {},",
+        "{pad}  \"after_min_profile\": {},",
         json_escape(diff.after_min_profile)
     );
     let _ = writeln!(
         out,
-        "  \"before_instructions\": {},",
+        "{pad}  \"before_instructions\": {},",
         diff.before_instructions
     );
     let _ = writeln!(
         out,
-        "  \"after_instructions\": {},",
+        "{pad}  \"after_instructions\": {},",
         diff.after_instructions
     );
-    let _ = writeln!(out, "  \"regressed\": {},", diff.has_regression());
+    let _ = writeln!(out, "{pad}  \"regressed\": {},", diff.has_regression());
 
-    out.push_str("  \"added_features\": [");
+    let _ = write!(out, "{pad}  \"added_features\": [");
     for (idx, feat) in diff.added_features.iter().enumerate() {
         if idx > 0 {
             out.push_str(", ");
@@ -715,7 +839,16 @@ pub fn render_diff_json(diff: &DiffReport) -> String {
     }
     out.push_str("],\n");
 
-    out.push_str("  \"removed_features\": [");
+    let _ = write!(out, "{pad}  \"ignored_features\": [");
+    for (idx, feat) in diff.ignored_added_features.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(feat.id()));
+    }
+    out.push_str("],\n");
+
+    let _ = write!(out, "{pad}  \"removed_features\": [");
     for (idx, feat) in diff.removed_features.iter().enumerate() {
         if idx > 0 {
             out.push_str(", ");
@@ -724,20 +857,42 @@ pub fn render_diff_json(diff: &DiffReport) -> String {
     }
     out.push_str("],\n");
 
-    out.push_str("  \"deltas\": [\n");
+    let has_sym_fields = diff.added_by_symbol.is_some() || diff.removed_by_symbol.is_some();
+    let deltas_comma = if has_sym_fields { "," } else { "" };
+    let _ = writeln!(out, "{pad}  \"deltas\": [");
     for (idx, row) in diff.deltas.iter().enumerate() {
         let comma = if idx + 1 < diff.deltas.len() { "," } else { "" };
         let _ = writeln!(
             out,
-            "    {{\"feature\": {}, \"before\": {}, \"after\": {}, \"delta\": {}}}{comma}",
+            "{pad}    {{\"feature\": {}, \"before\": {}, \"after\": {}, \"delta\": {}}}{comma}",
             json_escape(row.feature.id()),
             row.before,
             row.after,
             row.delta
         );
     }
-    out.push_str("  ]\n");
-    out.push_str("}\n");
+    let _ = writeln!(out, "{pad}  ]{deltas_comma}");
+
+    if let Some(ref added_map) = diff.added_by_symbol {
+        write_symbol_diff_map_json(
+            out,
+            "added_by_symbol",
+            added_map,
+            pad,
+            diff.removed_by_symbol.is_some(),
+        );
+    }
+    if let Some(ref removed_map) = diff.removed_by_symbol {
+        write_symbol_diff_map_json(out, "removed_by_symbol", removed_map, pad, false);
+    }
+    let _ = write!(out, "{pad}}}");
+}
+
+/// Renders a strict RFC 8259 JSON diff report.
+pub fn render_diff_json(diff: &DiffReport) -> String {
+    let mut out = String::new();
+    write_diff_json(&mut out, diff, None, "");
+    out.push('\n');
     out
 }
 
@@ -924,6 +1079,7 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
 pub fn render_diff_markdown(diff: &DiffReport) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "### isa-audit diff\n");
+    let _ = writeln!(out, "- Architecture: `{}`", diff.arch);
     let _ = writeln!(
         out,
         "- Before: {} (`{}`, {} instructions)",
@@ -947,6 +1103,14 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
         let added: Vec<&str> = diff.added_features.iter().map(|f| f.label()).collect();
         let _ = writeln!(out, "- Added features: {}", added.join(", "));
     }
+    if !diff.ignored_added_features.is_empty() {
+        let ignored: Vec<&str> = diff
+            .ignored_added_features
+            .iter()
+            .map(|f| f.label())
+            .collect();
+        let _ = writeln!(out, "- Ignored features: {}", ignored.join(", "));
+    }
     if !diff.removed_features.is_empty() {
         let removed: Vec<&str> = diff.removed_features.iter().map(|f| f.label()).collect();
         let _ = writeln!(out, "- Removed features: {}", removed.join(", "));
@@ -957,6 +1121,8 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
     for row in &diff.deltas {
         let status = if diff.added_features.contains(&row.feature) {
             "ADDED"
+        } else if diff.ignored_added_features.contains(&row.feature) {
+            "IGNORED"
         } else if diff.removed_features.contains(&row.feature) {
             "REMOVED"
         } else if row.delta != 0 {
@@ -973,6 +1139,54 @@ pub fn render_diff_markdown(diff: &DiffReport) -> String {
             row.delta,
             status
         );
+    }
+
+    if let Some(ref added_map) = diff.added_by_symbol {
+        if added_map.is_empty() {
+            let _ = writeln!(out, "\n#### Added ISA Features by Symbol\n\n_None._");
+        } else {
+            let _ = writeln!(out, "\n#### Added ISA Features by Symbol\n");
+            let _ = writeln!(out, "| Feature | Symbol | Count |");
+            let _ = writeln!(out, "| --- | --- | ---: |");
+            for (&feat, syms) in added_map {
+                for s in syms {
+                    let sym_name = match &s.member {
+                        Some(m) => format!("{m}:{}", s.symbol),
+                        None => s.symbol.clone(),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "| {} | {} | {} |",
+                        feat.label(),
+                        md_code_span(&sym_name),
+                        s.count
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(ref removed_map) = diff.removed_by_symbol {
+        if !removed_map.is_empty() {
+            let _ = writeln!(out, "\n#### Removed ISA Features by Symbol\n");
+            let _ = writeln!(out, "| Feature | Symbol | Count |");
+            let _ = writeln!(out, "| --- | --- | ---: |");
+            for (&feat, syms) in removed_map {
+                for s in syms {
+                    let sym_name = match &s.member {
+                        Some(m) => format!("{m}:{}", s.symbol),
+                        None => s.symbol.clone(),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "| {} | {} | {} |",
+                        feat.label(),
+                        md_code_span(&sym_name),
+                        s.count
+                    );
+                }
+            }
+        }
     }
 
     out
@@ -1245,8 +1459,9 @@ pub fn render_diff_github(diff: &DiffReport) -> String {
             .map(|d| d.after)
             .unwrap_or(0);
         let title = gh_escape_prop(&format!("isa-audit/{}", feat.id()));
+        let sym_suffix = diff_symbol_suffix(diff, feat);
         let msg = gh_escape_msg(&format!(
-            "ISA regression: {} newly introduced ({after_count} instruction(s)) compared to {} (profile: {} -> {})",
+            "ISA regression: {} newly introduced ({after_count} instruction(s)) compared to {} (profile: {} -> {}){sym_suffix}",
             feat.label(),
             diff.before_path,
             diff.before_min_profile,
@@ -1269,14 +1484,459 @@ pub fn render_diff_github(diff: &DiffReport) -> String {
             "::notice file={after_prop},title=isa-audit/diff::{msg}"
         );
     } else if diff.added_features.is_empty() {
+        let ignored_note = if diff.ignored_added_features.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = diff
+                .ignored_added_features
+                .iter()
+                .map(|f| f.label())
+                .collect();
+            format!(" (ignored: {})", names.join(", "))
+        };
         let msg = gh_escape_msg(&format!(
-            "No ISA feature regressions compared to {} (profile: {} -> {})",
+            "No ISA feature regressions compared to {} (profile: {} -> {}){ignored_note}",
             diff.before_path, diff.before_min_profile, diff.after_min_profile
         ));
         let _ = writeln!(
             out,
             "::notice file={after_prop},title=isa-audit/diff::{msg}"
         );
+    }
+
+    out
+}
+
+/// Renders a human-readable terminal report for a directory-to-directory ISA diff.
+pub fn render_dir_diff_text(report: &DirDiffReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "isa-audit directory diff:");
+    let _ = writeln!(out, "  before          : {}", report.before_dir);
+    let _ = writeln!(out, "  after           : {}", report.after_dir);
+    let _ = writeln!(
+        out,
+        "  matched files   : {} ({} regressed, {} improved, {} unchanged)",
+        report.matched.len(),
+        report.regressed_count(),
+        report.improved_count(),
+        report.unchanged_count()
+    );
+    let _ = writeln!(
+        out,
+        "  unmatched files : {} added, {} removed ({} skipped non-ELF, {} excluded)",
+        report.added_files.len(),
+        report.removed_files.len(),
+        report.skipped_non_elf,
+        report.excluded
+    );
+
+    if !report.matched.is_empty() {
+        let _ = writeln!(out, "\nMatched Binaries:");
+        let _ = writeln!(
+            out,
+            "  {:<10} {:<8} {:<25} {:<20}   PATH",
+            "STATUS", "ARCH", "PROFILE", "CHANGES"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(82));
+        for entry in &report.matched {
+            let d = &entry.diff;
+            let status = if d.has_regression() {
+                "REGRESSED"
+            } else if d.is_improved() {
+                "IMPROVED"
+            } else if !d.ignored_added_features.is_empty() {
+                "IGNORED"
+            } else {
+                "same"
+            };
+            let profile = format!("{} -> {}", d.before_min_profile, d.after_min_profile);
+            let mut change_parts = Vec::new();
+            if !d.added_features.is_empty() {
+                let names: Vec<&str> = d.added_features.iter().map(|f| f.label()).collect();
+                change_parts.push(format!("+{}", names.join(",")));
+            }
+            if !d.ignored_added_features.is_empty() {
+                let names: Vec<&str> = d.ignored_added_features.iter().map(|f| f.label()).collect();
+                change_parts.push(format!("~{}", names.join(",")));
+            }
+            if !d.removed_features.is_empty() {
+                let names: Vec<&str> = d.removed_features.iter().map(|f| f.label()).collect();
+                change_parts.push(format!("-{}", names.join(",")));
+            }
+            let changes = if change_parts.is_empty() {
+                "-".to_string()
+            } else {
+                change_parts.join(" ")
+            };
+            let _ = writeln!(
+                out,
+                "  {:<10} {:<8} {:<25} {:<20}   {}",
+                status, d.arch, profile, changes, entry.rel_path
+            );
+        }
+    }
+
+    if !report.added_files.is_empty() {
+        let _ = writeln!(out, "\nAdded Binaries ({}):", report.added_files.len());
+        for rel in &report.added_files {
+            let _ = writeln!(out, "  + {rel}");
+        }
+    }
+    if !report.removed_files.is_empty() {
+        let _ = writeln!(out, "\nRemoved Binaries ({}):", report.removed_files.len());
+        for rel in &report.removed_files {
+            let _ = writeln!(out, "  - {rel}");
+        }
+    }
+
+    let has_any_sym = report
+        .matched
+        .iter()
+        .any(|e| e.diff.added_by_symbol.is_some() || e.diff.removed_by_symbol.is_some());
+    if has_any_sym {
+        let mut wrote_header = false;
+        for entry in &report.matched {
+            if let Some(ref map) = entry.diff.added_by_symbol {
+                for (&feat, syms) in map {
+                    if !wrote_header {
+                        let _ = writeln!(out, "\nAdded ISA Features by Symbol:");
+                        wrote_header = true;
+                    }
+                    let _ = writeln!(
+                        out,
+                        "  {} [{}]: {}",
+                        entry.rel_path,
+                        feat.label(),
+                        format_symbol_attributions(syms, 10)
+                    );
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Renders a strict RFC 8259 JSON report for a directory-to-directory ISA diff.
+pub fn render_dir_diff_json(report: &DirDiffReport) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
+    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "  \"mode\": \"dir-diff\",");
+    let _ = writeln!(
+        out,
+        "  \"before_dir\": {},",
+        json_escape(&report.before_dir)
+    );
+    let _ = writeln!(out, "  \"after_dir\": {},", json_escape(&report.after_dir));
+    let _ = writeln!(out, "  \"regressed\": {},", report.has_regression());
+    let _ = writeln!(out, "  \"matched_count\": {},", report.matched.len());
+    let _ = writeln!(out, "  \"regressed_count\": {},", report.regressed_count());
+    let _ = writeln!(out, "  \"improved_count\": {},", report.improved_count());
+    let _ = writeln!(out, "  \"unchanged_count\": {},", report.unchanged_count());
+    let _ = writeln!(
+        out,
+        "  \"added_files_count\": {},",
+        report.added_files.len()
+    );
+    let _ = writeln!(
+        out,
+        "  \"removed_files_count\": {},",
+        report.removed_files.len()
+    );
+    let _ = writeln!(out, "  \"skipped_non_elf\": {},", report.skipped_non_elf);
+    let _ = writeln!(out, "  \"excluded\": {},", report.excluded);
+
+    out.push_str("  \"added_files\": [");
+    for (idx, rel) in report.added_files.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(rel));
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"removed_files\": [");
+    for (idx, rel) in report.removed_files.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(rel));
+    }
+    out.push_str("],\n");
+
+    if report.matched.is_empty() {
+        out.push_str("  \"diffs\": []\n");
+    } else {
+        out.push_str("  \"diffs\": [\n");
+        for (idx, entry) in report.matched.iter().enumerate() {
+            let comma = if idx + 1 < report.matched.len() {
+                ","
+            } else {
+                ""
+            };
+            write_diff_json(&mut out, &entry.diff, Some(&entry.rel_path), "    ");
+            let _ = writeln!(out, "{comma}");
+        }
+        out.push_str("  ]\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// Renders a GitHub-flavored Markdown report for a directory-to-directory ISA diff.
+pub fn render_dir_diff_markdown(report: &DirDiffReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "### isa-audit Directory Diff\n");
+    let _ = writeln!(out, "- Before: {}", md_code_span(&report.before_dir));
+    let _ = writeln!(out, "- After: {}", md_code_span(&report.after_dir));
+    let _ = writeln!(
+        out,
+        "- Matched files: {} ({} regressed, {} improved, {} unchanged)",
+        report.matched.len(),
+        report.regressed_count(),
+        report.improved_count(),
+        report.unchanged_count()
+    );
+    let _ = writeln!(
+        out,
+        "- Unmatched files: {} added, {} removed ({} skipped non-ELF, {} excluded)",
+        report.added_files.len(),
+        report.removed_files.len(),
+        report.skipped_non_elf,
+        report.excluded
+    );
+
+    if !report.matched.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n| File | Arch | Profile | Added | Ignored | Removed | Status |"
+        );
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+        for entry in &report.matched {
+            let d = &entry.diff;
+            let status = if d.has_regression() {
+                "REGRESSED"
+            } else if d.is_improved() {
+                "IMPROVED"
+            } else if !d.ignored_added_features.is_empty() {
+                "IGNORED"
+            } else {
+                "same"
+            };
+            let added = if d.added_features.is_empty() {
+                "-".to_string()
+            } else {
+                d.added_features
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let ignored = if d.ignored_added_features.is_empty() {
+                "-".to_string()
+            } else {
+                d.ignored_added_features
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let removed = if d.removed_features.is_empty() {
+                "-".to_string()
+            } else {
+                d.removed_features
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | `{}` -> `{}` | {} | {} | {} | {} |",
+                md_code_span(&entry.rel_path),
+                d.arch,
+                d.before_min_profile,
+                d.after_min_profile,
+                added,
+                ignored,
+                removed,
+                status
+            );
+        }
+    }
+
+    if !report.added_files.is_empty() {
+        let _ = writeln!(out, "\n#### Added Binaries\n");
+        for rel in &report.added_files {
+            let _ = writeln!(out, "- {}", md_code_span(rel));
+        }
+    }
+    if !report.removed_files.is_empty() {
+        let _ = writeln!(out, "\n#### Removed Binaries\n");
+        for rel in &report.removed_files {
+            let _ = writeln!(out, "- {}", md_code_span(rel));
+        }
+    }
+
+    let mut sym_rows: Vec<(&str, IsaFeature, &SymbolFeatureAttribution)> = Vec::new();
+    for entry in &report.matched {
+        if let Some(ref map) = entry.diff.added_by_symbol {
+            for (&feat, syms) in map {
+                for s in syms {
+                    sym_rows.push((entry.rel_path.as_str(), feat, s));
+                }
+            }
+        }
+    }
+    if !sym_rows.is_empty() {
+        let _ = writeln!(out, "\n#### Added ISA Features by Symbol\n");
+        let _ = writeln!(out, "| File | Feature | Symbol | Count |");
+        let _ = writeln!(out, "| --- | --- | --- | ---: |");
+        for (rel, feat, s) in sym_rows {
+            let sym_name = match &s.member {
+                Some(m) => format!("{m}:{}", s.symbol),
+                None => s.symbol.clone(),
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
+                md_code_span(rel),
+                feat.label(),
+                md_code_span(&sym_name),
+                s.count
+            );
+        }
+    }
+
+    out
+}
+
+/// Renders a SARIF 2.1.0 report aggregating all ISA regressions across a directory diff.
+pub fn render_dir_diff_sarif(report: &DirDiffReport) -> String {
+    let mut rule_indices: BTreeMap<IsaFeature, usize> = BTreeMap::new();
+    let mut rules: Vec<SarifRule> = Vec::new();
+    let mut results: Vec<(&DirDiffEntry, IsaFeature, usize)> = Vec::new();
+
+    for entry in &report.matched {
+        for &feat in &entry.diff.added_features {
+            let rule_index = *rule_indices.entry(feat).or_insert_with(|| {
+                let idx = rules.len();
+                rules.push(SarifRule {
+                    id: format!("isa-audit/added-{}", feat.id()),
+                    name: format!("Added{}", sarif_rule_pascal_suffix(feat)),
+                    short_description: format!("Newly introduced {} instruction(s)", feat.label()),
+                    full_description: format!(
+                        "Reports when a directory diff introduces {} instructions absent from the baseline build.",
+                        feat.label()
+                    ),
+                    default_level: "error",
+                });
+                idx
+            });
+            results.push((entry, feat, rule_index));
+        }
+    }
+
+    let mut out = String::new();
+    write_sarif_driver_header(&mut out, &rules);
+
+    if results.is_empty() {
+        out.push_str("      \"results\": []\n    }\n  ]\n}\n");
+        return out;
+    }
+
+    out.push_str("      \"results\": [\n");
+    for (idx, &(entry, feat, rule_index)) in results.iter().enumerate() {
+        let comma = if idx + 1 < results.len() { "," } else { "" };
+        let d = &entry.diff;
+        let after_count = d
+            .deltas
+            .iter()
+            .find(|row| row.feature == feat)
+            .map(|row| row.after)
+            .unwrap_or(0);
+        let sym_suffix = diff_symbol_suffix(d, feat);
+        let msg = format!(
+            "ISA regression: {} newly introduced ({after_count} instruction(s)) in {} (profile: {} -> {}){sym_suffix}",
+            feat.label(),
+            entry.rel_path,
+            d.before_min_profile,
+            d.after_min_profile
+        );
+        let uri = sarif_uri(&d.after_path);
+        let _ = writeln!(out, "        {{");
+        let _ = writeln!(
+            out,
+            "          \"ruleId\": {},",
+            json_escape(&rules[rule_index].id)
+        );
+        let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
+        let _ = writeln!(out, "          \"level\": \"error\",");
+        let _ = writeln!(
+            out,
+            "          \"message\": {{\"text\": {}}},",
+            json_escape(&msg)
+        );
+        let _ = writeln!(
+            out,
+            "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
+            json_escape(&uri)
+        );
+        let _ = writeln!(out, "        }}{comma}");
+    }
+
+    out.push_str("      ]\n    }\n  ]\n}\n");
+    out
+}
+
+/// Renders GitHub Actions workflow annotations (`::error` / `::notice`) for a directory diff.
+pub fn render_dir_diff_github(report: &DirDiffReport) -> String {
+    let mut out = String::new();
+    let mut emitted_any = false;
+
+    for entry in &report.matched {
+        let d = &entry.diff;
+        let file_prop = gh_escape_prop(&d.after_path);
+        for &feat in &d.added_features {
+            emitted_any = true;
+            let after_count = d
+                .deltas
+                .iter()
+                .find(|row| row.feature == feat)
+                .map(|row| row.after)
+                .unwrap_or(0);
+            let title = gh_escape_prop(&format!("isa-audit/{}", feat.id()));
+            let sym_suffix = diff_symbol_suffix(d, feat);
+            let msg = gh_escape_msg(&format!(
+                "ISA regression in {}: {} newly introduced ({after_count} instruction(s), profile: {} -> {}){sym_suffix}",
+                entry.rel_path, feat.label(), d.before_min_profile, d.after_min_profile
+            ));
+            let _ = writeln!(out, "::error file={file_prop},title={title}::{msg}");
+        }
+        if !d.removed_features.is_empty() {
+            emitted_any = true;
+            let removed: Vec<&str> = d.removed_features.iter().map(|f| f.label()).collect();
+            let msg = gh_escape_msg(&format!(
+                "Removed ISA features in {}: {} (profile: {} -> {})",
+                entry.rel_path,
+                removed.join(", "),
+                d.before_min_profile,
+                d.after_min_profile
+            ));
+            let _ = writeln!(out, "::notice file={file_prop},title=isa-audit/diff::{msg}");
+        }
+    }
+
+    if !emitted_any {
+        let msg = gh_escape_msg(&format!(
+            "No ISA feature regressions across {} matched file(s) ({} added, {} removed)",
+            report.matched.len(),
+            report.added_files.len(),
+            report.removed_files.len()
+        ));
+        let _ = writeln!(out, "::notice title=isa-audit/diff::{msg}");
     }
 
     out
@@ -2108,6 +2768,7 @@ mod tests {
         added.insert(IsaFeature::Fma3);
 
         let diff = DiffReport {
+            arch: TargetArch::X86_64,
             before_path: "./before/app.elf".to_string(),
             after_path: "C:\\out\\my app\\after.elf".to_string(),
             before_min_profile: "avx-no-fma",
@@ -2129,7 +2790,10 @@ mod tests {
                 },
             ],
             added_features: added,
+            ignored_added_features: BTreeSet::new(),
             removed_features: BTreeSet::new(),
+            added_by_symbol: None,
+            removed_by_symbol: None,
         };
 
         let sarif = render_diff_sarif(&diff);
@@ -2393,6 +3057,7 @@ mod tests {
         assert!(gh_scan.contains("::notice file=ok.elf,title=isa-audit/scan::min-profile:"));
 
         let diff = DiffReport {
+            arch: TargetArch::X86_64,
             before_path: "before.elf".to_string(),
             after_path: "after:1.elf".to_string(),
             before_min_profile: "avx-no-fma",
@@ -2406,7 +3071,10 @@ mod tests {
                 delta: 2,
             }],
             added_features: BTreeSet::from([IsaFeature::Fma3]),
+            ignored_added_features: BTreeSet::new(),
             removed_features: BTreeSet::new(),
+            added_by_symbol: None,
+            removed_by_symbol: None,
         };
         let gh_diff = render_diff_github(&diff);
         assert!(gh_diff.contains(
