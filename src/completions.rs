@@ -9,17 +9,19 @@ pub enum Shell {
     Bash,
     Zsh,
     Fish,
+    PowerShell,
 }
 
 impl Shell {
-    /// Parses a shell name (`bash`, `zsh`, or `fish`, case-insensitive).
+    /// Parses a shell name (`bash`, `zsh`, `fish`, or `powershell`/`pwsh`, case-insensitive).
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "bash" => Ok(Shell::Bash),
             "zsh" => Ok(Shell::Zsh),
             "fish" => Ok(Shell::Fish),
+            "powershell" | "pwsh" | "ps" | "ps1" => Ok(Shell::PowerShell),
             other => Err(format!(
-                "unsupported shell '{other}' (expected bash, zsh, or fish)"
+                "unsupported shell '{other}' (expected bash, zsh, fish, or powershell)"
             )),
         }
     }
@@ -30,6 +32,7 @@ impl Shell {
             Shell::Bash => "bash",
             Shell::Zsh => "zsh",
             Shell::Fish => "fish",
+            Shell::PowerShell => "powershell",
         }
     }
 }
@@ -58,7 +61,7 @@ const ALL_FORMATS: &str = "text json sarif markdown github html";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
 const EXPLAIN_FORMATS: &str = "text json";
-const SHELL_NAMES: &str = "bash zsh fish";
+const SHELL_NAMES: &str = "bash zsh fish powershell";
 const ARCH_NAMES: &str = "x86-64 aarch64 riscv64";
 
 fn profile_ids_joined() -> String {
@@ -83,6 +86,7 @@ pub fn render_completions(shell: Shell) -> String {
         Shell::Bash => render_bash(&profiles, &features),
         Shell::Zsh => render_zsh(&profiles, &features),
         Shell::Fish => render_fish(&profiles, &features),
+        Shell::PowerShell => render_powershell(&profiles, &features),
     }
 }
 
@@ -115,7 +119,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    fi");
     let _ = writeln!(out);
     let _ = writeln!(out, "    case \"$prev\" in");
-    let _ = writeln!(out, "        -t|--target)");
+    let _ = writeln!(out, "        -t|--target|--profile)");
     let _ = writeln!(
         out,
         "            COMPREPLY=( $(compgen -W \"$profiles\" -- \"$cur\") )"
@@ -163,7 +167,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(
         out,
-        "        -s|--section|--allow-symbol|--exclude|--top|--max-findings|-n|--iterations)"
+        "        -s|--section|--allow-symbol|--exclude|--top|--max-findings|--max-samples|-n|--iterations)"
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -174,7 +178,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --allow-symbol --ignore-ifunc --by-symbol --top --max-findings -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --profile --allow-symbol --ignore-ifunc --by-symbol --show-offsets --show-bytes --max-samples --top --max-findings -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -187,7 +191,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --max-findings --top -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -309,7 +313,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "        'completions:Generate shell completion script (bash, zsh, fish)'"
+        "        'completions:Generate shell completion script (bash, zsh, fish, powershell)'"
     );
     let _ = writeln!(out, "        'man:Generate Unix man(1) manual page'");
     let _ = writeln!(out, "        'help:Show help for a subcommand'");
@@ -359,7 +363,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
     );
     let _ = writeln!(out, "                        '(-s --section)'{{-s,--section}}'[Audit only section NAME]:section:' \\");
-    let _ = writeln!(out, "                        '(-t --target)'{{-t,--target}}'[Target profile]:profile:({profiles})' \\");
+    let _ = writeln!(out, "                        '(-t --target --profile)'{{-t,--target,--profile}}'[Target profile]:profile:({profiles})' \\");
     let _ = writeln!(
         out,
         "                        '--forbid[Forbid features]:features:({features})' \\"
@@ -375,6 +379,18 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                        '--by-symbol[Group non-baseline ISA features by symbol]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--show-offsets[Record sample vaddr, file offset, section, and symbol per extension]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--show-bytes[Show lowercase hex instruction bytes in sample sites]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--max-samples[Maximum sample sites retained per feature]:count:' \\"
     );
     let _ = writeln!(
         out,
@@ -396,7 +412,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         out,
         "                        '(-c --config)'{{-c,--config}}'[Load TOML policy config file]:file:_files' \\"
     );
-    let _ = writeln!(out, "                        '(-t --target)'{{-t,--target}}'[Enforce built-in profile]:profile:({profiles})' \\");
+    let _ = writeln!(out, "                        '(-t --target --profile)'{{-t,--target,--profile}}'[Enforce built-in profile]:profile:({profiles})' \\");
     let _ = writeln!(
         out,
         "                        '--arch[Select Universal/Fat architecture slice]:arch:({ARCH_NAMES})' \\"
@@ -433,6 +449,18 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                        '--by-symbol[Group non-baseline ISA features by symbol]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--show-offsets[Record sample vaddr, file offset, section, and symbol per extension]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--show-bytes[Show lowercase hex instruction bytes in sample sites]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--max-samples[Maximum sample sites retained per feature]:count:' \\"
     );
     let _ = writeln!(
         out,
@@ -675,6 +703,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l profile -xa '{profiles}' -d 'Alias for --target'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from check' -l allow -xa '{features}' -d 'Permit specific ISA features'"
     );
     let _ = writeln!(
@@ -684,6 +716,18 @@ fn render_fish(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -l by-symbol -d 'Group or attribute ISA features by symbol'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l show-offsets -d 'Record sample vaddr, file offset, section, and symbol per extension'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l show-bytes -d 'Show lowercase hex instruction bytes in sample sites'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l max-samples -r -d 'Maximum sample sites retained per feature'"
     );
     let _ = writeln!(
         out,
@@ -736,6 +780,164 @@ fn render_fish(profiles: &str, features: &str) -> String {
     out
 }
 
+fn ps_string_array(space_separated: &str) -> String {
+    space_separated
+        .split_whitespace()
+        .map(|item| format!("'{item}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn render_powershell(profiles: &str, features: &str) -> String {
+    let subcommands_arr = SUBCOMMANDS
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let profiles_arr = ps_string_array(profiles);
+    let features_arr = ps_string_array(features);
+    let all_formats_arr = ps_string_array(ALL_FORMATS);
+    let profile_formats_arr = ps_string_array(PROFILE_FORMATS);
+    let bench_formats_arr = ps_string_array(BENCH_FORMATS);
+    let explain_formats_arr = ps_string_array(EXPLAIN_FORMATS);
+    let shells_arr = ps_string_array(SHELL_NAMES);
+    let arches_arr = ps_string_array(ARCH_NAMES);
+
+    let mut out = String::with_capacity(4096);
+    let _ = writeln!(out, "# PowerShell completion for isa-audit");
+    let _ = writeln!(
+        out,
+        "Register-ArgumentCompleter -Native -CommandName @('isa-audit', 'isa-audit.exe') -ScriptBlock {{"
+    );
+    let _ = writeln!(
+        out,
+        "    param($wordToComplete, $commandAst, $cursorPosition)"
+    );
+    let _ = writeln!(
+        out,
+        "    $tokens = @($commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }})"
+    );
+    let _ = writeln!(out, "    $subcommands = @({subcommands_arr})");
+    let _ = writeln!(out, "    $profiles = @({profiles_arr})");
+    let _ = writeln!(out, "    $features = @({features_arr})");
+    let _ = writeln!(out, "    $allFormats = @({all_formats_arr})");
+    let _ = writeln!(out, "    $profileFormats = @({profile_formats_arr})");
+    let _ = writeln!(out, "    $benchFormats = @({bench_formats_arr})");
+    let _ = writeln!(out, "    $explainFormats = @({explain_formats_arr})");
+    let _ = writeln!(out, "    $shells = @({shells_arr})");
+    let _ = writeln!(out, "    $arches = @({arches_arr})");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "    if ($tokens.Count -le 1 -or ($tokens.Count -eq 2 -and $wordToComplete -ne '')) {{"
+    );
+    let _ = writeln!(
+        out,
+        "        $candidates = $subcommands + @('-h', '--help', '-V', '--version')"
+    );
+    let _ = writeln!(
+        out,
+        "        return $candidates | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{"
+    );
+    let _ = writeln!(
+        out,
+        "            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)"
+    );
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    $subcmd = $tokens[1]");
+    let _ = writeln!(
+        out,
+        "    $prev = if ($wordToComplete -eq '') {{ $tokens[$tokens.Count - 1] }} elseif ($tokens.Count -ge 2) {{ $tokens[$tokens.Count - 2] }} else {{ '' }}"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    $candidates = @()");
+    let _ = writeln!(out, "    switch ($prev) {{");
+    let _ = writeln!(
+        out,
+        "        {{ $_ -in @('-t', '--target', '--profile') }} {{ $candidates = $profiles }}"
+    );
+    let _ = writeln!(out, "        '--arch' {{ $candidates = $arches }}");
+    let _ = writeln!(
+        out,
+        "        {{ $_ -in @('--allow', '--forbid', '--ignore') }} {{ $candidates = $features }}"
+    );
+    let _ = writeln!(out, "        {{ $_ -in @('-f', '--format') }} {{");
+    let _ = writeln!(out, "            switch ($subcmd) {{");
+    let _ = writeln!(
+        out,
+        "                'profiles' {{ $candidates = $profileFormats }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'bench' {{ $candidates = $benchFormats }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'explain' {{ $candidates = $explainFormats }}"
+    );
+    let _ = writeln!(
+        out,
+        "                default {{ $candidates = $allFormats }}"
+    );
+    let _ = writeln!(out, "            }}");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "        default {{");
+    let _ = writeln!(out, "            switch ($subcmd) {{");
+    let _ = writeln!(
+        out,
+        "                'scan' {{ $candidates = @('-c', '--config', '--arch', '-r', '--recursive', '--exclude', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--forbid', '-t', '--target', '--profile', '--allow-symbol', '--ignore-ifunc', '--by-symbol', '--show-offsets', '--show-bytes', '--max-samples', '--top', '--max-findings', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--fail-fast', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'diff' {{ $candidates = @('-r', '--recursive', '--arch', '--exclude', '--ignore', '--by-symbol', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--fail-on-regression', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'bench' {{ $candidates = @('-n', '--iterations', '--arch', '-f', '--format', '-o', '--out', '-s', '--section', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'profiles' {{ $candidates = @('-f', '--format', '-o', '--out', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'explain' {{ $candidates = if ($wordToComplete -like '-*') {{ @('-l', '--list', '-f', '--format', '-o', '--out', '-h', '--help') }} else {{ $profiles + $features }} }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'completions' {{ $candidates = if ($wordToComplete -like '-*') {{ @('-o', '--out', '-h', '--help') }} else {{ $shells }} }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'man' {{ $candidates = @('-o', '--out', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'help' {{ $candidates = $subcommands }}"
+    );
+    let _ = writeln!(out, "            }}");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "    $candidates | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{"
+    );
+    let _ = writeln!(
+        out,
+        "        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,10 +947,14 @@ mod tests {
         assert_eq!(Shell::parse("bash").unwrap(), Shell::Bash);
         assert_eq!(Shell::parse("ZSH").unwrap(), Shell::Zsh);
         assert_eq!(Shell::parse(" fish ").unwrap(), Shell::Fish);
+        assert_eq!(Shell::parse("powershell").unwrap(), Shell::PowerShell);
+        assert_eq!(Shell::parse("PWSH").unwrap(), Shell::PowerShell);
+        assert_eq!(Shell::parse("ps1").unwrap(), Shell::PowerShell);
         assert_eq!(Shell::Bash.as_str(), "bash");
         assert_eq!(Shell::Zsh.as_str(), "zsh");
         assert_eq!(Shell::Fish.as_str(), "fish");
-        assert!(Shell::parse("powershell").is_err());
+        assert_eq!(Shell::PowerShell.as_str(), "powershell");
+        assert!(Shell::parse("tcsh").is_err());
         assert!(Shell::parse("").is_err());
     }
 
@@ -758,6 +964,7 @@ mod tests {
             "--config",
             "--arch",
             "--target",
+            "--profile",
             "--allow",
             "--forbid",
             "--allow-symbol",
@@ -770,6 +977,9 @@ mod tests {
             "--out",
             "--top",
             "--max-findings",
+            "--max-samples",
+            "--show-offsets",
+            "--show-bytes",
             "--by-symbol",
             "--recursive",
             "--quiet",
@@ -780,7 +990,7 @@ mod tests {
         ];
         let required_formats = ["text", "json", "markdown", "sarif", "github", "html"];
 
-        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
             let script = render_completions(shell);
             for sub in SUBCOMMANDS {
                 assert!(

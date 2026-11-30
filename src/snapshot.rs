@@ -410,6 +410,8 @@ fn parse_single_report(obj: &BTreeMap<String, JsonValue>) -> Result<AuditReport,
         violations_truncated: false,
         findings: Vec::new(),
         by_symbol,
+        feature_samples: None,
+        show_bytes: false,
     })
 }
 
@@ -864,6 +866,8 @@ mod tests {
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol,
+            feature_samples: None,
+            show_bytes: false,
         }
     }
 

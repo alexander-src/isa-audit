@@ -1,0 +1,477 @@
+name: 'isa-audit'
+description: 'Static x86-64, AArch64, and RISC-V 64 ELF64, Mach-O, PE32+, and archive ISA feature auditor and CI gate'
+author: 'alexander-src'
+
+branding:
+  icon: 'cpu'
+  color: 'blue'
+
+inputs:
+  version:
+    description: 'Release version tag to install (e.g. v0.7.0 or latest)'
+    required: false
+    default: 'latest'
+  command:
+    description: 'Subcommand to run: check, scan, or diff'
+    required: false
+    default: 'check'
+  paths:
+    description: 'Target binary, archive, or directory path(s), one per line'
+    required: false
+    default: ''
+  before:
+    description: 'Baseline binary, directory, or JSON snapshot path (for diff mode)'
+    required: false
+    default: ''
+  after:
+    description: 'Candidate binary, directory, or JSON snapshot path (for diff mode)'
+    required: false
+    default: ''
+  target:
+    description: 'Microarchitecture target profile (e.g. x86-64-v3, avx-no-fma, graviton3, rva22u64)'
+    required: false
+    default: ''
+  config:
+    description: 'Path to isa-audit.toml policy config file'
+    required: false
+    default: ''
+  arch:
+    description: 'Architecture slice selector or guard (x86-64, aarch64, or riscv64)'
+    required: false
+    default: ''
+  allow:
+    description: 'Comma-separated ISA features or group aliases to permit on top of target'
+    required: false
+    default: ''
+  forbid:
+    description: 'Comma-separated ISA features or group aliases to explicitly forbid'
+    required: false
+    default: ''
+  allow-symbol:
+    description: 'Symbol allowlist rules (GLOB or GLOB=FEAT,...), one per line'
+    required: false
+    default: ''
+  ignore:
+    description: 'Comma-separated expected added ISA features to ignore in diff mode'
+    required: false
+    default: ''
+  ignore-ifunc:
+    description: 'Suppress policy violations inside STT_GNU_IFUNC symbols (true or false)'
+    required: false
+    default: 'false'
+  recursive:
+    description: 'Recursively traverse directory arguments (true or false)'
+    required: false
+    default: 'false'
+  exclude:
+    description: 'Directory exclusion globs (*, ?, **), one per line'
+    required: false
+    default: ''
+  section:
+    description: 'Restrict scan/check/diff to a single executable section name'
+    required: false
+    default: ''
+  by-symbol:
+    description: 'Group or attribute non-baseline ISA extensions by symbol (true or false)'
+    required: false
+    default: 'false'
+  show-offsets:
+    description: 'Record sample vaddr, file offset, section, and symbol per extension (true or false)'
+    required: false
+    default: 'false'
+  show-bytes:
+    description: 'Show lowercase hex instruction bytes in sample sites (true or false; implies show-offsets)'
+    required: false
+    default: 'false'
+  max-samples:
+    description: 'Maximum sample sites retained per detected ISA feature (positive integer)'
+    required: false
+    default: ''
+  fail-fast:
+    description: 'Stop batch check after the first failing file (true or false)'
+    required: false
+    default: 'false'
+  fail-on-regression:
+    description: 'Fail diff when non-ignored ISA extensions are added (true or false)'
+    required: false
+    default: 'true'
+  format:
+    description: 'Primary console output format (text, json, sarif, markdown, github, html)'
+    required: false
+    default: 'github'
+  sarif-file:
+    description: 'Optional output path to write a SARIF 2.1.0 report'
+    required: false
+    default: ''
+  html-file:
+    description: 'Optional output path to write a self-contained HTML report'
+    required: false
+    default: ''
+  json-file:
+    description: 'Optional output path to write an RFC 8259 JSON report'
+    required: false
+    default: ''
+  write-summary:
+    description: 'Append a Markdown report to GITHUB_STEP_SUMMARY (true or false)'
+    required: false
+    default: 'true'
+  fail-on-violation:
+    description: 'Fail the action step when isa-audit returns exit code 1 (true or false)'
+    required: false
+    default: 'true'
+  github-token:
+    description: 'Optional GitHub token for release downloads'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: 'Raw exit code returned by isa-audit (0 pass, 1 violation/regression, 2 error)'
+    value: ${{ steps.audit.outputs.exit-code }}
+  status:
+    description: 'Audit outcome: pass, fail, or error'
+    value: ${{ steps.audit.outputs.status }}
+  sarif-file:
+    description: 'Path to the generated SARIF report (empty if not requested)'
+    value: ${{ steps.audit.outputs.sarif-file }}
+  html-file:
+    description: 'Path to the generated HTML report (empty if not requested)'
+    value: ${{ steps.audit.outputs.html-file }}
+  json-file:
+    description: 'Path to the generated JSON report (empty if not requested)'
+    value: ${{ steps.audit.outputs.json-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install isa-audit release binary
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+
+        REPO="alexander-src/isa-audit"
+        OS="$(uname -s)"
+        ARCH="$(uname -m)"
+
+        case "$OS" in
+          Linux)
+            case "$ARCH" in
+              x86_64|amd64) TARGET="x86_64-unknown-linux-musl"; EXT="tar.gz"; BIN_NAME="isa-audit" ;;
+              aarch64|arm64) TARGET="aarch64-unknown-linux-gnu"; EXT="tar.gz"; BIN_NAME="isa-audit" ;;
+              *) echo "::error::Unsupported Linux architecture: $ARCH" >&2; exit 2 ;;
+            esac
+            ;;
+          Darwin)
+            case "$ARCH" in
+              arm64|aarch64) TARGET="aarch64-apple-darwin"; EXT="tar.gz"; BIN_NAME="isa-audit" ;;
+              x86_64|amd64) TARGET="x86_64-apple-darwin"; EXT="tar.gz"; BIN_NAME="isa-audit" ;;
+              *) echo "::error::Unsupported macOS architecture: $ARCH" >&2; exit 2 ;;
+            esac
+            ;;
+          MINGW*|MSYS*|CYGWIN*)
+            case "$ARCH" in
+              x86_64|amd64) TARGET="x86_64-pc-windows-msvc"; EXT="zip"; BIN_NAME="isa-audit.exe" ;;
+              *) echo "::error::Unsupported Windows architecture: $ARCH" >&2; exit 2 ;;
+            esac
+            ;;
+          *)
+            echo "::error::Unsupported runner OS: $OS" >&2
+            exit 2
+            ;;
+        esac
+
+        AUTH_ARGS=()
+        if [ -n "${GH_TOKEN:-}" ]; then
+          AUTH_ARGS=(-H "Authorization: Bearer $GH_TOKEN")
+        fi
+
+        TAG="$INPUT_VERSION"
+        if [ -z "$TAG" ] || [ "$TAG" = "latest" ]; then
+          EFFECTIVE_URL="$(curl -fsSL "${AUTH_ARGS[@]}" -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+          TAG="${EFFECTIVE_URL##*/}"
+        fi
+
+        if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z._-]+)?$ ]]; then
+          echo "::error::Invalid isa-audit version tag: $TAG" >&2
+          exit 2
+        fi
+
+        ARCHIVE="isa-audit-${TAG}-${TARGET}.${EXT}"
+        BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+        WORK_DIR="${RUNNER_TEMP:-/tmp}/isa-audit-install-${TAG}-${TARGET}"
+        rm -rf "$WORK_DIR"
+        mkdir -p "$WORK_DIR"
+
+        curl -fsSL "${AUTH_ARGS[@]}" -o "${WORK_DIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"
+        curl -fsSL "${AUTH_ARGS[@]}" -o "${WORK_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+
+        EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "${WORK_DIR}/SHA256SUMS.txt")"
+        if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::Archive ${ARCHIVE} not found in SHA256SUMS.txt for ${TAG}" >&2
+          exit 2
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(sha256sum "${WORK_DIR}/${ARCHIVE}" | awk '{ print tolower($1) }')"
+        elif command -v shasum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(shasum -a 256 "${WORK_DIR}/${ARCHIVE}" | awk '{ print tolower($1) }')"
+        else
+          echo "::error::Neither sha256sum nor shasum is available to verify release integrity" >&2
+          exit 2
+        fi
+
+        if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+          echo "::error::SHA-256 checksum mismatch for ${ARCHIVE} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
+          exit 2
+        fi
+
+        EXTRACT_DIR="${WORK_DIR}/extract"
+        mkdir -p "$EXTRACT_DIR"
+        if [ "$EXT" = "tar.gz" ]; then
+          tar -xzf "${WORK_DIR}/${ARCHIVE}" -C "$EXTRACT_DIR"
+        else
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q "${WORK_DIR}/${ARCHIVE}" -d "$EXTRACT_DIR"
+          else
+            WIN_ARCHIVE="${WORK_DIR}/${ARCHIVE}"
+            WIN_DEST="$EXTRACT_DIR"
+            if command -v cygpath >/dev/null 2>&1; then
+              WIN_ARCHIVE="$(cygpath -w "$WIN_ARCHIVE")"
+              WIN_DEST="$(cygpath -w "$WIN_DEST")"
+            fi
+            ARCHIVE_PATH="$WIN_ARCHIVE" DEST_DIR="$WIN_DEST" powershell.exe -NoProfile -NonInteractive -Command \
+              'Expand-Archive -LiteralPath $env:ARCHIVE_PATH -DestinationPath $env:DEST_DIR -Force'
+          fi
+        fi
+
+        BIN_PATH=""
+        if [ -f "${EXTRACT_DIR}/isa-audit-${TAG}-${TARGET}/${BIN_NAME}" ]; then
+          BIN_PATH="${EXTRACT_DIR}/isa-audit-${TAG}-${TARGET}/${BIN_NAME}"
+        elif [ -f "${EXTRACT_DIR}/${BIN_NAME}" ]; then
+          BIN_PATH="${EXTRACT_DIR}/${BIN_NAME}"
+        else
+          BIN_PATH="$(find "$EXTRACT_DIR" -maxdepth 3 -type f -name "$BIN_NAME" | head -n 1)"
+        fi
+
+        if [ -z "$BIN_PATH" ] || [ ! -f "$BIN_PATH" ]; then
+          echo "::error::Failed to locate ${BIN_NAME} after extracting ${ARCHIVE}" >&2
+          exit 2
+        fi
+        chmod +x "$BIN_PATH"
+        echo "bin=${BIN_PATH}" >> "$GITHUB_OUTPUT"
+
+    - name: Run isa-audit
+      id: audit
+      shell: bash
+      env:
+        ISA_AUDIT_BIN: ${{ steps.install.outputs.bin }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_BEFORE: ${{ inputs.before }}
+        INPUT_AFTER: ${{ inputs.after }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_ARCH: ${{ inputs.arch }}
+        INPUT_ALLOW: ${{ inputs.allow }}
+        INPUT_FORBID: ${{ inputs.forbid }}
+        INPUT_ALLOW_SYMBOL: ${{ inputs.allow-symbol }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
+        INPUT_IGNORE_IFUNC: ${{ inputs.ignore-ifunc }}
+        INPUT_RECURSIVE: ${{ inputs.recursive }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_SECTION: ${{ inputs.section }}
+        INPUT_BY_SYMBOL: ${{ inputs.by-symbol }}
+        INPUT_SHOW_OFFSETS: ${{ inputs.show-offsets }}
+        INPUT_SHOW_BYTES: ${{ inputs.show-bytes }}
+        INPUT_MAX_SAMPLES: ${{ inputs.max-samples }}
+        INPUT_FAIL_FAST: ${{ inputs.fail-fast }}
+        INPUT_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_HTML_FILE: ${{ inputs.html-file }}
+        INPUT_JSON_FILE: ${{ inputs.json-file }}
+        INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
+        INPUT_FAIL_ON_VIOLATION: ${{ inputs.fail-on-violation }}
+      run: |
+        set -euo pipefail
+
+        case "$INPUT_COMMAND" in
+          check|scan|diff) ;;
+          *) echo "::error::Unsupported command '${INPUT_COMMAND}' (expected check, scan, or diff)" >&2; exit 2 ;;
+        esac
+
+        case "$INPUT_FORMAT" in
+          text|json|sarif|markdown|md|github|html) ;;
+          *) echo "::error::Unsupported format '${INPUT_FORMAT}'" >&2; exit 2 ;;
+        esac
+
+        trim_line() {
+          local s="$1"
+          s="${s#"${s%%[![:space:]]*}"}"
+          s="${s%"${s##*[![:space:]]}"}"
+          printf '%s' "$s"
+        }
+
+        BASE_ARGS=("$INPUT_COMMAND")
+        if [ -n "$INPUT_ARCH" ]; then
+          BASE_ARGS+=(--arch "$INPUT_ARCH")
+        fi
+        if [ "$INPUT_RECURSIVE" = "true" ]; then
+          BASE_ARGS+=(--recursive)
+        fi
+        if [ -n "$INPUT_EXCLUDE" ]; then
+          while IFS= read -r line || [ -n "$line" ]; do
+            pat="$(trim_line "$line")"
+            if [ -n "$pat" ]; then
+              BASE_ARGS+=(--exclude "$pat")
+            fi
+          done <<< "$INPUT_EXCLUDE"
+        fi
+        if [ -n "$INPUT_SECTION" ]; then
+          BASE_ARGS+=(--section "$INPUT_SECTION")
+        fi
+        if [ "$INPUT_BY_SYMBOL" = "true" ]; then
+          BASE_ARGS+=(--by-symbol)
+        fi
+
+        if [ "$INPUT_COMMAND" = "check" ] || [ "$INPUT_COMMAND" = "scan" ]; then
+          if [ -n "$INPUT_CONFIG" ]; then
+            BASE_ARGS+=(--config "$INPUT_CONFIG")
+          fi
+          if [ -n "$INPUT_TARGET" ]; then
+            BASE_ARGS+=(--target "$INPUT_TARGET")
+          fi
+          if [ -n "$INPUT_ALLOW" ] && [ "$INPUT_COMMAND" = "check" ]; then
+            BASE_ARGS+=(--allow "$INPUT_ALLOW")
+          fi
+          if [ -n "$INPUT_FORBID" ]; then
+            BASE_ARGS+=(--forbid "$INPUT_FORBID")
+          fi
+          if [ -n "$INPUT_ALLOW_SYMBOL" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+              rule="$(trim_line "$line")"
+              if [ -n "$rule" ]; then
+                BASE_ARGS+=(--allow-symbol "$rule")
+              fi
+            done <<< "$INPUT_ALLOW_SYMBOL"
+          fi
+          if [ "$INPUT_IGNORE_IFUNC" = "true" ]; then
+            BASE_ARGS+=(--ignore-ifunc)
+          fi
+          if [ "$INPUT_SHOW_OFFSETS" = "true" ]; then
+            BASE_ARGS+=(--show-offsets)
+          fi
+          if [ "$INPUT_SHOW_BYTES" = "true" ]; then
+            BASE_ARGS+=(--show-bytes)
+          fi
+          if [ -n "$INPUT_MAX_SAMPLES" ]; then
+            BASE_ARGS+=(--max-samples "$INPUT_MAX_SAMPLES")
+          fi
+          if [ "$INPUT_FAIL_FAST" = "true" ] && [ "$INPUT_COMMAND" = "check" ]; then
+            BASE_ARGS+=(--fail-fast)
+          fi
+
+          TARGET_PATHS=()
+          while IFS= read -r line || [ -n "$line" ]; do
+            p="$(trim_line "$line")"
+            if [ -n "$p" ]; then
+              TARGET_PATHS+=("$p")
+            fi
+          done <<< "$INPUT_PATHS"
+
+          if [ "${#TARGET_PATHS[@]}" -eq 0 ]; then
+            echo "::error::Input 'paths' is required for '${INPUT_COMMAND}'" >&2
+            exit 2
+          fi
+          POS_ARGS=("--" "${TARGET_PATHS[@]}")
+        else
+          if [ -n "$INPUT_IGNORE" ]; then
+            BASE_ARGS+=(--ignore "$INPUT_IGNORE")
+          fi
+          if [ "$INPUT_FAIL_ON_REGRESSION" = "true" ]; then
+            BASE_ARGS+=(--fail-on-regression)
+          fi
+
+          BEFORE_PATH="$(trim_line "$INPUT_BEFORE")"
+          AFTER_PATH="$(trim_line "$INPUT_AFTER")"
+          if [ -z "$BEFORE_PATH" ] || [ -z "$AFTER_PATH" ]; then
+            DIFF_PATHS=()
+            while IFS= read -r line || [ -n "$line" ]; do
+              p="$(trim_line "$line")"
+              if [ -n "$p" ]; then
+                DIFF_PATHS+=("$p")
+              fi
+            done <<< "$INPUT_PATHS"
+            if [ "${#DIFF_PATHS[@]}" -ne 2 ]; then
+              echo "::error::diff mode requires 'before' and 'after' inputs (or exactly 2 lines in 'paths')" >&2
+              exit 2
+            fi
+            BEFORE_PATH="${DIFF_PATHS[0]}"
+            AFTER_PATH="${DIFF_PATHS[1]}"
+          fi
+          POS_ARGS=("--" "$BEFORE_PATH" "$AFTER_PATH")
+        fi
+
+        set +e
+        "$ISA_AUDIT_BIN" "${BASE_ARGS[@]}" --format "$INPUT_FORMAT" "${POS_ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        SARIF_OUT=""
+        HTML_OUT=""
+        JSON_OUT=""
+
+        if [ "$EXIT_CODE" -ne 2 ]; then
+          if [ -n "$INPUT_SARIF_FILE" ]; then
+            mkdir -p "$(dirname "$INPUT_SARIF_FILE")"
+            set +e
+            "$ISA_AUDIT_BIN" "${BASE_ARGS[@]}" --format sarif --out "$INPUT_SARIF_FILE" "${POS_ARGS[@]}" >/dev/null
+            set -e
+            SARIF_OUT="$INPUT_SARIF_FILE"
+          fi
+          if [ -n "$INPUT_HTML_FILE" ]; then
+            mkdir -p "$(dirname "$INPUT_HTML_FILE")"
+            set +e
+            "$ISA_AUDIT_BIN" "${BASE_ARGS[@]}" --format html --out "$INPUT_HTML_FILE" "${POS_ARGS[@]}" >/dev/null
+            set -e
+            HTML_OUT="$INPUT_HTML_FILE"
+          fi
+          if [ -n "$INPUT_JSON_FILE" ]; then
+            mkdir -p "$(dirname "$INPUT_JSON_FILE")"
+            set +e
+            "$ISA_AUDIT_BIN" "${BASE_ARGS[@]}" --format json --out "$INPUT_JSON_FILE" "${POS_ARGS[@]}" >/dev/null
+            set -e
+            JSON_OUT="$INPUT_JSON_FILE"
+          fi
+          if [ "$INPUT_WRITE_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            set +e
+            "$ISA_AUDIT_BIN" "${BASE_ARGS[@]}" --format markdown "${POS_ARGS[@]}" >> "$GITHUB_STEP_SUMMARY"
+            set -e
+          fi
+        fi
+
+        STATUS="error"
+        if [ "$EXIT_CODE" -eq 0 ]; then
+          STATUS="pass"
+        elif [ "$EXIT_CODE" -eq 1 ]; then
+          STATUS="fail"
+        fi
+
+        {
+          echo "exit-code=${EXIT_CODE}"
+          echo "status=${STATUS}"
+          echo "sarif-file=${SARIF_OUT}"
+          echo "html-file=${HTML_OUT}"
+          echo "json-file=${JSON_OUT}"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ "$EXIT_CODE" -eq 2 ]; then
+          exit 2
+        fi
+        if [ "$EXIT_CODE" -eq 1 ] && [ "$INPUT_FAIL_ON_VIOLATION" = "true" ]; then
+          exit 1
+        fi

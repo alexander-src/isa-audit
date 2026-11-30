@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::analyzer::{AuditReport, Finding, SymbolSummary};
+use crate::analyzer::{AuditReport, FeatureSample, Finding, SymbolSummary};
 use crate::diff::{DiffReport, DirDiffReport, SymbolFeatureAttribution};
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch};
 
@@ -27,6 +27,14 @@ fn hex_bytes(bytes: &[u8]) -> String {
         if idx > 0 {
             out.push(' ');
         }
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn hex_bytes_compact(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
         let _ = write!(out, "{b:02x}");
     }
     out
@@ -207,6 +215,68 @@ fn write_findings_table(
         let _ = writeln!(
             out,
             "<p class=\"note\">{omitted} additional violation(s) omitted; increase <code>--max-findings</code> or <code>--top</code> to inspect.</p>"
+        );
+    }
+}
+
+fn write_samples_table(
+    out: &mut String,
+    samples: &[(&str, &FeatureSample)],
+    include_file_col: bool,
+    show_bytes: bool,
+) {
+    out.push_str("<h2>ISA Extension Sample Sites</h2>\n");
+    if samples.is_empty() {
+        out.push_str("<p class=\"note\">No non-baseline instruction samples recorded.</p>\n");
+        return;
+    }
+    out.push_str("<div class=\"table-wrap\"><table>\n<thead><tr>");
+    if include_file_col {
+        out.push_str("<th>File</th>");
+    }
+    out.push_str("<th>Feature</th><th>Section</th><th>VAddr</th><th>File Offset</th><th>Symbol</th><th>Mnemonic</th>");
+    if show_bytes {
+        out.push_str("<th>Bytes</th>");
+    }
+    out.push_str("</tr></thead>\n<tbody>\n");
+    for &(path, s) in samples {
+        let sec_display = match &s.member {
+            Some(m) => format!("{m}:{}", s.section),
+            None => s.section.clone(),
+        };
+        let sym_display = match &s.symbol {
+            Some(sym) => format!("{sym}+0x{:x}", s.symbol_offset),
+            None => "<unknown>".to_string(),
+        };
+        out.push_str("<tr>");
+        if include_file_col {
+            let _ = write!(out, "<td><code>{}</code></td>", html_escape(path));
+        }
+        let _ = write!(
+            out,
+            "<td><span class=\"badge badge-info\">{}</span></td><td><code>{}</code></td><td><code>0x{:x}</code></td><td><code>0x{:x}</code></td><td><code>{}</code></td><td><code>{}</code></td>",
+            html_escape(s.feature.label()),
+            html_escape(&sec_display),
+            s.vaddr,
+            s.file_offset,
+            html_escape(&sym_display),
+            html_escape(s.mnemonic),
+        );
+        if show_bytes {
+            let _ = write!(
+                out,
+                "<td><code>{}</code></td>",
+                html_escape(&hex_bytes_compact(&s.bytes))
+            );
+        }
+        out.push_str("</tr>\n");
+    }
+    out.push_str("</tbody></table></div>\n");
+    if let Some(&(_, first)) = samples.first() {
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Disassemble example: <code>objdump -d --start-address=0x{:x}</code></p>",
+            first.vaddr
         );
     }
 }
@@ -394,6 +464,14 @@ pub fn render_html(report: &AuditReport, top_n: usize) -> String {
         top_n,
     );
 
+    if let Some(ref sample_map) = report.feature_samples {
+        let sample_refs: Vec<(&str, &FeatureSample)> = sample_map
+            .values()
+            .flat_map(|v| v.iter().map(|s| (report.path.as_str(), s)))
+            .collect();
+        write_samples_table(&mut out, &sample_refs, false, report.show_bytes);
+    }
+
     if let Some(ref syms) = report.by_symbol {
         let sym_refs: Vec<(&str, &SymbolSummary)> =
             syms.iter().map(|s| (report.path.as_str(), s)).collect();
@@ -576,6 +654,20 @@ pub fn render_batch_html(reports: &[AuditReport], skipped_non_elf: usize, top_n:
         violations_truncated,
         top_n,
     );
+
+    if reports.iter().any(|r| r.feature_samples.is_some()) {
+        let show_bytes = reports.iter().any(|r| r.show_bytes);
+        let all_samples: Vec<(&str, &FeatureSample)> = reports
+            .iter()
+            .flat_map(|r| {
+                r.feature_samples.iter().flat_map(move |m| {
+                    m.values()
+                        .flat_map(move |v| v.iter().map(move |s| (r.path.as_str(), s)))
+                })
+            })
+            .collect();
+        write_samples_table(&mut out, &all_samples, true, show_bytes);
+    }
 
     if reports.iter().any(|r| r.by_symbol.is_some()) {
         let mut all_syms: Vec<(&str, &SymbolSummary)> = reports
@@ -1020,6 +1112,7 @@ mod tests {
                 mnemonic: "vfmadd",
                 section: ".text".to_string(),
                 vaddr: 0x401000,
+                file_offset: 0x1000,
                 symbol: Some(xss.to_string()),
                 symbol_offset: 0,
                 bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
@@ -1032,6 +1125,21 @@ mod tests {
                 feature_counts: BTreeMap::from([(IsaFeature::Fma3, 1)]),
                 total_non_baseline: 1,
             }]),
+            feature_samples: Some(BTreeMap::from([(
+                IsaFeature::Fma3,
+                vec![FeatureSample {
+                    member: Some("bad<img>.o".to_string()),
+                    feature: IsaFeature::Fma3,
+                    mnemonic: "vfmadd",
+                    section: ".text".to_string(),
+                    vaddr: 0x401000,
+                    file_offset: 0x1000,
+                    symbol: Some(xss.to_string()),
+                    symbol_offset: 0,
+                    bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
+                }],
+            )])),
+            show_bytes: true,
         };
 
         let html = render_html(&report, 10);
@@ -1045,6 +1153,9 @@ mod tests {
         assert!(html.contains("&lt;script&gt;alert(&#39;x&quot;&amp;&#39;)&lt;/script&gt;"));
         assert!(html.contains("badge-fail"));
         assert!(html.contains("x86-64-v3"));
+        assert!(html.contains("ISA Extension Sample Sites"));
+        assert!(html.contains("c4e271a8c2"));
+        assert!(html.contains("objdump -d --start-address=0x401000"));
         assert!(html.contains("Non-Baseline ISA Features by Symbol"));
         assert!(!html.contains('\u{2014}'));
         assert!(!html.contains('\u{2013}'));

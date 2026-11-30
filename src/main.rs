@@ -120,13 +120,15 @@ isa-audit: x86-64/AArch64/RISC-V 64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+, 
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64|riscv64]
                                            [--exclude GLOB]... [--format text|json|sarif|markdown|github|html]
-                                           [--out FILE] [--section NAME] [--by-symbol] [--top N]
+                                           [--out FILE] [--section NAME] [--by-symbol]
+                                           [--show-offsets] [--show-bytes] [--max-samples N] [--top N]
   isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64|riscv64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--fail-fast] [-q]
                                            [--format text|json|sarif|markdown|github|html] [--out FILE]
-                                           [--section NAME] [--by-symbol] [--max-findings N] [--top N]
+                                           [--section NAME] [--by-symbol] [--show-offsets] [--show-bytes]
+                                           [--max-samples N] [--max-findings N] [--top N]
   isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
                                            [--format text|json|sarif|markdown|github|html] [--out FILE]
@@ -135,7 +137,7 @@ USAGE:
                                            [--format text|json] [--section NAME] [--out FILE]
   isa-audit profiles    [--format text|json|markdown] [--out FILE]
   isa-audit explain     <FEAT|PROFILE>|--list [--format text|json] [--out FILE]
-  isa-audit completions <bash|zsh|fish>    [--out FILE]
+  isa-audit completions <bash|zsh|fish|powershell> [--out FILE]
   isa-audit man         [--out FILE]
 
 PROFILES (x86-64):
@@ -190,6 +192,9 @@ OPTIONS:
       --allow-symbol <GLOB[=FEAT,...]>            Exempt matching symbols from violations (repeatable)
       --ignore-ifunc                              Suppress violations inside STT_GNU_IFUNC symbols
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
+      --show-offsets                              Record sample section, vaddr, file offset, and symbol per detected extension
+      --show-bytes                                Include lowercase hex instruction bytes in sample sites (implies --show-offsets)
+      --max-samples <N>                           Maximum sample sites per detected ISA feature (default: 5)
       --top <N>                                   Maximum findings/symbols shown in text/markdown (default: 25)
   -h, --help                                      Show this help message
 "
@@ -215,6 +220,9 @@ OPTIONS:
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
+      --show-offsets                              Record sample section, vaddr, file offset, and symbol per detected extension
+      --show-bytes                                Include lowercase hex instruction bytes in sample sites (implies --show-offsets)
+      --max-samples <N>                           Maximum sample sites per detected ISA feature (default: 5)
       --max-findings <N>                          Maximum detailed findings retained (default: 50)
       --top <N>                                   Maximum findings/symbols shown in text/markdown (default: 25)
   -h, --help                                      Show this help message
@@ -287,7 +295,7 @@ OPTIONS:
         HelpTopic::Completions => {
             "\
 USAGE:
-  isa-audit completions [OPTIONS] <bash|zsh|fish>
+  isa-audit completions [OPTIONS] <bash|zsh|fish|powershell>
 
 OPTIONS:
   -o, --out <FILE>                         Write completion script to FILE instead of stdout
@@ -430,6 +438,9 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut cli_max_findings: Option<usize> = None;
     let mut top_n: usize = 25;
     let mut by_symbol = false;
+    let mut show_offsets = false;
+    let mut show_bytes = false;
+    let mut max_samples: usize = 5;
     let mut recursive = false;
     let mut quiet = false;
     let mut end_of_opts = false;
@@ -551,6 +562,25 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
                 reject_inline_value(flag, inline)?;
                 by_symbol = true;
             }
+            "--show-offsets" => {
+                reject_inline_value(flag, inline)?;
+                show_offsets = true;
+            }
+            "--show-bytes" => {
+                reject_inline_value(flag, inline)?;
+                show_bytes = true;
+                show_offsets = true;
+            }
+            "--max-samples" => {
+                let v = take_value(rest, &mut i, "--max-samples", inline)?;
+                let parsed = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --max-samples '{v}'"))?;
+                if parsed == 0 {
+                    return Err("invalid --max-samples '0' (must be >= 1)".to_string());
+                }
+                max_samples = parsed;
+            }
             _ => {
                 return Err(format!("unknown flag '{raw_arg}'"));
             }
@@ -649,6 +679,9 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         ignore_ifunc,
         expected_arch,
         arch_filter: cli_arch_filter,
+        show_offsets,
+        show_bytes,
+        max_samples,
     };
 
     let audit_args = AuditArgs {
@@ -1637,6 +1670,9 @@ mod tests {
                     ignore_ifunc: false,
                     expected_arch: None,
                     arch_filter: None,
+                    show_offsets: false,
+                    show_bytes: false,
+                    max_samples: 5,
                 },
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("report.txt")),
@@ -1652,6 +1688,21 @@ mod tests {
         assert!(parse_args(&sv(&["scan", "--allow=avx", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--fail-fast", "a.elf"])).is_err());
         assert!(parse_args(&sv(&["scan", "--recursive=true", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--max-samples=0", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--show-offsets=true", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--show-bytes=true", "a.elf"])).is_err());
+        assert!(matches!(
+            parse_args(&sv(&["scan", "--show-bytes", "--max-samples=3", "a.elf"])).unwrap(),
+            Command::Scan(AuditArgs {
+                opts: AuditOptions {
+                    show_offsets: true,
+                    show_bytes: true,
+                    max_samples: 3,
+                    ..
+                },
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -1696,6 +1747,9 @@ mod tests {
                     ignore_ifunc: true,
                     expected_arch: Some(TargetArch::X86_64),
                     arch_filter: None,
+                    show_offsets: false,
+                    show_bytes: false,
+                    max_samples: 5,
                 },
                 format: ReportFormat::Sarif,
                 out: None,
@@ -1837,6 +1891,13 @@ mod tests {
             Command::Completions {
                 shell: Shell::Zsh,
                 out: Some(PathBuf::from("_isa-audit")),
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["completions", "powershell"])).unwrap(),
+            Command::Completions {
+                shell: Shell::PowerShell,
+                out: None,
             }
         );
         assert_eq!(

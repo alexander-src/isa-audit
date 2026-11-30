@@ -777,6 +777,8 @@ mod tests {
             violations_truncated: false,
             findings: Vec::new(),
             by_symbol,
+            feature_samples: None,
+            show_bytes: false,
         }
     }
 

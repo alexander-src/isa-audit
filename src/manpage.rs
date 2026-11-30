@@ -109,7 +109,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B completions");
     let _ = writeln!(
         out,
-        "[\\fIOPTIONS\\fR] \\fBbash\\fR|\\fBzsh\\fR|\\fBfish\\fR"
+        "[\\fIOPTIONS\\fR] \\fBbash\\fR|\\fBzsh\\fR|\\fBfish\\fR|\\fBpowershell\\fR"
     );
     let _ = writeln!(out, ".br");
     let _ = writeln!(out, ".B isa\\-audit");
@@ -187,7 +187,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B completions");
     let _ = writeln!(
         out,
-        "Generate a shell tab\\-completion script for \\fBbash\\fR, \\fBzsh\\fR, or \\fBfish\\fR."
+        "Generate a shell tab\\-completion script for \\fBbash\\fR, \\fBzsh\\fR, \\fBfish\\fR, or \\fBpowershell\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -337,6 +337,27 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Group non\\-baseline ISA features by function symbol in \\fBscan\\fR and \\fBcheck\\fR (single\\-file and batch), or attribute added and removed features to ELF symbols in \\fBdiff\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-show\\-offsets");
+    let _ = writeln!(
+        out,
+        "Record sample instruction sites (section, virtual address, file offset, symbol, and raw hex bytes in JSON/SARIF) for each detected non\\-baseline ISA extension in \\fBscan\\fR and \\fBcheck\\fR, with zero overhead when disabled."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-show\\-bytes");
+    let _ = writeln!(
+        out,
+        "Include lowercase hexadecimal instruction bytes alongside sample offsets in \\fBtext\\fR, \\fBmarkdown\\fR, and \\fBhtml\\fR reports (implies \\fB\\-\\-show\\-offsets\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-max\\-samples \" N\"");
+    let _ = writeln!(
+        out,
+        "Maximum number of sample instruction sites retained per detected ISA extension when \\fB\\-\\-show\\-offsets\\fR or \\fB\\-\\-show\\-bytes\\fR is enabled (default: 5; must be >= 1)."
     );
 
     let _ = writeln!(out, ".TP");
@@ -685,6 +706,10 @@ mod tests {
             "\\-\\-ignore\\-ifunc",
             "\\-\\-ignore",
             "\\-\\-by\\-symbol",
+            "\\-\\-show\\-offsets",
+            "\\-\\-show\\-bytes",
+            "\\-\\-max\\-samples",
+            "powershell",
             "\\-\\-recursive",
             "\\-\\-exclude",
             "\\-\\-fail\\-fast",

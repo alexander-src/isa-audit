@@ -159,6 +159,20 @@ pub struct AuditOptions {
     /// Optional explicit architecture selector (e.g. `--arch x86-64`), used to select a single
     /// slice from Universal/Fat Mach-O binaries or assert target architecture.
     pub arch_filter: Option<TargetArch>,
+    /// When true, collect sample instruction sites (`section`, `vaddr`, `file_offset`, `symbol`, `bytes`)
+    /// for each detected non-baseline ISA feature.
+    pub show_offsets: bool,
+    /// When true, show raw lowercase hex instruction bytes alongside sample offsets (implies `show_offsets`).
+    pub show_bytes: bool,
+    /// Maximum number of sample instruction sites retained per non-baseline ISA feature (default: 5).
+    pub max_samples: usize,
+}
+
+impl AuditOptions {
+    /// Returns true when per-feature sample site collection is enabled.
+    pub const fn collect_samples(&self) -> bool {
+        (self.show_offsets || self.show_bytes) && self.max_samples > 0
+    }
 }
 
 impl Default for AuditOptions {
@@ -172,11 +186,15 @@ impl Default for AuditOptions {
             ignore_ifunc: false,
             expected_arch: None,
             arch_filter: None,
+            show_offsets: false,
+            show_bytes: false,
+            max_samples: 5,
         }
     }
 }
 
-/// A single instruction finding attributed to optional archive member, section, virtual address, and optional symbol.
+/// A single instruction finding attributed to optional archive member, section, virtual address,
+/// file offset, and optional symbol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub member: Option<String>,
@@ -184,6 +202,22 @@ pub struct Finding {
     pub mnemonic: &'static str,
     pub section: String,
     pub vaddr: u64,
+    pub file_offset: u64,
+    pub symbol: Option<String>,
+    pub symbol_offset: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// A concrete sample instruction site recorded for a detected non-baseline ISA feature
+/// when `--show-offsets` or `--show-bytes` is enabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureSample {
+    pub member: Option<String>,
+    pub feature: IsaFeature,
+    pub mnemonic: &'static str,
+    pub section: String,
+    pub vaddr: u64,
+    pub file_offset: u64,
     pub symbol: Option<String>,
     pub symbol_offset: u64,
     pub bytes: Vec<u8>,
@@ -210,7 +244,7 @@ pub struct SymbolSummary {
     pub total_non_baseline: u64,
 }
 
-/// Complete result of auditing an x86-64 or AArch64 ELF64 binary or Unix `.a` static archive.
+/// Complete result of auditing an x86-64, AArch64, or RISC-V 64 binary or Unix `.a` static archive.
 #[derive(Debug, Clone)]
 pub struct AuditReport {
     pub path: String,
@@ -228,6 +262,8 @@ pub struct AuditReport {
     pub violations_truncated: bool,
     pub findings: Vec<Finding>,
     pub by_symbol: Option<Vec<SymbolSummary>>,
+    pub feature_samples: Option<BTreeMap<IsaFeature, Vec<FeatureSample>>>,
+    pub show_bytes: bool,
 }
 
 impl AuditReport {
@@ -256,6 +292,7 @@ struct ScanAccumulator {
     suppressed_violations: u64,
     findings: Vec<Finding>,
     symbol_features: BTreeMap<SymbolKey, BTreeMap<IsaFeature, u64>>,
+    feature_samples: BTreeMap<IsaFeature, Vec<FeatureSample>>,
 }
 
 impl ScanAccumulator {
@@ -270,6 +307,7 @@ impl ScanAccumulator {
             suppressed_violations: 0,
             findings: Vec::new(),
             symbol_features: BTreeMap::new(),
+            feature_samples: BTreeMap::new(),
         }
     }
 
@@ -351,6 +389,11 @@ pub fn audit_binary(
     let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
     let min_profile = infer_min_profile_for_arch(elf.arch, &observed);
     let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
+    let feature_samples = if opts.collect_samples() {
+        Some(acc.feature_samples)
+    } else {
+        None
+    };
 
     AuditReport {
         path: path.into(),
@@ -368,6 +411,8 @@ pub fn audit_binary(
         violations_truncated,
         findings: acc.findings,
         by_symbol,
+        feature_samples,
+        show_bytes: opts.show_bytes,
     }
 }
 
@@ -451,6 +496,11 @@ pub fn audit_archive(
     let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
     let min_profile = infer_min_profile_for_arch(resolved_arch, &observed);
     let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
+    let feature_samples = if opts.collect_samples() {
+        Some(acc.feature_samples)
+    } else {
+        None
+    };
 
     Ok(AuditReport {
         path: path_str,
@@ -468,6 +518,8 @@ pub fn audit_archive(
         violations_truncated,
         findings: acc.findings,
         by_symbol,
+        feature_samples,
+        show_bytes: opts.show_bytes,
     })
 }
 
@@ -533,6 +585,20 @@ pub fn audit_input_multi(
                         err
                     }
                 })?;
+            if slice.offset > 0 && !is_archive(slice.bytes) {
+                for rep in &mut slice_reports {
+                    for f in &mut rep.findings {
+                        f.file_offset = f.file_offset.saturating_add(slice.offset);
+                    }
+                    if let Some(ref mut map) = rep.feature_samples {
+                        for samples in map.values_mut() {
+                            for s in samples {
+                                s.file_offset = s.file_offset.saturating_add(slice.offset);
+                            }
+                        }
+                    }
+                }
+            }
             reports.append(&mut slice_reports);
         }
         return Ok(reports);
@@ -777,6 +843,7 @@ struct ChunkScanResult {
     total_violations: u64,
     suppressed_violations: u64,
     findings: Vec<Finding>,
+    samples: Vec<FeatureSample>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -792,6 +859,8 @@ fn scan_boundary_slice(
     compiled_rules: &[(&str, u128)],
     has_suppression: bool,
     finding_budget: usize,
+    sample_budgets: &[usize; IsaFeature::COUNT],
+    mut sample_remaining_mask: u128,
 ) -> ChunkScanResult {
     let mut sec_insns = 0u64;
     let mut sec_invalid = 0u64;
@@ -800,6 +869,8 @@ fn scan_boundary_slice(
     let mut total_violations = 0u64;
     let mut suppressed_violations = 0u64;
     let mut findings: Vec<Finding> = Vec::new();
+    let mut samples: Vec<FeatureSample> = Vec::new();
+    let mut local_sample_counts = [0usize; IsaFeature::COUNT];
 
     let mut sym_cache: (u64, u64, Option<usize>, u128) = (0, 0, None, 0);
     let start_vaddr = sec
@@ -827,6 +898,7 @@ fn scan_boundary_slice(
         compiled_rules: &[(&str, u128)],
         has_suppression: bool,
         finding_budget: usize,
+        sample_budgets: &[usize; IsaFeature::COUNT],
         pos: usize,
         step: usize,
         range_end: usize,
@@ -835,6 +907,7 @@ fn scan_boundary_slice(
         feat_bit: u128,
         track_sym: bool,
         is_forbidden: bool,
+        need_sample: bool,
         sym_cache: &mut (u64, u64, Option<usize>, u128),
         sym_cursor: &mut usize,
         hot_sym: &mut Option<(Option<usize>, [u64; IsaFeature::COUNT])>,
@@ -842,9 +915,13 @@ fn scan_boundary_slice(
         total_violations: &mut u64,
         suppressed_violations: &mut u64,
         findings: &mut Vec<Finding>,
+        samples: &mut Vec<FeatureSample>,
+        local_sample_counts: &mut [usize; IsaFeature::COUNT],
+        sample_remaining_mask: &mut u128,
     ) {
-        let need_resolve =
-            track_sym || (is_forbidden && (has_suppression || findings.len() < finding_budget));
+        let need_resolve = track_sym
+            || need_sample
+            || (is_forbidden && (has_suppression || findings.len() < finding_budget));
         if !need_resolve {
             *total_violations += 1;
             return;
@@ -893,6 +970,34 @@ fn scan_boundary_slice(
             }
         }
 
+        let file_offset = sec.offset.saturating_add(pos as u64);
+        let end = (pos + step).min(range_end);
+
+        if need_sample {
+            let (symbol, symbol_offset) = match sym_idx {
+                Some(idx) => {
+                    let sym = &elf.symbols[idx];
+                    (Some(sym.name.clone()), vaddr - sym.addr)
+                }
+                None => (None, 0),
+            };
+            samples.push(FeatureSample {
+                member: member.map(str::to_string),
+                feature: insn.feature,
+                mnemonic: insn.mnemonic,
+                section: sec.name.clone(),
+                vaddr,
+                file_offset,
+                symbol,
+                symbol_offset,
+                bytes: sec.bytes[pos..end].to_vec(),
+            });
+            local_sample_counts[feat_idx] += 1;
+            if local_sample_counts[feat_idx] >= sample_budgets[feat_idx] {
+                *sample_remaining_mask &= !feat_bit;
+            }
+        }
+
         if is_forbidden {
             if has_suppression && (suppressed_mask & feat_bit) != 0 {
                 *suppressed_violations += 1;
@@ -906,13 +1011,13 @@ fn scan_boundary_slice(
                         }
                         None => (None, 0),
                     };
-                    let end = (pos + step).min(range_end);
                     findings.push(Finding {
                         member: member.map(str::to_string),
                         feature: insn.feature,
                         mnemonic: insn.mnemonic,
                         section: sec.name.clone(),
                         vaddr,
+                        file_offset,
                         symbol,
                         symbol_offset,
                         bytes: sec.bytes[pos..end].to_vec(),
@@ -951,7 +1056,8 @@ fn scan_boundary_slice(
                                 local_counts[feat_idx] += 1;
                                 let feat_bit = 1u128 << feat_idx;
                                 let is_forbidden = (forbidden_mask & feat_bit) != 0;
-                                if track_by_symbol || is_forbidden {
+                                let need_sample = (sample_remaining_mask & feat_bit) != 0;
+                                if track_by_symbol || is_forbidden || need_sample {
                                     record_special(
                                         member,
                                         elf,
@@ -962,6 +1068,7 @@ fn scan_boundary_slice(
                                         compiled_rules,
                                         has_suppression,
                                         finding_budget,
+                                        sample_budgets,
                                         pos,
                                         step,
                                         range_end,
@@ -970,6 +1077,7 @@ fn scan_boundary_slice(
                                         feat_bit,
                                         track_by_symbol,
                                         is_forbidden,
+                                        need_sample,
                                         &mut sym_cache,
                                         &mut sym_cursor,
                                         &mut hot_sym,
@@ -977,6 +1085,9 @@ fn scan_boundary_slice(
                                         &mut total_violations,
                                         &mut suppressed_violations,
                                         &mut findings,
+                                        &mut samples,
+                                        &mut local_sample_counts,
+                                        &mut sample_remaining_mask,
                                     );
                                 }
                             }
@@ -998,8 +1109,9 @@ fn scan_boundary_slice(
                         let track_sym = track_by_symbol && feat_idx != baseline_idx;
                         let feat_bit = 1u128 << feat_idx;
                         let is_forbidden = (forbidden_mask & feat_bit) != 0;
+                        let need_sample = (sample_remaining_mask & feat_bit) != 0;
 
-                        if track_sym || is_forbidden {
+                        if track_sym || is_forbidden || need_sample {
                             record_special(
                                 member,
                                 elf,
@@ -1010,6 +1122,7 @@ fn scan_boundary_slice(
                                 compiled_rules,
                                 has_suppression,
                                 finding_budget,
+                                sample_budgets,
                                 pos,
                                 step,
                                 range_end,
@@ -1018,6 +1131,7 @@ fn scan_boundary_slice(
                                 feat_bit,
                                 track_sym,
                                 is_forbidden,
+                                need_sample,
                                 &mut sym_cache,
                                 &mut sym_cursor,
                                 &mut hot_sym,
@@ -1025,6 +1139,9 @@ fn scan_boundary_slice(
                                 &mut total_violations,
                                 &mut suppressed_violations,
                                 &mut findings,
+                                &mut samples,
+                                &mut local_sample_counts,
+                                &mut sample_remaining_mask,
                             );
                         }
                     }
@@ -1059,7 +1176,8 @@ fn scan_boundary_slice(
                             local_counts[feat_idx] += 1;
                             let feat_bit = 1u128 << feat_idx;
                             let is_forbidden = (forbidden_mask & feat_bit) != 0;
-                            if track_by_symbol || is_forbidden {
+                            let need_sample = (sample_remaining_mask & feat_bit) != 0;
+                            if track_by_symbol || is_forbidden || need_sample {
                                 record_special(
                                     member,
                                     elf,
@@ -1070,6 +1188,7 @@ fn scan_boundary_slice(
                                     compiled_rules,
                                     has_suppression,
                                     finding_budget,
+                                    sample_budgets,
                                     pos,
                                     4,
                                     range_end,
@@ -1078,6 +1197,7 @@ fn scan_boundary_slice(
                                     feat_bit,
                                     track_by_symbol,
                                     is_forbidden,
+                                    need_sample,
                                     &mut sym_cache,
                                     &mut sym_cursor,
                                     &mut hot_sym,
@@ -1085,6 +1205,9 @@ fn scan_boundary_slice(
                                     &mut total_violations,
                                     &mut suppressed_violations,
                                     &mut findings,
+                                    &mut samples,
+                                    &mut local_sample_counts,
+                                    &mut sample_remaining_mask,
                                 );
                             }
                         }
@@ -1100,7 +1223,8 @@ fn scan_boundary_slice(
                         let track_sym = track_by_symbol && feat_idx != baseline_idx;
                         let feat_bit = 1u128 << feat_idx;
                         let is_forbidden = (forbidden_mask & feat_bit) != 0;
-                        if track_sym || is_forbidden {
+                        let need_sample = (sample_remaining_mask & feat_bit) != 0;
+                        if track_sym || is_forbidden || need_sample {
                             record_special(
                                 member,
                                 elf,
@@ -1111,6 +1235,7 @@ fn scan_boundary_slice(
                                 compiled_rules,
                                 has_suppression,
                                 finding_budget,
+                                sample_budgets,
                                 pos,
                                 4,
                                 range_end,
@@ -1119,6 +1244,7 @@ fn scan_boundary_slice(
                                 feat_bit,
                                 track_sym,
                                 is_forbidden,
+                                need_sample,
                                 &mut sym_cache,
                                 &mut sym_cursor,
                                 &mut hot_sym,
@@ -1126,6 +1252,9 @@ fn scan_boundary_slice(
                                 &mut total_violations,
                                 &mut suppressed_violations,
                                 &mut findings,
+                                &mut samples,
+                                &mut local_sample_counts,
+                                &mut sample_remaining_mask,
                             );
                         }
                         pos += 4;
@@ -1177,7 +1306,8 @@ fn scan_boundary_slice(
                                 local_counts[feat_idx] += 1;
                                 let feat_bit = 1u128 << feat_idx;
                                 let is_forbidden = (forbidden_mask & feat_bit) != 0;
-                                if track_by_symbol || is_forbidden {
+                                let need_sample = (sample_remaining_mask & feat_bit) != 0;
+                                if track_by_symbol || is_forbidden || need_sample {
                                     record_special(
                                         member,
                                         elf,
@@ -1188,6 +1318,7 @@ fn scan_boundary_slice(
                                         compiled_rules,
                                         has_suppression,
                                         finding_budget,
+                                        sample_budgets,
                                         pos,
                                         step,
                                         range_end,
@@ -1196,6 +1327,7 @@ fn scan_boundary_slice(
                                         feat_bit,
                                         track_by_symbol,
                                         is_forbidden,
+                                        need_sample,
                                         &mut sym_cache,
                                         &mut sym_cursor,
                                         &mut hot_sym,
@@ -1203,6 +1335,9 @@ fn scan_boundary_slice(
                                         &mut total_violations,
                                         &mut suppressed_violations,
                                         &mut findings,
+                                        &mut samples,
+                                        &mut local_sample_counts,
+                                        &mut sample_remaining_mask,
                                     );
                                 }
                             }
@@ -1224,7 +1359,8 @@ fn scan_boundary_slice(
                         let track_sym = track_by_symbol && feat_idx != baseline_idx;
                         let feat_bit = 1u128 << feat_idx;
                         let is_forbidden = (forbidden_mask & feat_bit) != 0;
-                        if track_sym || is_forbidden {
+                        let need_sample = (sample_remaining_mask & feat_bit) != 0;
+                        if track_sym || is_forbidden || need_sample {
                             record_special(
                                 member,
                                 elf,
@@ -1235,6 +1371,7 @@ fn scan_boundary_slice(
                                 compiled_rules,
                                 has_suppression,
                                 finding_budget,
+                                sample_budgets,
                                 pos,
                                 step,
                                 range_end,
@@ -1243,6 +1380,7 @@ fn scan_boundary_slice(
                                 feat_bit,
                                 track_sym,
                                 is_forbidden,
+                                need_sample,
                                 &mut sym_cache,
                                 &mut sym_cursor,
                                 &mut hot_sym,
@@ -1250,6 +1388,9 @@ fn scan_boundary_slice(
                                 &mut total_violations,
                                 &mut suppressed_violations,
                                 &mut findings,
+                                &mut samples,
+                                &mut local_sample_counts,
+                                &mut sample_remaining_mask,
                             );
                         }
                     }
@@ -1278,6 +1419,7 @@ fn scan_boundary_slice(
         total_violations,
         suppressed_violations,
         findings,
+        samples,
     }
 }
 
@@ -1358,6 +1500,25 @@ fn scan_section(
     }
 
     let remaining_budget = opts.max_findings.saturating_sub(acc.findings.len());
+    let collect_samples = opts.collect_samples();
+    let mut sample_budgets = [0usize; IsaFeature::COUNT];
+    let mut sample_remaining_mask = 0u128;
+    if collect_samples {
+        let baseline_idx = elf.arch.baseline_feature().index();
+        for (idx, &feat) in IsaFeature::ALL.iter().enumerate() {
+            if idx == baseline_idx || feat.arch() != elf.arch {
+                continue;
+            }
+            let have = acc.feature_samples.get(&feat).map_or(0, Vec::len);
+            let rem = opts.max_samples.saturating_sub(have);
+            if rem > 0 {
+                sample_budgets[idx] = rem;
+                sample_remaining_mask |= 1u128 << idx;
+            }
+        }
+    }
+    let sample_budgets_ref = &sample_budgets;
+
     let parallel_threads = if sec.bytes.len() >= PARALLEL_MIN_BYTES && boundaries.len() >= 16 {
         std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1391,6 +1552,8 @@ fn scan_section(
                         compiled_rules,
                         has_suppression,
                         remaining_budget,
+                        sample_budgets_ref,
+                        sample_remaining_mask,
                     )
                 }));
             }
@@ -1412,6 +1575,8 @@ fn scan_section(
             compiled_rules,
             has_suppression,
             remaining_budget,
+            sample_budgets_ref,
+            sample_remaining_mask,
         )]
     };
 
@@ -1429,6 +1594,15 @@ fn scan_section(
         let space = opts.max_findings.saturating_sub(acc.findings.len());
         if space > 0 {
             acc.findings.extend(res.findings.into_iter().take(space));
+        }
+
+        if collect_samples {
+            for sample in res.samples {
+                let list = acc.feature_samples.entry(sample.feature).or_default();
+                if list.len() < opts.max_samples {
+                    list.push(sample);
+                }
+            }
         }
 
         for (idx, &count) in res.local_counts.iter().enumerate() {
@@ -1892,6 +2066,7 @@ mod tests {
         all_bounds.sort_unstable();
         all_bounds.dedup();
 
+        let zero_budgets = [0usize; IsaFeature::COUNT];
         let seq = scan_boundary_slice(
             None,
             &elf,
@@ -1904,6 +2079,8 @@ mod tests {
             &[],
             false,
             opts.max_findings,
+            &zero_budgets,
+            0,
         );
 
         let spans = partition_boundaries(&all_bounds, 4);
@@ -1926,6 +2103,8 @@ mod tests {
                 &[],
                 false,
                 opts.max_findings,
+                &zero_budgets,
+                0,
             );
             merged_insns += chunk.insns;
             merged_viols += chunk.total_violations;
