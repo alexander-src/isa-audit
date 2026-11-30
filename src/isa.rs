@@ -18,11 +18,33 @@ impl TargetArch {
         }
     }
 
+    /// Short slice identifier used when labeling Universal/Fat binary slices (`"x86_64"` or `"arm64"`).
+    pub const fn slice_label(self) -> &'static str {
+        match self {
+            TargetArch::X86_64 => "x86_64",
+            TargetArch::AArch64 => "arm64",
+        }
+    }
+
     /// Returns the baseline ISA feature for this architecture.
     pub const fn baseline_feature(self) -> IsaFeature {
         match self {
             TargetArch::X86_64 => IsaFeature::Baseline,
             TargetArch::AArch64 => IsaFeature::Armv8Base,
+        }
+    }
+}
+
+impl FromStr for TargetArch {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "x86-64" | "x86_64" | "amd64" | "x64" => Ok(TargetArch::X86_64),
+            "aarch64" | "arm64" => Ok(TargetArch::AArch64),
+            other => Err(format!(
+                "unsupported architecture '{other}' (expected x86-64 or aarch64)"
+            )),
         }
     }
 }

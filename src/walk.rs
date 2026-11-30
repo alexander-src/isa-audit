@@ -3,6 +3,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::archive::{ARCHIVE_MAGIC, THIN_ARCHIVE_MAGIC};
+use crate::macho::{sniff_macho_or_fat_file, CPU_TYPE_ARM64, CPU_TYPE_X86_64, MH_MAGIC_64};
 
 const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 const ELFCLASS64: u8 = 2;
@@ -176,8 +177,13 @@ fn normalized_rel_path(root: &Path, path: &Path) -> String {
     normalize_glob_str(&rel.to_string_lossy())
 }
 
-/// Returns true if `header` begins with a little-endian x86-64 or AArch64 ELF64 header
-/// or a Unix static/thin archive header (`!<arch>\n` / `!<thin>\n`).
+/// Returns true if `header` begins with a little-endian x86-64 or AArch64 ELF64 header,
+/// a little-endian x86-64 or ARM64 64-bit Mach-O header, or a Unix static/thin archive
+/// header (`!<arch>\n` / `!<thin>\n`).
+///
+/// Note: Mach-O Universal/Fat binaries (`0xCAFEBABE` / `0xCAFEBABF`) require inspecting the
+/// `fat_arch` table and slice magics to disambiguate from Java `.class` files and are
+/// validated by `sniff_file`.
 pub fn is_auditable_header(header: &[u8]) -> bool {
     if header.starts_with(ARCHIVE_MAGIC) || header.starts_with(THIN_ARCHIVE_MAGIC) {
         return true;
@@ -190,10 +196,18 @@ pub fn is_auditable_header(header: &[u8]) -> bool {
         let e_machine = u16::from_le_bytes([header[18], header[19]]);
         return matches!(e_machine, EM_X86_64 | EM_AARCH64);
     }
+    if header.len() >= 8 {
+        let magic_le = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        if magic_le == MH_MAGIC_64 {
+            let cputype = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+            return matches!(cputype, CPU_TYPE_X86_64 | CPU_TYPE_ARM64);
+        }
+    }
     false
 }
 
-/// Sniffs up to the first 20 bytes of `path` to determine if it is an auditable target.
+/// Sniffs `path` to determine if it is an auditable ELF64, 64-bit Mach-O, validated
+/// Universal/Fat Mach-O binary, or Unix `.a` archive (skipping Java `.class` files).
 pub fn sniff_file(path: &Path) -> std::io::Result<bool> {
     let mut file = File::open(path)?;
     let mut buf = [0u8; SNIFF_BYTES];
@@ -205,7 +219,10 @@ pub fn sniff_file(path: &Path) -> std::io::Result<bool> {
         }
         filled += n;
     }
-    Ok(is_auditable_header(&buf[..filled]))
+    if is_auditable_header(&buf[..filled]) {
+        return Ok(true);
+    }
+    sniff_macho_or_fat_file(&mut file, &buf[..filled])
 }
 
 /// Expands explicit file and directory paths into a deterministic list of auditable targets.

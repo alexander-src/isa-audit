@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::analyzer::{audit_path, AuditOptions, AuditReport};
+use crate::analyzer::{audit_path_multi, AuditOptions, AuditReport};
 use crate::isa::{IsaFeature, TargetArch};
 use crate::walk::{discover_targets, DiscoverOptions};
 
@@ -28,8 +28,10 @@ pub struct SymbolFeatureAttribution {
 pub struct DiffOptions {
     /// Non-baseline ISA features excluded from regression failure.
     pub ignore_features: BTreeSet<IsaFeature>,
-    /// When true, attribute added and removed ISA features to specific ELF symbols.
+    /// When true, attribute added and removed ISA features to specific ELF/Mach-O symbols.
     pub by_symbol: bool,
+    /// Optional explicit architecture selector (e.g. `--arch x86-64`) for Universal/Fat binaries.
+    pub arch_filter: Option<TargetArch>,
 }
 
 /// Comparison of ISA extension usage between a baseline (`before`) and updated (`after`) binary.
@@ -253,7 +255,75 @@ fn rel_path_key(root: &Path, path: &Path) -> String {
     s
 }
 
-/// Discovers and diffs matching x86-64/AArch64 ELF64 binaries and `.a` archives across two directories.
+/// Diffs two multi-slice audit report lists (such as Universal/Fat Mach-O binaries) by matching
+/// slices by architecture into a `DirDiffReport`.
+pub fn diff_report_slices(
+    before_label: &str,
+    after_label: &str,
+    before_reports: &[AuditReport],
+    after_reports: &[AuditReport],
+    diff_opts: &DiffOptions,
+) -> Result<DirDiffReport, String> {
+    let mut before_by_arch: BTreeMap<TargetArch, &AuditReport> = BTreeMap::new();
+    for r in before_reports {
+        before_by_arch.insert(r.arch, r);
+    }
+    let mut after_by_arch: BTreeMap<TargetArch, &AuditReport> = BTreeMap::new();
+    for r in after_reports {
+        after_by_arch.insert(r.arch, r);
+    }
+
+    let mut matched = Vec::new();
+    let mut added_files = Vec::new();
+    let mut removed_files = Vec::new();
+    let mut observed_arches: BTreeSet<TargetArch> = BTreeSet::new();
+
+    for (&arch, before_rep) in &before_by_arch {
+        let label = format!("({})", arch.slice_label());
+        if let Some(after_rep) = after_by_arch.get(&arch) {
+            observed_arches.insert(arch);
+            let diff = diff_reports_with_options(before_rep, after_rep, diff_opts);
+            matched.push(DirDiffEntry {
+                rel_path: label,
+                diff,
+            });
+        } else {
+            removed_files.push(label);
+        }
+    }
+    for &arch in after_by_arch.keys() {
+        if !before_by_arch.contains_key(&arch) {
+            added_files.push(format!("({})", arch.slice_label()));
+        }
+    }
+
+    if !observed_arches.is_empty() {
+        for &feat in &diff_opts.ignore_features {
+            if !observed_arches.contains(&feat.arch()) {
+                let arches: Vec<&str> = observed_arches.iter().map(|a| a.as_str()).collect();
+                return Err(format!(
+                    "architecture mismatch in --ignore: feature '{}' belongs to {}, but matched slices are {}",
+                    feat.id(),
+                    feat.arch(),
+                    arches.join(", ")
+                ));
+            }
+        }
+    }
+
+    Ok(DirDiffReport {
+        before_dir: before_label.to_string(),
+        after_dir: after_label.to_string(),
+        matched,
+        added_files,
+        removed_files,
+        skipped_non_elf: 0,
+        excluded: 0,
+    })
+}
+
+/// Discovers and diffs matching x86-64/AArch64 ELF64, 64-bit Mach-O, Universal/Fat binaries,
+/// and `.a` archives across two directories.
 pub fn diff_directories(
     before_dir: &Path,
     after_dir: &Path,
@@ -279,17 +349,18 @@ pub fn diff_directories(
     if before_map.is_empty() && after_map.is_empty() {
         if excluded > 0 {
             return Err(format!(
-                "no x86-64/AArch64 ELF64 binaries or .a archives found in either directory (skipped {skipped_non_elf} non-ELF file(s), excluded {excluded} by pattern)"
+                "no auditable ELF64/Mach-O binaries or .a archives found in either directory (skipped {skipped_non_elf} non-matching file(s), excluded {excluded} by pattern)"
             ));
         }
         return Err(format!(
-            "no x86-64/AArch64 ELF64 binaries or .a archives found in either directory (skipped {skipped_non_elf} non-ELF file(s))"
+            "no auditable ELF64/Mach-O binaries or .a archives found in either directory (skipped {skipped_non_elf} non-matching file(s))"
         ));
     }
 
     let audit_opts = AuditOptions {
         section_filter,
         by_symbol: diff_opts.by_symbol,
+        arch_filter: diff_opts.arch_filter,
         ..AuditOptions::default()
     };
 
@@ -300,20 +371,51 @@ pub fn diff_directories(
 
     for (rel, before_path) in &before_map {
         if let Some(after_path) = after_map.get(rel) {
-            let before_rep = audit_path(before_path, &audit_opts)?;
-            let after_rep = audit_path(after_path, &audit_opts)?;
-            if before_rep.arch != after_rep.arch {
-                return Err(format!(
-                    "architecture mismatch for '{rel}': '{}' is {}, while '{}' is {}",
-                    before_rep.path, before_rep.arch, after_rep.path, after_rep.arch
-                ));
+            let before_reps = audit_path_multi(before_path, &audit_opts)?;
+            let after_reps = audit_path_multi(after_path, &audit_opts)?;
+            if before_reps.len() == 1 && after_reps.len() == 1 {
+                let before_rep = &before_reps[0];
+                let after_rep = &after_reps[0];
+                if before_rep.arch != after_rep.arch {
+                    return Err(format!(
+                        "architecture mismatch for '{rel}': '{}' is {}, while '{}' is {}",
+                        before_rep.path, before_rep.arch, after_rep.path, after_rep.arch
+                    ));
+                }
+                observed_arches.insert(before_rep.arch);
+                let diff = diff_reports_with_options(before_rep, after_rep, diff_opts);
+                matched.push(DirDiffEntry {
+                    rel_path: rel.clone(),
+                    diff,
+                });
+            } else {
+                let mut before_by_arch: BTreeMap<TargetArch, &AuditReport> = BTreeMap::new();
+                for r in &before_reps {
+                    before_by_arch.insert(r.arch, r);
+                }
+                let mut after_by_arch: BTreeMap<TargetArch, &AuditReport> = BTreeMap::new();
+                for r in &after_reps {
+                    after_by_arch.insert(r.arch, r);
+                }
+                for (&arch, before_rep) in &before_by_arch {
+                    let slice_rel = format!("{rel}({})", arch.slice_label());
+                    if let Some(after_rep) = after_by_arch.get(&arch) {
+                        observed_arches.insert(arch);
+                        let diff = diff_reports_with_options(before_rep, after_rep, diff_opts);
+                        matched.push(DirDiffEntry {
+                            rel_path: slice_rel,
+                            diff,
+                        });
+                    } else {
+                        removed_files.push(slice_rel);
+                    }
+                }
+                for &arch in after_by_arch.keys() {
+                    if !before_by_arch.contains_key(&arch) {
+                        added_files.push(format!("{rel}({})", arch.slice_label()));
+                    }
+                }
             }
-            observed_arches.insert(before_rep.arch);
-            let diff = diff_reports_with_options(&before_rep, &after_rep, diff_opts);
-            matched.push(DirDiffEntry {
-                rel_path: rel.clone(),
-                diff,
-            });
         } else {
             removed_files.push(rel.clone());
         }
@@ -410,6 +512,7 @@ mod tests {
             &DiffOptions {
                 ignore_features: BTreeSet::from([IsaFeature::Avx2]),
                 by_symbol: false,
+                ..DiffOptions::default()
             },
         );
         assert!(partial.has_regression());
@@ -426,6 +529,7 @@ mod tests {
             &DiffOptions {
                 ignore_features: BTreeSet::from([IsaFeature::Avx2, IsaFeature::Fma3]),
                 by_symbol: false,
+                ..DiffOptions::default()
             },
         );
         assert!(!clean.has_regression());
@@ -519,6 +623,7 @@ mod tests {
             &DiffOptions {
                 ignore_features: BTreeSet::new(),
                 by_symbol: true,
+                ..DiffOptions::default()
             },
         );
         assert!(diff.has_regression());

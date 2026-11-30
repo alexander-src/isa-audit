@@ -57,6 +57,7 @@ const ALL_FORMATS: &str = "text json sarif markdown github";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
 const SHELL_NAMES: &str = "bash zsh fish";
+const ARCH_NAMES: &str = "x86-64 aarch64";
 
 fn profile_ids_joined() -> String {
     TargetProfile::ALL
@@ -100,6 +101,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    local profile_formats=\"{PROFILE_FORMATS}\"");
     let _ = writeln!(out, "    local bench_formats=\"{BENCH_FORMATS}\"");
     let _ = writeln!(out, "    local shells=\"{SHELL_NAMES}\"");
+    let _ = writeln!(out, "    local arches=\"{ARCH_NAMES}\"");
     let _ = writeln!(out);
     let _ = writeln!(out, "    if [[ $COMP_CWORD -eq 1 ]]; then");
     let _ = writeln!(
@@ -114,6 +116,13 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "            COMPREPLY=( $(compgen -W \"$profiles\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        --arch)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"$arches\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -158,7 +167,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --allow-symbol --ignore-ifunc --by-symbol --top --max-findings -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude -q --quiet -f --format -o --out -s --section --forbid --target -t --allow-symbol --ignore-ifunc --by-symbol --top --max-findings -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -171,7 +180,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --max-findings --top -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --max-findings --top -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -184,7 +193,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-r --recursive --exclude --ignore --by-symbol -q --quiet -f --format -o --out -s --section --fail-on-regression -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-r --recursive --arch --exclude --ignore --by-symbol -q --quiet -f --format -o --out -s --section --fail-on-regression -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -197,7 +206,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-n --iterations -f --format -o --out -s --section -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-n --iterations --arch -f --format -o --out -s --section -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -310,6 +319,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         out,
         "                        '(-c --config)'{{-c,--config}}'[Load TOML policy config file]:file:_files' \\"
     );
+    let _ = writeln!(
+        out,
+        "                        '--arch[Select Universal/Fat architecture slice]:arch:({ARCH_NAMES})' \\"
+    );
     let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively scan directories]' \\");
     let _ = writeln!(
         out,
@@ -360,6 +373,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
         "                        '(-c --config)'{{-c,--config}}'[Load TOML policy config file]:file:_files' \\"
     );
     let _ = writeln!(out, "                        '(-t --target)'{{-t,--target}}'[Enforce built-in profile]:profile:({profiles})' \\");
+    let _ = writeln!(
+        out,
+        "                        '--arch[Select Universal/Fat architecture slice]:arch:({ARCH_NAMES})' \\"
+    );
     let _ = writeln!(out, "                        '--allow[Allow specific features on top of target]:features:({features})' \\");
     let _ = writeln!(
         out,
@@ -412,6 +429,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively diff two directories]' \\");
     let _ = writeln!(
         out,
+        "                        '--arch[Select Universal/Fat architecture slice]:arch:({ARCH_NAMES})' \\"
+    );
+    let _ = writeln!(
+        out,
         "                        '*--exclude[Exclude matching directory entries]:glob:' \\"
     );
     let _ = writeln!(
@@ -440,6 +461,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                bench)");
     let _ = writeln!(out, "                    _arguments \\");
     let _ = writeln!(out, "                        '(-n --iterations)'{{-n,--iterations}}'[Number of decode passes]:iterations:' \\");
+    let _ = writeln!(
+        out,
+        "                        '--arch[Select Universal/Fat architecture slice]:arch:({ARCH_NAMES})' \\"
+    );
     let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({BENCH_FORMATS})' \\");
     let _ = writeln!(
         out,
@@ -551,6 +576,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s c -l config -r -F -d 'Load TOML policy config file'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench' -l arch -xa '{ARCH_NAMES}' -d 'Select Universal/Fat architecture slice'"
     );
     let _ = writeln!(
         out,
@@ -667,6 +696,7 @@ mod tests {
     fn completions_include_all_subcommands_flags_formats_profiles_and_features() {
         let required_flags = [
             "--config",
+            "--arch",
             "--target",
             "--allow",
             "--forbid",
