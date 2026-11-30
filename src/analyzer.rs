@@ -16,6 +16,8 @@ pub struct AuditOptions {
     pub forbidden: BTreeSet<IsaFeature>,
     /// Maximum number of detailed offending instruction findings retained in the report.
     pub max_findings: usize,
+    /// When true, aggregate non-baseline ISA features by resolved function symbol.
+    pub by_symbol: bool,
 }
 
 impl Default for AuditOptions {
@@ -24,6 +26,7 @@ impl Default for AuditOptions {
             section_filter: None,
             forbidden: BTreeSet::new(),
             max_findings: 50,
+            by_symbol: false,
         }
     }
 }
@@ -51,6 +54,17 @@ pub struct SectionSummary {
     pub invalid_steps: u64,
 }
 
+/// Per-symbol breakdown of non-baseline ISA extensions detected during scanning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolSummary {
+    pub member: Option<String>,
+    pub symbol: String,
+    pub section: String,
+    pub min_profile: &'static str,
+    pub feature_counts: BTreeMap<IsaFeature, u64>,
+    pub total_non_baseline: u64,
+}
+
 /// Complete result of auditing an x86-64 ELF64 binary or Unix `.a` static archive.
 #[derive(Debug, Clone)]
 pub struct AuditReport {
@@ -66,6 +80,7 @@ pub struct AuditReport {
     pub total_violations: u64,
     pub violations_truncated: bool,
     pub findings: Vec<Finding>,
+    pub by_symbol: Option<Vec<SymbolSummary>>,
 }
 
 impl AuditReport {
@@ -147,50 +162,108 @@ pub fn diff_reports(before: &AuditReport, after: &AuditReport) -> DiffReport {
     }
 }
 
+type SymbolKey = (Option<String>, String, String);
+
+struct ScanAccumulator {
+    sections_scanned: Vec<SectionSummary>,
+    total_bytes_scanned: usize,
+    total_instructions: u64,
+    invalid_steps: u64,
+    feature_counts: BTreeMap<IsaFeature, u64>,
+    total_violations: u64,
+    findings: Vec<Finding>,
+    symbol_features: BTreeMap<SymbolKey, BTreeMap<IsaFeature, u64>>,
+}
+
+impl ScanAccumulator {
+    fn new() -> Self {
+        Self {
+            sections_scanned: Vec::new(),
+            total_bytes_scanned: 0,
+            total_instructions: 0,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::new(),
+            total_violations: 0,
+            findings: Vec::new(),
+            symbol_features: BTreeMap::new(),
+        }
+    }
+
+    fn finish_by_symbol(self, enabled: bool) -> (Self, Option<Vec<SymbolSummary>>) {
+        if !enabled {
+            return (self, None);
+        }
+        let mut list: Vec<SymbolSummary> = self
+            .symbol_features
+            .iter()
+            .map(|((member, section, symbol), counts)| {
+                let total_non_baseline = counts.values().sum();
+                let observed: BTreeSet<IsaFeature> = counts.keys().copied().collect();
+                let min_profile = infer_min_profile(&observed);
+                SymbolSummary {
+                    member: member.clone(),
+                    symbol: symbol.clone(),
+                    section: section.clone(),
+                    min_profile,
+                    feature_counts: counts.clone(),
+                    total_non_baseline,
+                }
+            })
+            .collect();
+
+        list.sort_by(|a, b| {
+            profile_rank(b.min_profile)
+                .cmp(&profile_rank(a.min_profile))
+                .then_with(|| b.total_non_baseline.cmp(&a.total_non_baseline))
+                .then_with(|| b.feature_counts.len().cmp(&a.feature_counts.len()))
+                .then_with(|| a.member.cmp(&b.member))
+                .then_with(|| a.symbol.cmp(&b.symbol))
+                .then_with(|| a.section.cmp(&b.section))
+        });
+
+        (self, Some(list))
+    }
+}
+
+fn profile_rank(profile: &str) -> u8 {
+    match profile {
+        "x86-64-v1" => 0,
+        "x86-64-v2" => 1,
+        "avx-no-fma" => 2,
+        "x86-64-v3" => 3,
+        "x86-64-v4" => 4,
+        _ => 5,
+    }
+}
+
 /// Runs a full ISA audit over a parsed x86-64 ELF64 binary.
 pub fn audit_binary(
     path: impl Into<String>,
     elf: &ElfBinary<'_>,
     opts: &AuditOptions,
 ) -> AuditReport {
-    let mut sections_scanned = Vec::new();
-    let mut total_bytes_scanned = 0usize;
-    let mut total_instructions = 0u64;
-    let mut invalid_steps = 0u64;
-    let mut feature_counts: BTreeMap<IsaFeature, u64> = BTreeMap::new();
-    let mut total_violations = 0u64;
-    let mut findings = Vec::new();
+    let mut acc = ScanAccumulator::new();
+    scan_elf_into(None, elf, opts, &mut acc);
 
-    scan_elf_into(
-        None,
-        elf,
-        opts,
-        &mut sections_scanned,
-        &mut total_bytes_scanned,
-        &mut total_instructions,
-        &mut invalid_steps,
-        &mut feature_counts,
-        &mut total_violations,
-        &mut findings,
-    );
-
-    let observed: BTreeSet<IsaFeature> = feature_counts.keys().copied().collect();
+    let (acc, by_symbol) = acc.finish_by_symbol(opts.by_symbol);
+    let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
     let min_profile = infer_min_profile(&observed);
-    let violations_truncated = (findings.len() as u64) < total_violations;
+    let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
 
     AuditReport {
         path: path.into(),
         members_scanned: Vec::new(),
-        sections_scanned,
-        total_bytes_scanned,
-        total_instructions,
-        invalid_steps,
-        feature_counts,
+        sections_scanned: acc.sections_scanned,
+        total_bytes_scanned: acc.total_bytes_scanned,
+        total_instructions: acc.total_instructions,
+        invalid_steps: acc.invalid_steps,
+        feature_counts: acc.feature_counts,
         min_profile,
         forbidden_policy: opts.forbidden.clone(),
-        total_violations,
+        total_violations: acc.total_violations,
         violations_truncated,
-        findings,
+        findings: acc.findings,
+        by_symbol,
     }
 }
 
@@ -225,14 +298,8 @@ pub fn audit_archive(
 ) -> Result<AuditReport, String> {
     let path_str = path.into();
     let mut members_scanned = Vec::new();
-    let mut sections_scanned = Vec::new();
     let mut available_sections = BTreeSet::new();
-    let mut total_bytes_scanned = 0usize;
-    let mut total_instructions = 0u64;
-    let mut invalid_steps = 0u64;
-    let mut feature_counts: BTreeMap<IsaFeature, u64> = BTreeMap::new();
-    let mut total_violations = 0u64;
-    let mut findings = Vec::new();
+    let mut acc = ScanAccumulator::new();
 
     for member in &archive.members {
         if !member.data.starts_with(b"\x7fELF") {
@@ -248,39 +315,30 @@ pub fn audit_archive(
             available_sections.insert(sec.name.clone());
         }
         members_scanned.push(member.name.clone());
-        scan_elf_into(
-            Some(member.name.as_str()),
-            &elf,
-            opts,
-            &mut sections_scanned,
-            &mut total_bytes_scanned,
-            &mut total_instructions,
-            &mut invalid_steps,
-            &mut feature_counts,
-            &mut total_violations,
-            &mut findings,
-        );
+        scan_elf_into(Some(member.name.as_str()), &elf, opts, &mut acc);
     }
 
-    ensure_section_filter_matched(&path_str, opts, &sections_scanned, &available_sections)?;
+    ensure_section_filter_matched(&path_str, opts, &acc.sections_scanned, &available_sections)?;
 
-    let observed: BTreeSet<IsaFeature> = feature_counts.keys().copied().collect();
+    let (acc, by_symbol) = acc.finish_by_symbol(opts.by_symbol);
+    let observed: BTreeSet<IsaFeature> = acc.feature_counts.keys().copied().collect();
     let min_profile = infer_min_profile(&observed);
-    let violations_truncated = (findings.len() as u64) < total_violations;
+    let violations_truncated = (acc.findings.len() as u64) < acc.total_violations;
 
     Ok(AuditReport {
         path: path_str,
         members_scanned,
-        sections_scanned,
-        total_bytes_scanned,
-        total_instructions,
-        invalid_steps,
-        feature_counts,
+        sections_scanned: acc.sections_scanned,
+        total_bytes_scanned: acc.total_bytes_scanned,
+        total_instructions: acc.total_instructions,
+        invalid_steps: acc.invalid_steps,
+        feature_counts: acc.feature_counts,
         min_profile,
         forbidden_policy: opts.forbidden.clone(),
-        total_violations,
+        total_violations: acc.total_violations,
         violations_truncated,
-        findings,
+        findings: acc.findings,
+        by_symbol,
     })
 }
 
@@ -330,18 +388,11 @@ pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditRe
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_elf_into(
     member: Option<&str>,
     elf: &ElfBinary<'_>,
     opts: &AuditOptions,
-    sections_scanned: &mut Vec<SectionSummary>,
-    total_bytes_scanned: &mut usize,
-    total_instructions: &mut u64,
-    invalid_steps: &mut u64,
-    feature_counts: &mut BTreeMap<IsaFeature, u64>,
-    total_violations: &mut u64,
-    findings: &mut Vec<Finding>,
+    acc: &mut ScanAccumulator,
 ) {
     for sec in &elf.exec_sections {
         if let Some(ref filter) = opts.section_filter {
@@ -349,22 +400,14 @@ fn scan_elf_into(
                 continue;
             }
         }
-        let mut summary = scan_section(
-            member,
-            elf,
-            sec,
-            opts,
-            feature_counts,
-            total_violations,
-            findings,
-        );
+        let mut summary = scan_section(member, elf, sec, opts, acc);
         if let Some(member_name) = member {
             summary.name = format!("{member_name}:{}", summary.name);
         }
-        *total_bytes_scanned += summary.size;
-        *total_instructions += summary.instructions;
-        *invalid_steps += summary.invalid_steps;
-        sections_scanned.push(summary);
+        acc.total_bytes_scanned += summary.size;
+        acc.total_instructions += summary.instructions;
+        acc.invalid_steps += summary.invalid_steps;
+        acc.sections_scanned.push(summary);
     }
 }
 
@@ -373,14 +416,12 @@ fn scan_section(
     elf: &ElfBinary<'_>,
     sec: &ExecSection<'_>,
     opts: &AuditOptions,
-    feature_counts: &mut BTreeMap<IsaFeature, u64>,
-    total_violations: &mut u64,
-    findings: &mut Vec<Finding>,
+    acc: &mut ScanAccumulator,
 ) -> SectionSummary {
     let sec_start = sec.vaddr;
     let sec_end = sec.vaddr.saturating_add(sec.bytes.len() as u64);
 
-    // Build sorted resynchronization slices using known STT_FUNC spans inside this section.
+    // Build sorted resynchronization slices using known STT_FUNC/STT_GNU_IFUNC spans inside this section.
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut func_spans: Vec<(usize, usize)> = elf
         .symbols
@@ -428,18 +469,39 @@ fn scan_section(
                 sec_invalid += 1;
             } else {
                 sec_insns += 1;
-                *feature_counts.entry(insn.feature).or_insert(0) += 1;
+                *acc.feature_counts.entry(insn.feature).or_insert(0) += 1;
 
-                if opts.forbidden.contains(&insn.feature) {
-                    *total_violations += 1;
-                    if findings.len() < opts.max_findings {
-                        let vaddr = sec.vaddr.saturating_add(pos as u64);
-                        let (symbol, symbol_offset) = match elf.resolve_symbol(sec.index, vaddr) {
+                let track_sym = opts.by_symbol && insn.feature != IsaFeature::Baseline;
+                let is_forbidden = opts.forbidden.contains(&insn.feature);
+                let record_finding = is_forbidden && acc.findings.len() < opts.max_findings;
+                if is_forbidden {
+                    acc.total_violations += 1;
+                }
+
+                if track_sym || record_finding {
+                    let vaddr = sec.vaddr.saturating_add(pos as u64);
+                    let resolved = elf.resolve_symbol(sec.index, vaddr);
+
+                    if track_sym {
+                        let sym_name = match resolved {
+                            Some((name, _)) => name.to_string(),
+                            None => "<unknown>".to_string(),
+                        };
+                        let key = (member.map(str::to_string), sec.name.clone(), sym_name);
+                        *acc.symbol_features
+                            .entry(key)
+                            .or_default()
+                            .entry(insn.feature)
+                            .or_insert(0) += 1;
+                    }
+
+                    if record_finding {
+                        let (symbol, symbol_offset) = match resolved {
                             Some((name, off)) => (Some(name.to_string()), off),
                             None => (None, 0),
                         };
                         let end = (pos + step).min(range_end);
-                        findings.push(Finding {
+                        acc.findings.push(Finding {
                             member: member.map(str::to_string),
                             feature: insn.feature,
                             mnemonic: insn.mnemonic,

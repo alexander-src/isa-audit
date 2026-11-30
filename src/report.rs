@@ -127,6 +127,53 @@ pub fn render_text(report: &AuditReport, top_n: usize) -> String {
         }
     }
 
+    if let Some(ref syms) = report.by_symbol {
+        if syms.is_empty() {
+            let _ = writeln!(out, "\nNon-Baseline ISA Features by Symbol: (none)");
+        } else {
+            let shown = syms.len().min(top_n);
+            let _ = writeln!(
+                out,
+                "\nNon-Baseline ISA Features by Symbol (showing {shown} of {}):",
+                syms.len()
+            );
+            let _ = writeln!(
+                out,
+                "  {:<36} {:<12} {:>7}   FEATURES",
+                "SYMBOL", "MIN-PROFILE", "INSNS"
+            );
+            let _ = writeln!(out, "  {}", "-".repeat(72));
+            for sym in syms.iter().take(shown) {
+                let display_sym = match &sym.member {
+                    Some(m) => format!("{m}:{}", sym.symbol),
+                    None => sym.symbol.clone(),
+                };
+                let mut feats: Vec<(IsaFeature, u64)> =
+                    sym.feature_counts.iter().map(|(&f, &c)| (f, c)).collect();
+                feats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let feat_summary: Vec<String> = feats
+                    .iter()
+                    .map(|(f, c)| format!("{} ({c})", f.label()))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "  {:<36} {:<12} {:>7}   {}",
+                    display_sym,
+                    sym.min_profile,
+                    sym.total_non_baseline,
+                    feat_summary.join(", ")
+                );
+            }
+            if shown < syms.len() {
+                let _ = writeln!(
+                    out,
+                    "  ... ({} additional symbol(s) omitted; increase --top to inspect)",
+                    syms.len() - shown
+                );
+            }
+        }
+    }
+
     out
 }
 
@@ -238,7 +285,42 @@ pub fn render_json(report: &AuditReport) -> String {
             json_escape(&hex_bytes(&f.bytes))
         );
     }
-    out.push_str("  ]\n");
+    if let Some(ref syms) = report.by_symbol {
+        out.push_str("  ],\n");
+        if syms.is_empty() {
+            out.push_str("  \"by_symbol\": []\n");
+        } else {
+            out.push_str("  \"by_symbol\": [\n");
+            for (idx, sym) in syms.iter().enumerate() {
+                let comma = if idx + 1 < syms.len() { "," } else { "" };
+                let member_json = match &sym.member {
+                    Some(m) => json_escape(m),
+                    None => "null".to_string(),
+                };
+                let mut feats_json = String::from("{");
+                for (f_idx, (feat, count)) in sym.feature_counts.iter().enumerate() {
+                    if f_idx > 0 {
+                        feats_json.push_str(", ");
+                    }
+                    let _ = write!(feats_json, "{}: {count}", json_escape(feat.id()));
+                }
+                feats_json.push('}');
+                let _ = writeln!(
+                    out,
+                    "    {{\"member\": {}, \"symbol\": {}, \"section\": {}, \"min_profile\": {}, \"total_non_baseline\": {}, \"features\": {}}}{comma}",
+                    member_json,
+                    json_escape(&sym.symbol),
+                    json_escape(&sym.section),
+                    json_escape(sym.min_profile),
+                    sym.total_non_baseline,
+                    feats_json
+                );
+            }
+            out.push_str("  ]\n");
+        }
+    } else {
+        out.push_str("  ]\n");
+    }
     out.push_str("}\n");
     out
 }
@@ -739,6 +821,49 @@ pub fn render_markdown(report: &AuditReport, top_n: usize) -> String {
         }
     }
 
+    if let Some(ref syms) = report.by_symbol {
+        if syms.is_empty() {
+            let _ = writeln!(out, "\n#### Non-Baseline ISA Features by Symbol\n\n_None._");
+        } else {
+            let shown = syms.len().min(top_n);
+            let _ = writeln!(
+                out,
+                "\n#### Non-Baseline ISA Features by Symbol (showing {shown} of {})\n",
+                syms.len()
+            );
+            let _ = writeln!(out, "| Symbol | Min Profile | Count | Features |");
+            let _ = writeln!(out, "| --- | --- | ---: | --- |");
+            for sym in syms.iter().take(shown) {
+                let display_sym = match &sym.member {
+                    Some(m) => format!("{m}:{}", sym.symbol),
+                    None => sym.symbol.clone(),
+                };
+                let mut feats: Vec<(IsaFeature, u64)> =
+                    sym.feature_counts.iter().map(|(&f, &c)| (f, c)).collect();
+                feats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let feat_summary: Vec<String> = feats
+                    .iter()
+                    .map(|(f, c)| format!("{} ({c})", f.label()))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "| {} | `{}` | {} | {} |",
+                    md_code_span(&display_sym),
+                    sym.min_profile,
+                    sym.total_non_baseline,
+                    feat_summary.join(", ")
+                );
+            }
+            if shown < syms.len() {
+                let _ = writeln!(
+                    out,
+                    "\n_{} additional symbol(s) omitted; increase `--top` to inspect._",
+                    syms.len() - shown
+                );
+            }
+        }
+    }
+
     out
 }
 
@@ -896,7 +1021,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
-    use crate::analyzer::{FeatureDelta, Finding, SectionSummary};
+    use crate::analyzer::{FeatureDelta, Finding, SectionSummary, SymbolSummary};
 
     #[test]
     fn sarif_uri_normalizes_slashes_dot_prefix_and_percent_encodes() {
@@ -969,6 +1094,7 @@ mod tests {
                     bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
                 },
             ],
+            by_symbol: None,
         };
 
         let sarif = render_sarif(&report);
@@ -1088,6 +1214,7 @@ mod tests {
                 symbol_offset: 0,
                 bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
             }],
+            by_symbol: None,
         };
 
         let json = render_json(&report);
@@ -1136,6 +1263,7 @@ mod tests {
                 symbol_offset: 0,
                 bytes: vec![0xc4, 0xe2, 0x75, 0xa8, 0xc2],
             }],
+            by_symbol: None,
         };
 
         let md = render_markdown(&report, 10);
@@ -1151,5 +1279,64 @@ mod tests {
         // Unescaped column separator count must remain exactly 6 (5 columns)
         let unescaped_pipes = finding_row.replace("\\|", "").matches('|').count();
         assert_eq!(unescaped_pipes, 6);
+    }
+
+    #[test]
+    fn renders_by_symbol_breakdown_in_text_json_and_markdown() {
+        let report = AuditReport {
+            path: "app.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: vec![SectionSummary {
+                name: ".text".to_string(),
+                vaddr: 0x401000,
+                size: 32,
+                instructions: 6,
+                invalid_steps: 0,
+            }],
+            total_bytes_scanned: 32,
+            total_instructions: 6,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Fma3, 2), (IsaFeature::Avx, 1)]),
+            min_profile: "x86-64-v3",
+            forbidden_policy: BTreeSet::new(),
+            total_violations: 0,
+            violations_truncated: false,
+            findings: Vec::new(),
+            by_symbol: Some(vec![
+                SymbolSummary {
+                    member: None,
+                    symbol: "fma_hot".to_string(),
+                    section: ".text".to_string(),
+                    min_profile: "x86-64-v3",
+                    feature_counts: BTreeMap::from([(IsaFeature::Fma3, 2)]),
+                    total_non_baseline: 2,
+                },
+                SymbolSummary {
+                    member: None,
+                    symbol: "avx_cold".to_string(),
+                    section: ".text".to_string(),
+                    min_profile: "avx-no-fma",
+                    feature_counts: BTreeMap::from([(IsaFeature::Avx, 1)]),
+                    total_non_baseline: 1,
+                },
+            ]),
+        };
+
+        let text = render_text(&report, 1);
+        assert!(text.contains("Non-Baseline ISA Features by Symbol (showing 1 of 2):"));
+        assert!(text.contains("fma_hot"));
+        assert!(!text.contains("avx_cold"));
+        assert!(text.contains("1 additional symbol(s) omitted"));
+
+        let md = render_markdown(&report, 1);
+        assert!(md.contains("#### Non-Baseline ISA Features by Symbol (showing 1 of 2)"));
+        assert!(md.contains("| `fma_hot` | `x86-64-v3` | 2 | FMA3 (2) |"));
+        assert!(md.contains("1 additional symbol(s) omitted"));
+
+        let json = render_json(&report);
+        assert!(json.contains("\"by_symbol\": ["));
+        assert!(json.contains("\"symbol\": \"fma_hot\""));
+        assert!(json.contains("\"symbol\": \"avx_cold\""));
+        assert!(json.contains("\"features\": {\"fma3\": 2}"));
     }
 }

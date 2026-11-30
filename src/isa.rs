@@ -367,3 +367,155 @@ pub fn infer_min_profile(observed: &BTreeSet<IsaFeature>) -> &'static str {
     }
     "custom"
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_ordering_and_feature_membership() {
+        let profiles = TargetProfile::ALL;
+        assert_eq!(profiles.len(), 5);
+        assert_eq!(
+            profiles.iter().map(|p| p.id()).collect::<Vec<_>>(),
+            vec![
+                "x86-64-v1",
+                "x86-64-v2",
+                "avx-no-fma",
+                "x86-64-v3",
+                "x86-64-v4",
+            ]
+        );
+
+        // Each standard profile is a strict superset of the previous one.
+        for pair in profiles.windows(2) {
+            let prev = pair[0].allowed_features();
+            let next = pair[1].allowed_features();
+            assert!(
+                prev.is_subset(&next) && prev.len() < next.len(),
+                "{} should be a strict subset of {}",
+                pair[0].id(),
+                pair[1].id()
+            );
+        }
+
+        // Allowed and forbidden sets cleanly partition ALL_EXTENSIONS.
+        let all_ext: BTreeSet<IsaFeature> = IsaFeature::ALL_EXTENSIONS.iter().copied().collect();
+        for &p in profiles {
+            let allowed = p.allowed_features();
+            let forbidden = p.forbidden_features();
+            assert!(allowed.contains(&IsaFeature::Baseline));
+            assert!(!forbidden.contains(&IsaFeature::Baseline));
+            assert!(allowed.is_disjoint(&forbidden));
+            let covered: BTreeSet<IsaFeature> = allowed.union(&forbidden).copied().collect();
+            assert!(all_ext.is_subset(&covered));
+        }
+
+        // Standalone extensions stay outside x86-64-v4 per x86-64 psABI.
+        let v4_forbidden = TargetProfile::X86_64V4.forbidden_features();
+        for ext in [
+            IsaFeature::Sha,
+            IsaFeature::Adx,
+            IsaFeature::Vaes,
+            IsaFeature::Vpclmulqdq,
+            IsaFeature::Rdrand,
+            IsaFeature::Rdseed,
+            IsaFeature::Rdpid,
+            IsaFeature::AvxVnni,
+        ] {
+            assert!(v4_forbidden.contains(&ext), "{ext} should not be in v4");
+        }
+
+        // is_avx512 matches only the four AVX-512 features.
+        for &feat in IsaFeature::ALL_EXTENSIONS {
+            let expect = matches!(
+                feat,
+                IsaFeature::Avx512F
+                    | IsaFeature::Avx512Vl
+                    | IsaFeature::Avx512Bw
+                    | IsaFeature::Avx512Dq
+            );
+            assert_eq!(feat.is_avx512(), expect);
+        }
+    }
+
+    #[test]
+    fn parse_feature_list_and_aliases_round_trip() {
+        for &feat in IsaFeature::ALL_EXTENSIONS {
+            assert_eq!(IsaFeature::from_str(feat.id()).unwrap(), feat);
+            assert_eq!(feat.to_string(), feat.id());
+        }
+        assert_eq!(
+            IsaFeature::from_str("baseline").unwrap(),
+            IsaFeature::Baseline
+        );
+        assert_eq!(IsaFeature::from_str("sse2").unwrap(), IsaFeature::Baseline);
+
+        for &profile in TargetProfile::ALL {
+            assert_eq!(TargetProfile::from_str(profile.id()).unwrap(), profile);
+            for &alias in profile.aliases() {
+                assert_eq!(TargetProfile::from_str(alias).unwrap(), profile);
+            }
+        }
+
+        let expanded = parse_feature_list(" avx512 , , bmi , AVX-VNNI , rdrnd , sse4_1 , aes-ni ")
+            .expect("parse alias list");
+        for feat in [
+            IsaFeature::Avx512F,
+            IsaFeature::Avx512Vl,
+            IsaFeature::Avx512Bw,
+            IsaFeature::Avx512Dq,
+            IsaFeature::Bmi1,
+            IsaFeature::Bmi2,
+            IsaFeature::AvxVnni,
+            IsaFeature::Rdrand,
+            IsaFeature::Sse41,
+            IsaFeature::Aes,
+        ] {
+            assert!(expanded.contains(&feat), "missing expanded feature {feat}");
+        }
+        assert_eq!(expanded.len(), 10);
+    }
+
+    #[test]
+    fn infer_min_profile_maps_tiers_and_custom() {
+        assert_eq!(infer_min_profile(&BTreeSet::new()), "x86-64-v1");
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Baseline])),
+            "x86-64-v1"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Sse42, IsaFeature::Popcnt])),
+            "x86-64-v2"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Avx, IsaFeature::Aes])),
+            "avx-no-fma"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Avx, IsaFeature::Fma3])),
+            "x86-64-v3"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Avx512F, IsaFeature::Avx512Bw])),
+            "x86-64-v4"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Avx2, IsaFeature::AvxVnni])),
+            "custom"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Sha])),
+            "custom"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_feature_and_profile_names() {
+        assert!(IsaFeature::from_str("neon").is_err());
+        assert!(IsaFeature::from_str("").is_err());
+        assert!(parse_feature_list("avx2,not_an_isa").is_err());
+        assert!(TargetProfile::from_str("x86-64-v9").is_err());
+        assert!(TargetProfile::from_str("").is_err());
+    }
+}

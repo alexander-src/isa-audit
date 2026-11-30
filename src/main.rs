@@ -23,10 +23,11 @@ isa-audit: x86-64 ELF64 binary and Unix .a archive ISA feature auditor and CI ga
 
 USAGE:
   isa-audit scan     <binary|archive.a> [--format text|json|sarif|markdown] [--out FILE]
-                                        [--section NAME] [--top N]
+                                        [--section NAME] [--by-symbol] [--top N]
   isa-audit check    <binary|archive.a> [--target PROFILE] [--allow FEAT,...]
                                         [--forbid FEAT,...] [--format text|json|sarif|markdown]
-                                        [--out FILE] [--section NAME] [--max-findings N] [--top N]
+                                        [--out FILE] [--section NAME] [--by-symbol]
+                                        [--max-findings N] [--top N]
   isa-audit diff     <before> <after>   [--format text|json|sarif|markdown] [--out FILE]
                                         [--section NAME] [--fail-on-regression]
   isa-audit bench    <binary|archive.a> [--iterations N]
@@ -61,7 +62,8 @@ OPTIONS:
   -f, --format <text|json|sarif|markdown>  Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -s, --section <NAME>                     Audit only executable section NAME (errors if unmatched)
-      --top <N>                            Maximum findings shown in text/markdown (default: 25)
+      --by-symbol                          Group non-baseline ISA extensions by function symbol
+      --top <N>                            Maximum findings/symbols shown in text/markdown (default: 25)
   -h, --help                               Show this help message
 ",
         ),
@@ -77,8 +79,9 @@ OPTIONS:
   -f, --format <text|json|sarif|markdown>  Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -s, --section <NAME>                     Audit only executable section NAME (errors if unmatched)
+      --by-symbol                          Group non-baseline ISA extensions by function symbol
       --max-findings <N>                   Maximum detailed findings retained (default: 50)
-      --top <N>                            Maximum findings shown in text/markdown (default: 25)
+      --top <N>                            Maximum findings/symbols shown in text/markdown (default: 25)
   -h, --help                               Show this help message
 
 PRECEDENCE:
@@ -215,6 +218,7 @@ fn run() -> Result<ExitCode, String> {
             let mut has_target = false;
             let mut max_findings: usize = 50;
             let mut top_n: usize = 25;
+            let mut by_symbol = false;
             let mut end_of_opts = false;
 
             let mut i = 1;
@@ -280,6 +284,10 @@ fn run() -> Result<ExitCode, String> {
                             .parse::<usize>()
                             .map_err(|_| format!("invalid --top '{v}'"))?;
                     }
+                    "--by-symbol" => {
+                        reject_inline_value(flag, inline)?;
+                        by_symbol = true;
+                    }
                     _ => {
                         return Err(format!("unknown flag '{raw_arg}'"));
                     }
@@ -307,6 +315,7 @@ fn run() -> Result<ExitCode, String> {
                 section_filter,
                 forbidden,
                 max_findings,
+                by_symbol,
             };
             let report = audit_path(&binary_path, &opts)?;
 

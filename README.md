@@ -16,20 +16,23 @@ Grab a binary from [Releases](https://github.com/alexander-src/isa-audit/release
 
 ```bash
 # Inspect all ISA extensions used in an ELF64 binary or .a static archive
-isa-audit scan /path/to/binary
+isa-audit scan /path/to/binary --by-symbol
 isa-audit scan ./build/libvendor.a
 
-# Fail CI if any instruction exceeds a target profile
+# Fail CI if any instruction exceeds a target profile (with optional --allow exceptions)
 isa-audit check ./build/app --target avx-no-fma
+isa-audit check ./build/app --target x86-64-v2 --allow aes,pclmulqdq
 
 # Fail CI if a new build introduces ISA extensions not present in the old build
 isa-audit diff ./build/before.elf ./build/after.elf --fail-on-regression
 
-# Emit a Markdown summary table (useful for GitHub Actions $GITHUB_STEP_SUMMARY)
+# Emit Markdown (for $GITHUB_STEP_SUMMARY) or GitHub Code Scanning SARIF
 isa-audit diff ./build/before.elf ./build/after.elf --format markdown --out summary.md
-
-# Forbid specific extensions and emit GitHub Code Scanning SARIF (or JSON)
+isa-audit diff ./build/before.elf ./build/after.elf --format sarif --out diff.sarif --fail-on-regression
 isa-audit check ./build/app --forbid fma3,avx2,avx512 --format sarif --out isa.sarif
+
+# List built-in microarchitecture target profiles and their allowed features
+isa-audit profiles --format json
 ```
 
 Exit codes: `0` pass, `1` policy violation, `2` I/O, archive, or malformed ELF error.
