@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archive::{ARCHIVE_MAGIC, THIN_ARCHIVE_MAGIC};
 use crate::macho::{sniff_macho_or_fat_file, CPU_TYPE_ARM64, CPU_TYPE_X86_64, MH_MAGIC_64};
-use crate::pe::sniff_pe32plus_file;
+use crate::pe::{sniff_coff64_object_file, sniff_pe32plus_file};
 
 const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 const ELFCLASS64: u8 = 2;
@@ -228,7 +228,10 @@ pub fn sniff_file(path: &Path) -> std::io::Result<bool> {
     if sniff_macho_or_fat_file(&mut file, &buf[..filled])? {
         return Ok(true);
     }
-    sniff_pe32plus_file(&mut file, &buf[..filled])
+    if sniff_pe32plus_file(&mut file, &buf[..filled])? {
+        return Ok(true);
+    }
+    sniff_coff64_object_file(&mut file, &buf[..filled])
 }
 
 /// Expands explicit file and directory paths into a deterministic list of auditable targets.

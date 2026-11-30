@@ -13,7 +13,7 @@ use crate::isa::{
 use crate::macho::{
     is_fat_header_magic, is_macho64, is_macho_magic, parse_macho64, FatBinary, MachOError,
 };
-use crate::pe::{is_pe_magic, parse_pe32plus};
+use crate::pe::{is_coff64_object, is_pe_magic, parse_coff64_object, parse_pe32plus};
 
 const _: () = assert!(IsaFeature::COUNT <= 128);
 
@@ -439,7 +439,8 @@ fn ensure_section_filter_matched(
     Ok(())
 }
 
-/// Runs a full ISA audit across all ELF64 x86-64 or AArch64 object members in a Unix `.a` archive.
+/// Runs a full ISA audit across all ELF64, 64-bit Mach-O, and Windows COFF64 object members in a
+/// Unix `.a` or Windows `.lib` (`!<arch>\n`) static archive.
 pub fn audit_archive(
     path: impl Into<String>,
     archive: &Archive<'_>,
@@ -463,6 +464,13 @@ pub fn audit_archive(
             parse_macho64(member.data).map_err(|e| {
                 format!(
                     "failed to parse Mach-O member '{}' in '{path_str}': {e}",
+                    member.name
+                )
+            })?
+        } else if is_coff64_object(member.data) {
+            parse_coff64_object(member.data).map_err(|e| {
+                format!(
+                    "failed to parse COFF object member '{}' in '{path_str}': {e}",
                     member.name
                 )
             })?
@@ -625,6 +633,21 @@ pub fn audit_input_multi(
         let report = audit_binary(path_str.clone(), &pe, opts);
         let available_sections: BTreeSet<String> =
             pe.exec_sections.iter().map(|s| s.name.clone()).collect();
+        ensure_section_filter_matched(
+            &path_str,
+            opts,
+            &report.sections_scanned,
+            &available_sections,
+        )?;
+        return Ok(vec![report]);
+    }
+    if is_coff64_object(raw) {
+        let obj = parse_coff64_object(raw)
+            .map_err(|e| format!("failed to parse COFF object '{path_str}': {e}"))?;
+        ensure_arch_matches(&path_str, obj.arch, opts)?;
+        let report = audit_binary(path_str.clone(), &obj, opts);
+        let available_sections: BTreeSet<String> =
+            obj.exec_sections.iter().map(|s| s.name.clone()).collect();
         ensure_section_filter_matched(
             &path_str,
             opts,

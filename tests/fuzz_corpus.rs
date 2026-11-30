@@ -12,8 +12,8 @@ use isa_audit::macho::{
     parse_macho64, FatBinary, CPU_TYPE_ARM64, CPU_TYPE_X86_64, FAT_MAGIC, FAT_MAGIC_64, MH_MAGIC_64,
 };
 use isa_audit::pe::{
-    is_pe32plus_header, parse_pe32plus, DOS_MAGIC, IMAGE_FILE_MACHINE_AMD64,
-    IMAGE_FILE_MACHINE_ARM64, PE32_PLUS_MAGIC, PE_SIGNATURE,
+    is_coff64_object, is_pe32plus_header, parse_coff64_object, parse_pe32plus, DOS_MAGIC,
+    IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64, PE32_PLUS_MAGIC, PE_SIGNATURE,
 };
 use isa_audit::snapshot::{looks_like_json_bytes, parse_json_snapshot};
 
@@ -1480,5 +1480,100 @@ description = \"RISC-V edge nodes\"\n";
     assert!(
         ok_count > 0 && err_count > 0,
         "custom profile TOML fuzz must hit both Ok and Err (ok={ok_count}, err={err_count})"
+    );
+}
+
+fn build_seed_coff64_obj(machine: u16, code: &[u8]) -> Vec<u8> {
+    let text_off: u32 = 20 + 40;
+    let sym_off: u32 = text_off + code.len() as u32;
+    let mut buf = vec![0u8; 20 + 40];
+    buf[0..2].copy_from_slice(&machine.to_le_bytes());
+    buf[2..4].copy_from_slice(&1u16.to_le_bytes());
+    buf[8..12].copy_from_slice(&sym_off.to_le_bytes());
+    buf[12..16].copy_from_slice(&1u32.to_le_bytes());
+    buf[16..18].copy_from_slice(&0u16.to_le_bytes()); // SizeOfOptionalHeader == 0
+
+    buf[20..25].copy_from_slice(b".text");
+    buf[20 + 16..20 + 20].copy_from_slice(&(code.len() as u32).to_le_bytes());
+    buf[20 + 20..20 + 24].copy_from_slice(&text_off.to_le_bytes());
+    buf[20 + 36..20 + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+
+    buf.extend_from_slice(code);
+    let mut sym = [0u8; 18];
+    sym[0..7].copy_from_slice(b"obj_fn\0");
+    sym[12..14].copy_from_slice(&1i16.to_le_bytes());
+    sym[16] = 2; // EXTERNAL
+    buf.extend_from_slice(&sym);
+    buf.extend_from_slice(&4u32.to_le_bytes()); // empty COFF string table
+    buf
+}
+
+#[test]
+fn fuzz_static_archives_and_coff64_objects_1500_mutated_inputs() {
+    let mut rng = Xorshift64::new(0xA8C1_1E00_C0FF_0009);
+    let rv_elf = build_seed_elf64(243, &[0xB3, 0x20, 0x31, 0x20, 0x82, 0x80]);
+    let coff_x86 = build_seed_coff64_obj(
+        IMAGE_FILE_MACHINE_AMD64,
+        &[0xC5, 0xF4, 0x58, 0xC2, 0xC4, 0xE2, 0x71, 0xA8, 0xC2, 0xC3],
+    );
+    let coff_arm = build_seed_coff64_obj(
+        IMAGE_FILE_MACHINE_ARM64,
+        &[0x20, 0x48, 0x28, 0x4E, 0xC0, 0x03, 0x5F, 0xD6],
+    );
+
+    // Import descriptor short header (0x0000 0xFFFF) mixed with COFF .obj members in .lib
+    let mut import_stub = vec![0u8; 20];
+    import_stub[2..4].copy_from_slice(&0xFFFFu16.to_le_bytes());
+
+    let mut coff_lib = Vec::from(*ARCHIVE_MAGIC);
+    push_ar_member(&mut coff_lib, "/", &[0, 0, 0, 0]);
+    push_ar_member(&mut coff_lib, "//", b"subdir/windows_avx2_kernel.obj/\n");
+    push_ar_member(&mut coff_lib, "import.dll/", &import_stub);
+    push_ar_member(&mut coff_lib, "/0", &coff_x86);
+
+    let mut rv_bsd = Vec::from(*ARCHIVE_MAGIC);
+    let mut bsd_payload = b"riscv64_zba_member.o\0\0\0\0".to_vec();
+    bsd_payload.extend_from_slice(&rv_elf);
+    push_ar_member(&mut rv_bsd, "#1/24", &bsd_payload);
+
+    let opts = AuditOptions {
+        by_symbol: true,
+        show_offsets: true,
+        show_bytes: true,
+        ..AuditOptions::default()
+    };
+
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+    for case in 0..1_500usize {
+        let mutated = match case {
+            0 => coff_lib.clone(),
+            1 => rv_bsd.clone(),
+            2 => coff_x86.clone(),
+            3 => coff_arm.clone(),
+            _ if case % 5 == 0 => mutate_bytes(&coff_x86, &mut rng),
+            _ if case % 5 == 1 => mutate_bytes(&coff_arm, &mut rng),
+            _ if case % 5 == 2 => mutate_bytes(&coff_lib, &mut rng),
+            _ if case % 5 == 3 => mutate_bytes(&rv_bsd, &mut rng),
+            _ => {
+                let mut g = Vec::from(*ARCHIVE_MAGIC);
+                let extra = rng.next_usize(200);
+                g.resize(8 + extra, 0);
+                rng.fill_bytes(&mut g[8..]);
+                g
+            }
+        };
+
+        let _ = is_coff64_object(&mutated);
+        let _ = parse_coff64_object(&mutated);
+        match audit_input_multi("fuzz.lib", &mutated, &opts) {
+            Ok(_) => ok_count += 1,
+            Err(_) => err_count += 1,
+        }
+    }
+
+    assert!(
+        ok_count > 0 && err_count > 0,
+        "archive/COFF fuzz must hit both Ok and Err (ok={ok_count}, err={err_count})"
     );
 }

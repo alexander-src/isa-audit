@@ -27,12 +27,13 @@ use isa_audit::explain::{
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
 use isa_audit::report::{
-    render_batch_github, render_batch_html, render_batch_json, render_batch_markdown,
-    render_batch_sarif, render_batch_text, render_bench_json, render_bench_text,
-    render_diff_github, render_diff_html, render_diff_json, render_diff_markdown,
-    render_diff_sarif, render_diff_text, render_dir_diff_github, render_dir_diff_html,
-    render_dir_diff_json, render_dir_diff_markdown, render_dir_diff_sarif, render_dir_diff_text,
-    render_github, render_html, render_json, render_markdown, render_profiles_json_with_custom,
+    render_batch_github, render_batch_html, render_batch_json, render_batch_junit,
+    render_batch_markdown, render_batch_sarif, render_batch_text, render_bench_json,
+    render_bench_text, render_diff_github, render_diff_html, render_diff_json, render_diff_junit,
+    render_diff_markdown, render_diff_sarif, render_diff_text, render_dir_diff_github,
+    render_dir_diff_html, render_dir_diff_json, render_dir_diff_junit, render_dir_diff_markdown,
+    render_dir_diff_sarif, render_dir_diff_text, render_github, render_html, render_json,
+    render_junit, render_markdown, render_profiles_json_with_custom,
     render_profiles_markdown_with_custom, render_profiles_text_with_custom, render_sarif,
     render_text, BenchReport, ReportFormat,
 };
@@ -118,23 +119,23 @@ fn help_text(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Root => {
             "\
-isa-audit: x86-64/AArch64/RISC-V 64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+, and Unix .a ISA auditor and CI gate
+isa-audit: x86-64/AArch64/RISC-V 64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+/COFF, and .a/.lib ISA auditor and CI gate
 
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64|riscv64]
-                                           [--exclude GLOB]... [--format text|json|sarif|markdown|github|html]
+                                           [--exclude GLOB]... [--format text|json|sarif|markdown|github|html|junit]
                                            [--out FILE] [--section NAME] [--by-symbol]
                                            [--show-offsets] [--show-bytes] [--max-samples N] [--top N]
   isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64|riscv64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--fail-fast] [-q]
-                                           [--format text|json|sarif|markdown|github|html] [--out FILE]
+                                           [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
                                            [--section NAME] [--by-symbol] [--show-offsets] [--show-bytes]
                                            [--max-samples N] [--max-findings N] [--top N]
   isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
-                                           [--format text|json|sarif|markdown|github|html] [--out FILE]
+                                           [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
                                            [--section NAME] [--fail-on-regression]
   isa-audit bench       <binary|archive.a> [--iterations N] [--arch x86-64|aarch64|riscv64]
                                            [--format text|json] [--section NAME] [--out FILE]
@@ -189,7 +190,7 @@ OPTIONS:
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
   -q, --quiet                                     Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github|html>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html|junit>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --allow-symbol <GLOB[=FEAT,...]>            Exempt matching symbols from violations (repeatable)
@@ -219,7 +220,7 @@ OPTIONS:
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
       --fail-fast                                 Stop batch checking after the first failing target file
   -q, --quiet                                     Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github|html>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html|junit>  Output format (default: text)
   -o, --out <FILE>                                Write output to FILE instead of stdout
   -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
@@ -250,7 +251,7 @@ OPTIONS:
       --ignore <FEAT,...>                              Exclude expected added ISA features from regression failure (repeatable)
       --by-symbol                                      Attribute newly added and removed ISA features to symbols
   -q, --quiet                                          Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github|html>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html|junit>  Output format (default: text)
   -o, --out <FILE>                                     Write output to FILE instead of stdout
   -s, --section <NAME>                                 Diff only executable section NAME (errors if unmatched)
       --fail-on-regression                             Exit 1 if <after> introduces non-ignored ISA extensions
@@ -342,8 +343,9 @@ fn parse_format(val: &str) -> Result<ReportFormat, String> {
         "markdown" | "md" => Ok(ReportFormat::Markdown),
         "github" => Ok(ReportFormat::Github),
         "html" => Ok(ReportFormat::Html),
+        "junit" => Ok(ReportFormat::Junit),
         other => Err(format!(
-            "unsupported --format '{other}' (expected text, json, sarif, markdown, github, or html)"
+            "unsupported --format '{other}' (expected text, json, sarif, markdown, github, html, or junit)"
         )),
     }
 }
@@ -1141,6 +1143,7 @@ fn render_single_audit(format: ReportFormat, report: &AuditReport, top_n: usize)
         ReportFormat::Markdown => render_markdown(report, top_n),
         ReportFormat::Github => render_github(report),
         ReportFormat::Html => render_html(report, top_n),
+        ReportFormat::Junit => render_junit(report),
     }
 }
 
@@ -1157,6 +1160,7 @@ fn render_batch_audit(
         ReportFormat::Markdown => render_batch_markdown(reports, skipped_non_elf, top_n),
         ReportFormat::Github => render_batch_github(reports),
         ReportFormat::Html => render_batch_html(reports, skipped_non_elf, top_n),
+        ReportFormat::Junit => render_batch_junit(reports),
     }
 }
 
@@ -1168,6 +1172,7 @@ fn render_single_diff(format: ReportFormat, diff: &DiffReport) -> String {
         ReportFormat::Markdown => render_diff_markdown(diff),
         ReportFormat::Github => render_diff_github(diff),
         ReportFormat::Html => render_diff_html(diff),
+        ReportFormat::Junit => render_diff_junit(diff),
     }
 }
 
@@ -1179,6 +1184,7 @@ fn render_multi_diff(format: ReportFormat, diff: &DirDiffReport) -> String {
         ReportFormat::Markdown => render_dir_diff_markdown(diff),
         ReportFormat::Github => render_dir_diff_github(diff),
         ReportFormat::Html => render_dir_diff_html(diff),
+        ReportFormat::Junit => render_dir_diff_junit(diff),
     }
 }
 
