@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Instant;
@@ -12,26 +12,29 @@ use isa_audit::analyzer::{audit_archive, audit_input, audit_path, diff_reports, 
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetProfile};
 use isa_audit::report::{
-    render_diff_json, render_diff_markdown, render_diff_sarif, render_diff_text, render_json,
-    render_markdown, render_profiles_json, render_profiles_text, render_sarif, render_text,
-    ReportFormat,
+    render_batch_github, render_batch_json, render_batch_markdown, render_batch_sarif,
+    render_batch_text, render_diff_github, render_diff_json, render_diff_markdown,
+    render_diff_sarif, render_diff_text, render_github, render_json, render_markdown,
+    render_profiles_json, render_profiles_markdown, render_profiles_text, render_sarif,
+    render_text, ReportFormat,
 };
+use isa_audit::walk::{discover_targets, DiscoverOptions};
 
 fn usage() -> &'static str {
     "\
 isa-audit: x86-64 ELF64 binary and Unix .a archive ISA feature auditor and CI gate
 
 USAGE:
-  isa-audit scan     <binary|archive.a> [--format text|json|sarif|markdown] [--out FILE]
-                                        [--section NAME] [--by-symbol] [--top N]
-  isa-audit check    <binary|archive.a> [--target PROFILE] [--allow FEAT,...]
-                                        [--forbid FEAT,...] [--format text|json|sarif|markdown]
+  isa-audit scan     <path>...          [-r] [-q] [--format text|json|sarif|markdown|github]
+                                        [--out FILE] [--section NAME] [--by-symbol] [--top N]
+  isa-audit check    <path>...          [--target PROFILE] [--allow FEAT,...] [--forbid FEAT,...]
+                                        [-r] [-q] [--format text|json|sarif|markdown|github]
                                         [--out FILE] [--section NAME] [--by-symbol]
                                         [--max-findings N] [--top N]
-  isa-audit diff     <before> <after>   [--format text|json|sarif|markdown] [--out FILE]
-                                        [--section NAME] [--fail-on-regression]
+  isa-audit diff     <before> <after>   [-q] [--format text|json|sarif|markdown|github]
+                                        [--out FILE] [--section NAME] [--fail-on-regression]
   isa-audit bench    <binary|archive.a> [--iterations N]
-  isa-audit profiles [--format text|json] [--out FILE]
+  isa-audit profiles [--format text|json|markdown] [--out FILE]
 
 PROFILES:
   x86-64-v1       Baseline x86-64 (SSE/SSE2)
@@ -59,33 +62,37 @@ fn subcommand_usage(cmd: &str) -> Option<&'static str> {
         "scan" => Some(
             "\
 USAGE:
-  isa-audit scan [OPTIONS] [--] <binary|archive.a>
+  isa-audit scan [OPTIONS] [--] <path>...
 
 OPTIONS:
-  -f, --format <text|json|sarif|markdown>  Output format (default: text)
-  -o, --out <FILE>                         Write output to FILE instead of stdout
-  -s, --section <NAME>                     Audit only executable section NAME (errors if unmatched)
-      --by-symbol                          Group non-baseline ISA extensions by function symbol
-      --top <N>                            Maximum findings/symbols shown in text/markdown (default: 25)
-  -h, --help                               Show this help message
+  -r, --recursive                                 Recursively scan directories (does not follow symlinks)
+  -q, --quiet                                     Suppress stdout when exit code is 0
+  -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
+  -o, --out <FILE>                                Write output to FILE instead of stdout
+  -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
+      --by-symbol                                 Group non-baseline ISA extensions by function symbol
+      --top <N>                                   Maximum findings/symbols shown in text/markdown (default: 25)
+  -h, --help                                      Show this help message
 ",
         ),
         "check" => Some(
             "\
 USAGE:
-  isa-audit check [OPTIONS] [--] <binary|archive.a>
+  isa-audit check [OPTIONS] [--] <path>...
 
 OPTIONS:
-  -t, --target <PROFILE>                   Enforce built-in profile (see 'isa-audit profiles')
-      --allow <FEAT,...>                   Permit specific ISA features on top of --target
-      --forbid <FEAT,...>                  Forbid specific ISA features (overrides --allow)
-  -f, --format <text|json|sarif|markdown>  Output format (default: text)
-  -o, --out <FILE>                         Write output to FILE instead of stdout
-  -s, --section <NAME>                     Audit only executable section NAME (errors if unmatched)
-      --by-symbol                          Group non-baseline ISA extensions by function symbol
-      --max-findings <N>                   Maximum detailed findings retained (default: 50)
-      --top <N>                            Maximum findings/symbols shown in text/markdown (default: 25)
-  -h, --help                               Show this help message
+  -t, --target <PROFILE>                          Enforce built-in profile (see 'isa-audit profiles')
+      --allow <FEAT,...>                          Permit specific ISA features on top of --target
+      --forbid <FEAT,...>                         Forbid specific ISA features (overrides --allow)
+  -r, --recursive                                 Recursively scan directories (does not follow symlinks)
+  -q, --quiet                                     Suppress stdout when exit code is 0
+  -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
+  -o, --out <FILE>                                Write output to FILE instead of stdout
+  -s, --section <NAME>                            Audit only executable section NAME (errors if unmatched)
+      --by-symbol                                 Group non-baseline ISA extensions by function symbol
+      --max-findings <N>                          Maximum detailed findings retained (default: 50)
+      --top <N>                                   Maximum findings/symbols shown in text/markdown (default: 25)
+  -h, --help                                      Show this help message
 
 PRECEDENCE:
   --target sets the initial forbidden set; --allow removes exceptions from it;
@@ -98,11 +105,12 @@ USAGE:
   isa-audit diff [OPTIONS] [--] <before> <after>
 
 OPTIONS:
-  -f, --format <text|json|sarif|markdown>  Output format (default: text)
-  -o, --out <FILE>                         Write output to FILE instead of stdout
-  -s, --section <NAME>                     Diff only executable section NAME (errors if unmatched)
-      --fail-on-regression                 Exit 1 if <after> introduces new ISA extensions
-  -h, --help                               Show this help message
+  -q, --quiet                                     Suppress stdout when exit code is 0
+  -f, --format <text|json|sarif|markdown|github>  Output format (default: text)
+  -o, --out <FILE>                                Write output to FILE instead of stdout
+  -s, --section <NAME>                            Diff only executable section NAME (errors if unmatched)
+      --fail-on-regression                        Exit 1 if <after> introduces new ISA extensions
+  -h, --help                                      Show this help message
 ",
         ),
         "bench" => Some(
@@ -121,7 +129,7 @@ USAGE:
   isa-audit profiles [OPTIONS]
 
 OPTIONS:
-  -f, --format <text|json>                 Output format (default: text)
+  -f, --format <text|json|markdown>        Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
 ",
@@ -136,8 +144,9 @@ fn parse_format(val: &str) -> Result<ReportFormat, String> {
         "json" => Ok(ReportFormat::Json),
         "sarif" => Ok(ReportFormat::Sarif),
         "markdown" | "md" => Ok(ReportFormat::Markdown),
+        "github" => Ok(ReportFormat::Github),
         other => Err(format!(
-            "unsupported --format '{other}' (expected text, json, sarif, or markdown)"
+            "unsupported --format '{other}' (expected text, json, sarif, markdown, or github)"
         )),
     }
 }
@@ -211,7 +220,7 @@ fn run() -> Result<ExitCode, String> {
     let cmd = args[0].as_str();
     match cmd {
         "scan" | "check" => {
-            let mut path: Option<String> = None;
+            let mut paths: Vec<String> = Vec::new();
             let mut format = ReportFormat::Text;
             let mut out_path: Option<String> = None;
             let mut section_filter: Option<String> = None;
@@ -222,6 +231,8 @@ fn run() -> Result<ExitCode, String> {
             let mut max_findings: usize = 50;
             let mut top_n: usize = 25;
             let mut by_symbol = false;
+            let mut recursive = false;
+            let mut quiet = false;
             let mut end_of_opts = false;
 
             let mut i = 1;
@@ -233,10 +244,7 @@ fn run() -> Result<ExitCode, String> {
                     continue;
                 }
                 if end_of_opts || !raw_arg.starts_with('-') {
-                    if path.is_some() {
-                        return Err(format!("unexpected positional argument '{raw_arg}'"));
-                    }
-                    path = Some(raw_arg.to_string());
+                    paths.push(raw_arg.to_string());
                     i += 1;
                     continue;
                 }
@@ -247,6 +255,14 @@ fn run() -> Result<ExitCode, String> {
                         reject_inline_value(flag, inline)?;
                         print!("{}", subcommand_usage(cmd).unwrap());
                         return Ok(ExitCode::SUCCESS);
+                    }
+                    "-r" | "--recursive" => {
+                        reject_inline_value(flag, inline)?;
+                        recursive = true;
+                    }
+                    "-q" | "--quiet" => {
+                        reject_inline_value(flag, inline)?;
+                        quiet = true;
                     }
                     "--format" | "-f" => {
                         let v = take_value(&args, &mut i, "--format", inline)?;
@@ -298,8 +314,9 @@ fn run() -> Result<ExitCode, String> {
                 i += 1;
             }
 
-            let binary_path =
-                path.ok_or_else(|| format!("missing <binary> argument for '{cmd}'"))?;
+            if paths.is_empty() {
+                return Err(format!("missing <path> argument for '{cmd}'"));
+            }
             if cmd == "check" && !has_target && explicit_forbid.is_empty() {
                 return Err(
                     "check requires at least one of --target <profile> or --forbid <features>"
@@ -320,20 +337,70 @@ fn run() -> Result<ExitCode, String> {
                 max_findings,
                 by_symbol,
             };
-            let report = audit_path(&binary_path, &opts)?;
 
-            let rendered = match format {
-                ReportFormat::Text => render_text(&report, top_n),
-                ReportFormat::Json => render_json(&report),
-                ReportFormat::Sarif => render_sarif(&report),
-                ReportFormat::Markdown => render_markdown(&report, top_n),
-            };
-            write_output(out_path.as_deref(), &rendered)?;
+            let any_input_is_dir = paths
+                .iter()
+                .any(|p| fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false));
+            let is_batch = paths.len() > 1 || recursive || any_input_is_dir;
 
-            if cmd == "check" && !report.passed() {
-                Ok(ExitCode::from(1))
+            if !is_batch {
+                let report = audit_path(&paths[0], &opts)?;
+                let exit_fail = cmd == "check" && !report.passed();
+
+                if out_path.is_some() || !quiet || exit_fail {
+                    let rendered = match format {
+                        ReportFormat::Text => render_text(&report, top_n),
+                        ReportFormat::Json => render_json(&report),
+                        ReportFormat::Sarif => render_sarif(&report),
+                        ReportFormat::Markdown => render_markdown(&report, top_n),
+                        ReportFormat::Github => render_github(&report),
+                    };
+                    write_output(out_path.as_deref(), &rendered)?;
+                }
+
+                if exit_fail {
+                    Ok(ExitCode::from(1))
+                } else {
+                    Ok(ExitCode::SUCCESS)
+                }
             } else {
-                Ok(ExitCode::SUCCESS)
+                let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+                let discovered = discover_targets(&path_bufs, &DiscoverOptions { recursive })?;
+                if discovered.files.is_empty() {
+                    return Err(format!(
+                        "no x86-64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s))",
+                        discovered.skipped_non_elf
+                    ));
+                }
+
+                let mut reports = Vec::with_capacity(discovered.files.len());
+                for file in &discovered.files {
+                    reports.push(audit_path(file, &opts)?);
+                }
+
+                let exit_fail = cmd == "check" && reports.iter().any(|r| !r.passed());
+                if out_path.is_some() || !quiet || exit_fail {
+                    let rendered = match format {
+                        ReportFormat::Text => {
+                            render_batch_text(&reports, discovered.skipped_non_elf, top_n)
+                        }
+                        ReportFormat::Json => {
+                            render_batch_json(&reports, discovered.skipped_non_elf)
+                        }
+                        ReportFormat::Sarif => render_batch_sarif(&reports),
+                        ReportFormat::Markdown => {
+                            render_batch_markdown(&reports, discovered.skipped_non_elf, top_n)
+                        }
+                        ReportFormat::Github => render_batch_github(&reports),
+                    };
+                    write_output(out_path.as_deref(), &rendered)?;
+                }
+
+                if exit_fail {
+                    Ok(ExitCode::from(1))
+                } else {
+                    Ok(ExitCode::SUCCESS)
+                }
             }
         }
         "diff" => {
@@ -342,6 +409,7 @@ fn run() -> Result<ExitCode, String> {
             let mut out_path: Option<String> = None;
             let mut section_filter: Option<String> = None;
             let mut fail_on_regression = false;
+            let mut quiet = false;
             let mut end_of_opts = false;
 
             let mut i = 1;
@@ -367,6 +435,10 @@ fn run() -> Result<ExitCode, String> {
                         reject_inline_value(flag, inline)?;
                         print!("{}", subcommand_usage("diff").unwrap());
                         return Ok(ExitCode::SUCCESS);
+                    }
+                    "-q" | "--quiet" => {
+                        reject_inline_value(flag, inline)?;
+                        quiet = true;
                     }
                     "--format" | "-f" => {
                         let v = take_value(&args, &mut i, "--format", inline)?;
@@ -404,15 +476,19 @@ fn run() -> Result<ExitCode, String> {
             let after_rep = audit_path(after_path, &opts)?;
             let diff = diff_reports(&before_rep, &after_rep);
 
-            let rendered = match format {
-                ReportFormat::Text => render_diff_text(&diff),
-                ReportFormat::Json => render_diff_json(&diff),
-                ReportFormat::Sarif => render_diff_sarif(&diff),
-                ReportFormat::Markdown => render_diff_markdown(&diff),
-            };
-            write_output(out_path.as_deref(), &rendered)?;
+            let exit_fail = fail_on_regression && diff.has_regression();
+            if out_path.is_some() || !quiet || exit_fail {
+                let rendered = match format {
+                    ReportFormat::Text => render_diff_text(&diff),
+                    ReportFormat::Json => render_diff_json(&diff),
+                    ReportFormat::Sarif => render_diff_sarif(&diff),
+                    ReportFormat::Markdown => render_diff_markdown(&diff),
+                    ReportFormat::Github => render_diff_github(&diff),
+                };
+                write_output(out_path.as_deref(), &rendered)?;
+            }
 
-            if fail_on_regression && diff.has_regression() {
+            if exit_fail {
                 Ok(ExitCode::from(1))
             } else {
                 Ok(ExitCode::SUCCESS)
@@ -538,8 +614,10 @@ fn run() -> Result<ExitCode, String> {
                         format = match parse_format(&v)? {
                             ReportFormat::Text => ReportFormat::Text,
                             ReportFormat::Json => ReportFormat::Json,
+                            ReportFormat::Markdown => ReportFormat::Markdown,
                             _ => {
-                                return Err("profiles supports --format text or json".to_string());
+                                return Err("profiles supports --format text, json, or markdown"
+                                    .to_string());
                             }
                         };
                     }
@@ -556,6 +634,7 @@ fn run() -> Result<ExitCode, String> {
             let rendered = match format {
                 ReportFormat::Text => render_profiles_text(),
                 ReportFormat::Json => render_profiles_json(),
+                ReportFormat::Markdown => render_profiles_markdown(),
                 _ => unreachable!(),
             };
             write_output(out_path.as_deref(), &rendered)?;
