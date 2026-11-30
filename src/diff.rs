@@ -645,11 +645,11 @@ pub fn diff_directories(
     if before_map.is_empty() && after_map.is_empty() {
         if excluded > 0 {
             return Err(format!(
-                "no auditable ELF64/Mach-O binaries or .a archives found in either directory (skipped {skipped_non_elf} non-matching file(s), excluded {excluded} by pattern)"
+                "no auditable ELF64/Mach-O/PE32+ binaries or .a archives found in either directory (skipped {skipped_non_elf} non-matching file(s), excluded {excluded} by pattern)"
             ));
         }
         return Err(format!(
-            "no auditable ELF64/Mach-O binaries or .a archives found in either directory (skipped {skipped_non_elf} non-matching file(s))"
+            "no auditable ELF64/Mach-O/PE32+ binaries or .a archives found in either directory (skipped {skipped_non_elf} non-matching file(s))"
         ));
     }
 

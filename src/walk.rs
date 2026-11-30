@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archive::{ARCHIVE_MAGIC, THIN_ARCHIVE_MAGIC};
 use crate::macho::{sniff_macho_or_fat_file, CPU_TYPE_ARM64, CPU_TYPE_X86_64, MH_MAGIC_64};
+use crate::pe::sniff_pe32plus_file;
 
 const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 const ELFCLASS64: u8 = 2;
@@ -207,7 +208,8 @@ pub fn is_auditable_header(header: &[u8]) -> bool {
 }
 
 /// Sniffs `path` to determine if it is an auditable ELF64, 64-bit Mach-O, validated
-/// Universal/Fat Mach-O binary, or Unix `.a` archive (skipping Java `.class` files).
+/// Universal/Fat Mach-O binary, 64-bit Windows PE32+ binary, or Unix `.a` archive
+/// (skipping Java `.class` files and non-PE DOS `MZ` files).
 pub fn sniff_file(path: &Path) -> std::io::Result<bool> {
     let mut file = File::open(path)?;
     let mut buf = [0u8; SNIFF_BYTES];
@@ -222,7 +224,10 @@ pub fn sniff_file(path: &Path) -> std::io::Result<bool> {
     if is_auditable_header(&buf[..filled]) {
         return Ok(true);
     }
-    sniff_macho_or_fat_file(&mut file, &buf[..filled])
+    if sniff_macho_or_fat_file(&mut file, &buf[..filled])? {
+        return Ok(true);
+    }
+    sniff_pe32plus_file(&mut file, &buf[..filled])
 }
 
 /// Expands explicit file and directory paths into a deterministic list of auditable targets.

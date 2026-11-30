@@ -1,6 +1,6 @@
 # isa-audit
 
-Static x86-64 and AArch64 ELF64 and Mach-O instruction auditor written in safe Rust with zero dependencies.
+Static x86-64 and AArch64 ELF64, Mach-O, and PE32+ instruction auditor written in safe Rust with zero dependencies.
 
 ![demo](assets/demo.png)
 
@@ -8,7 +8,7 @@ Static x86-64 and AArch64 ELF64 and Mach-O instruction auditor written in safe R
 
 A single stray `FMA3`, `AVX2`, `AVX-512`, or `ARM-SVE` instruction inside a rarely hit error path crashes older CPUs with `SIGILL` in production. Running tests only exercises code paths that actually execute.
 
-`isa-audit` scans every executable section across x86-64 and AArch64 ELF64 binaries (`SHF_EXECINSTR`, with `PT_LOAD` fallback on section-stripped files), little-endian 64-bit Mach-O binaries (`LC_SEGMENT_64` and `LC_SYMTAB`), macOS Universal/Fat containers (`FAT_MAGIC` / `FAT_MAGIC_64`), Unix `ar` (`.a` and GNU thin `!<thin>`) archives, and directory trees (`-r`). It resyncs at function symbol boundaries and reports the exact file, archive member or Fat slice, virtual address, symbol offset, and raw bytes of any forbidden instruction.
+`isa-audit` scans every executable section across x86-64 and AArch64 ELF64 binaries (`SHF_EXECINSTR`, with `PT_LOAD` fallback on section-stripped files), little-endian 64-bit Mach-O binaries (`LC_SEGMENT_64` and `LC_SYMTAB`), macOS Universal/Fat containers (`FAT_MAGIC` / `FAT_MAGIC_64`), Windows 64-bit PE32+ binaries (`AMD64`/`ARM64` `.exe` and `.dll`, with Export Directory and COFF symbol tables), Unix `ar` (`.a` and GNU thin `!<thin>`) archives, and directory trees (`-r`). It resyncs at function symbol boundaries and reports the exact file, archive member or Fat slice, virtual address, symbol offset, and raw bytes of any forbidden instruction.
 
 ## Usage
 
@@ -24,6 +24,7 @@ isa-audit check ./build/app --target avx-no-fma
 isa-audit check ./build/app --target x86-64-v2 --allow aes,pclmulqdq
 isa-audit check -r ./dist/arm64/ --target graviton3 --fail-fast --format github
 isa-audit check ./dist/macos-universal --arch x86-64 --target x86-64-v3
+isa-audit check ./dist/native.dll --target x86-64-v3 --by-symbol
 
 # Load repository policy from TOML and exempt runtime-dispatched symbols or IFUNCs
 isa-audit check -c isa-audit.toml --ignore-ifunc --allow-symbol "*_avx2=avx,avx2" ./build/app
@@ -114,7 +115,7 @@ Single-threaded release build on Linux x86-64 (50 iterations, 0 recovery steps):
 - Static scan only: cannot inspect JITed, encrypted, or self-modifying code.
 - Inline data tables placed inside `.text` without symbol markers can trigger byte-step resynchronization.
 - Recursive directory walks (`-r`) skip symbolic links to avoid symlink loops and duplicate scans.
-- Supports x86-64 and AArch64 ELF64 binaries, little-endian 64-bit Mach-O and Universal/Fat binaries, and Unix `ar` (`.a`, including GNU thin `!<thin>`) archives (no PE yet).
+- Supports 64-bit x86-64 and AArch64 ELF64 binaries, little-endian 64-bit Mach-O and Universal/Fat binaries, Windows 64-bit PE32+ binaries (`.exe`/`.dll`), and Unix `ar` (`.a`, including GNU thin `!<thin>`) archives (no 32-bit ELF32/Mach-O32/PE32).
 
 ## License
 

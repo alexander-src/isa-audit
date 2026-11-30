@@ -67,7 +67,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".SH NAME");
     let _ = writeln!(
         out,
-        "isa\\-audit \\- static x86\\-64 and AArch64 ELF64, Mach\\-O, and archive ISA feature auditor"
+        "isa\\-audit \\- static x86\\-64 and AArch64 ELF64, Mach\\-O, PE32+, and archive ISA feature auditor"
     );
 
     // SYNOPSIS
@@ -125,12 +125,12 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(
         out,
-        "statically decodes every executable instruction in x86\\-64 and AArch64 ELF64 binaries (EM_X86_64, EM_AARCH64), little\\-endian 64\\-bit Mach\\-O binaries (MH_MAGIC_64), macOS Universal/Fat containers (FAT_MAGIC, FAT_MAGIC_64), Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
+        "statically decodes every executable instruction in x86\\-64 and AArch64 ELF64 binaries (EM_X86_64, EM_AARCH64), little\\-endian 64\\-bit Mach\\-O binaries (MH_MAGIC_64), macOS Universal/Fat containers (FAT_MAGIC, FAT_MAGIC_64), Windows 64\\-bit PE32+ binaries (AMD64 0x8664 and ARM64 0xAA64 \\&.exe and \\&.dll), Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
         out,
-        "For ELF64 files it inspects all \\fBSHF_EXECINSTR\\fR sections (falling back to executable \\fBPT_LOAD\\fR segments on section\\-header\\-stripped binaries) and resynchronizes at \\fBSTT_FUNC\\fR and \\fBSTT_GNU_IFUNC\\fR symbol boundaries. For Mach\\-O 64\\-bit binaries it extracts executable \\fBLC_SEGMENT_64\\fR sections and \\fBLC_SYMTAB\\fR symbol spans; Universal/Fat slices are labeled \\fIpath\\fB(x86_64)\\fR and \\fIpath\\fB(arm64)\\fR while Java \\&.class files sharing the 0xCAFEBABE magic are skipped cleanly."
+        "For ELF64 files it inspects all \\fBSHF_EXECINSTR\\fR sections (falling back to executable \\fBPT_LOAD\\fR segments on section\\-header\\-stripped binaries) and resynchronizes at \\fBSTT_FUNC\\fR and \\fBSTT_GNU_IFUNC\\fR symbol boundaries. For Mach\\-O 64\\-bit binaries it extracts executable \\fBLC_SEGMENT_64\\fR sections and \\fBLC_SYMTAB\\fR symbol spans; Universal/Fat slices are labeled \\fIpath\\fB(x86_64)\\fR and \\fIpath\\fB(arm64)\\fR while Java \\&.class files sharing the 0xCAFEBABE magic are skipped cleanly. For Windows PE32+ binaries it extracts executable/code sections (trimmed to \\fBmin(SizeOfRawData, VirtualSize)\\fR) and resolves symbol spans from both the Export Directory Table and optional COFF symbol tables while skipping non\\-PE DOS \\fBMZ\\fR files during directory walks."
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
@@ -545,6 +545,19 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
         out,
+        "Audit a Windows PE32+ DLL with export symbol attribution and check against x86\\-64\\-v3:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit check ./dist/native.dll \\-\\-target x86\\-64\\-v3 \\-\\-by\\-symbol"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
         "Save a JSON ISA baseline in CI and diff a new build against it as an HTML report:"
     );
     let _ = writeln!(out, ".RS");
@@ -666,6 +679,7 @@ mod tests {
             "html",
             "json",
             "text",
+            "PE32+",
         ] {
             assert!(page.contains(flag), "manpage missing '{flag}'");
         }

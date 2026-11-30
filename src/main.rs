@@ -115,7 +115,7 @@ fn help_text(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Root => {
             "\
-isa-audit: x86-64/AArch64 ELF64, Mach-O 64-bit, Universal/Fat, and Unix .a ISA auditor and CI gate
+isa-audit: x86-64/AArch64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+, and Unix .a ISA auditor and CI gate
 
 USAGE:
   isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64]
@@ -1178,12 +1178,12 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     if discovered.files.is_empty() {
         if discovered.excluded > 0 {
             return Err(format!(
-                "no auditable ELF64/Mach-O binaries or .a archives found (skipped {} non-matching file(s), excluded {} by pattern)",
+                "no auditable ELF64/Mach-O/PE32+ binaries or .a archives found (skipped {} non-matching file(s), excluded {} by pattern)",
                 discovered.skipped_non_elf, discovered.excluded
             ));
         }
         return Err(format!(
-            "no auditable ELF64/Mach-O binaries or .a archives found (skipped {} non-matching file(s))",
+            "no auditable ELF64/Mach-O/PE32+ binaries or .a archives found (skipped {} non-matching file(s))",
             discovered.skipped_non_elf
         ));
     }
