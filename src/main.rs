@@ -10,31 +10,90 @@ use std::time::Instant;
 
 use isa_audit::analyzer::{audit_archive, audit_input, audit_path, diff_reports, AuditOptions};
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
+use isa_audit::completions::{render_completions, Shell};
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetProfile};
 use isa_audit::report::{
     render_batch_github, render_batch_json, render_batch_markdown, render_batch_sarif,
-    render_batch_text, render_diff_github, render_diff_json, render_diff_markdown,
-    render_diff_sarif, render_diff_text, render_github, render_json, render_markdown,
-    render_profiles_json, render_profiles_markdown, render_profiles_text, render_sarif,
-    render_text, ReportFormat,
+    render_batch_text, render_bench_json, render_bench_text, render_diff_github, render_diff_json,
+    render_diff_markdown, render_diff_sarif, render_diff_text, render_github, render_json,
+    render_markdown, render_profiles_json, render_profiles_markdown, render_profiles_text,
+    render_sarif, render_text, BenchReport, ReportFormat,
 };
 use isa_audit::walk::{discover_targets, DiscoverOptions};
 
-fn usage() -> &'static str {
-    "\
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelpTopic {
+    Root,
+    Scan,
+    Check,
+    Diff,
+    Bench,
+    Profiles,
+    Completions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuditArgs {
+    paths: Vec<PathBuf>,
+    opts: AuditOptions,
+    format: ReportFormat,
+    out: Option<PathBuf>,
+    top_n: usize,
+    recursive: bool,
+    quiet: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Command {
+    Help(HelpTopic),
+    Version,
+    Scan(AuditArgs),
+    Check(AuditArgs),
+    Diff {
+        before: PathBuf,
+        after: PathBuf,
+        section_filter: Option<String>,
+        format: ReportFormat,
+        out: Option<PathBuf>,
+        fail_on_regression: bool,
+        quiet: bool,
+    },
+    Bench {
+        path: PathBuf,
+        iterations: usize,
+        section_filter: Option<String>,
+        format: ReportFormat,
+        out: Option<PathBuf>,
+    },
+    Profiles {
+        format: ReportFormat,
+        out: Option<PathBuf>,
+    },
+    Completions {
+        shell: Shell,
+        out: Option<PathBuf>,
+    },
+}
+
+fn help_text(topic: HelpTopic) -> &'static str {
+    match topic {
+        HelpTopic::Root => {
+            "\
 isa-audit: x86-64 ELF64 binary and Unix .a archive ISA feature auditor and CI gate
 
 USAGE:
-  isa-audit scan     <path>...          [-r] [-q] [--format text|json|sarif|markdown|github]
-                                        [--out FILE] [--section NAME] [--by-symbol] [--top N]
-  isa-audit check    <path>...          [--target PROFILE] [--allow FEAT,...] [--forbid FEAT,...]
-                                        [-r] [-q] [--format text|json|sarif|markdown|github]
-                                        [--out FILE] [--section NAME] [--by-symbol]
-                                        [--max-findings N] [--top N]
-  isa-audit diff     <before> <after>   [-q] [--format text|json|sarif|markdown|github]
-                                        [--out FILE] [--section NAME] [--fail-on-regression]
-  isa-audit bench    <binary|archive.a> [--iterations N]
-  isa-audit profiles [--format text|json|markdown] [--out FILE]
+  isa-audit scan        <path>...          [-r] [-q] [--format text|json|sarif|markdown|github]
+                                           [--out FILE] [--section NAME] [--by-symbol] [--top N]
+  isa-audit check       <path>...          [--target PROFILE] [--allow FEAT,...] [--forbid FEAT,...]
+                                           [-r] [-q] [--format text|json|sarif|markdown|github]
+                                           [--out FILE] [--section NAME] [--by-symbol]
+                                           [--max-findings N] [--top N]
+  isa-audit diff        <before> <after>   [-q] [--format text|json|sarif|markdown|github]
+                                           [--out FILE] [--section NAME] [--fail-on-regression]
+  isa-audit bench       <binary|archive.a> [--iterations N] [--format text|json]
+                                           [--section NAME] [--out FILE]
+  isa-audit profiles    [--format text|json|markdown] [--out FILE]
+  isa-audit completions <bash|zsh|fish>    [--out FILE]
 
 PROFILES:
   x86-64-v1       Baseline x86-64 (SSE/SSE2)
@@ -55,11 +114,8 @@ EXIT CODES:
   1  Policy check failed or --fail-on-regression detected newly added ISA extensions
   2  CLI argument, I/O, archive, or ELF parse error
 "
-}
-
-fn subcommand_usage(cmd: &str) -> Option<&'static str> {
-    match cmd {
-        "scan" => Some(
+        }
+        HelpTopic::Scan => {
             "\
 USAGE:
   isa-audit scan [OPTIONS] [--] <path>...
@@ -73,9 +129,9 @@ OPTIONS:
       --by-symbol                                 Group non-baseline ISA extensions by function symbol
       --top <N>                                   Maximum findings/symbols shown in text/markdown (default: 25)
   -h, --help                                      Show this help message
-",
-        ),
-        "check" => Some(
+"
+        }
+        HelpTopic::Check => {
             "\
 USAGE:
   isa-audit check [OPTIONS] [--] <path>...
@@ -97,9 +153,9 @@ OPTIONS:
 PRECEDENCE:
   --target sets the initial forbidden set; --allow removes exceptions from it;
   --forbid always takes precedence over --allow.
-",
-        ),
-        "diff" => Some(
+"
+        }
+        HelpTopic::Diff => {
             "\
 USAGE:
   isa-audit diff [OPTIONS] [--] <before> <after>
@@ -111,19 +167,22 @@ OPTIONS:
   -s, --section <NAME>                            Diff only executable section NAME (errors if unmatched)
       --fail-on-regression                        Exit 1 if <after> introduces new ISA extensions
   -h, --help                                      Show this help message
-",
-        ),
-        "bench" => Some(
+"
+        }
+        HelpTopic::Bench => {
             "\
 USAGE:
   isa-audit bench [OPTIONS] [--] <binary|archive.a>
 
 OPTIONS:
   -n, --iterations <N>                     Number of decode passes to time (default: 50)
+  -f, --format <text|json>                 Output format (default: text)
+  -o, --out <FILE>                         Write output to FILE instead of stdout
+  -s, --section <NAME>                     Benchmark only executable section NAME (errors if unmatched)
   -h, --help                               Show this help message
-",
-        ),
-        "profiles" => Some(
+"
+        }
+        HelpTopic::Profiles => {
             "\
 USAGE:
   isa-audit profiles [OPTIONS]
@@ -132,8 +191,29 @@ OPTIONS:
   -f, --format <text|json|markdown>        Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
-",
-        ),
+"
+        }
+        HelpTopic::Completions => {
+            "\
+USAGE:
+  isa-audit completions [OPTIONS] <bash|zsh|fish>
+
+OPTIONS:
+  -o, --out <FILE>                         Write completion script to FILE instead of stdout
+  -h, --help                               Show this help message
+"
+        }
+    }
+}
+
+fn parse_help_topic(sub: &str) -> Option<HelpTopic> {
+    match sub {
+        "scan" => Some(HelpTopic::Scan),
+        "check" => Some(HelpTopic::Check),
+        "diff" => Some(HelpTopic::Diff),
+        "bench" => Some(HelpTopic::Bench),
+        "profiles" => Some(HelpTopic::Profiles),
+        "completions" => Some(HelpTopic::Completions),
         _ => None,
     }
 }
@@ -151,9 +231,10 @@ fn parse_format(val: &str) -> Result<ReportFormat, String> {
     }
 }
 
-fn write_output(out_path: Option<&str>, rendered: &str) -> Result<(), String> {
+fn write_output(out_path: Option<&Path>, rendered: &str) -> Result<(), String> {
     if let Some(path) = out_path {
-        fs::write(path, rendered).map_err(|e| format!("failed to write '{path}': {e}"))?;
+        fs::write(path, rendered)
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
     } else {
         print!("{rendered}");
     }
@@ -195,289 +276,508 @@ fn reject_inline_value(flag: &str, inline: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn run() -> Result<ExitCode, String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+fn parse_args(args: &[String]) -> Result<Command, String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
-        print!("{}", usage());
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Command::Help(HelpTopic::Root));
     }
     if args[0] == "help" {
         if let Some(sub) = args.get(1) {
-            if let Some(text) = subcommand_usage(sub) {
-                print!("{text}");
-                return Ok(ExitCode::SUCCESS);
+            if let Some(topic) = parse_help_topic(sub) {
+                return Ok(Command::Help(topic));
             }
             return Err(format!("unknown subcommand '{sub}' (run --help for usage)"));
         }
-        print!("{}", usage());
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Command::Help(HelpTopic::Root));
     }
     if matches!(args[0].as_str(), "-V" | "--version") {
-        println!("isa-audit {}", env!("CARGO_PKG_VERSION"));
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Command::Version);
     }
 
     let cmd = args[0].as_str();
     match cmd {
-        "scan" | "check" => {
-            let mut paths: Vec<String> = Vec::new();
-            let mut format = ReportFormat::Text;
-            let mut out_path: Option<String> = None;
-            let mut section_filter: Option<String> = None;
-            let mut target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
-            let mut explicit_allow: BTreeSet<IsaFeature> = BTreeSet::new();
-            let mut explicit_forbid: BTreeSet<IsaFeature> = BTreeSet::new();
-            let mut has_target = false;
-            let mut max_findings: usize = 50;
-            let mut top_n: usize = 25;
-            let mut by_symbol = false;
-            let mut recursive = false;
-            let mut quiet = false;
-            let mut end_of_opts = false;
+        "scan" | "check" => parse_scan_or_check(cmd, &args[1..]),
+        "diff" => parse_diff(&args[1..]),
+        "bench" => parse_bench(&args[1..]),
+        "profiles" => parse_profiles(&args[1..]),
+        "completions" => parse_completions(&args[1..]),
+        other => Err(format!(
+            "unknown subcommand '{other}' (run --help for usage)"
+        )),
+    }
+}
 
-            let mut i = 1;
-            while i < args.len() {
-                let raw_arg = args[i].as_str();
-                if !end_of_opts && raw_arg == "--" {
-                    end_of_opts = true;
-                    i += 1;
-                    continue;
-                }
-                if end_of_opts || !raw_arg.starts_with('-') {
-                    paths.push(raw_arg.to_string());
-                    i += 1;
-                    continue;
-                }
+fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut format = ReportFormat::Text;
+    let mut out: Option<PathBuf> = None;
+    let mut section_filter: Option<String> = None;
+    let mut target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut explicit_allow: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut explicit_forbid: BTreeSet<IsaFeature> = BTreeSet::new();
+    let mut has_target = false;
+    let mut max_findings: usize = 50;
+    let mut top_n: usize = 25;
+    let mut by_symbol = false;
+    let mut recursive = false;
+    let mut quiet = false;
+    let mut end_of_opts = false;
 
-                let (flag, inline) = split_flag(raw_arg);
-                match flag {
-                    "-h" | "--help" => {
-                        reject_inline_value(flag, inline)?;
-                        print!("{}", subcommand_usage(cmd).unwrap());
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    "-r" | "--recursive" => {
-                        reject_inline_value(flag, inline)?;
-                        recursive = true;
-                    }
-                    "-q" | "--quiet" => {
-                        reject_inline_value(flag, inline)?;
-                        quiet = true;
-                    }
-                    "--format" | "-f" => {
-                        let v = take_value(&args, &mut i, "--format", inline)?;
-                        format = parse_format(&v)?;
-                    }
-                    "--out" | "-o" => {
-                        out_path = Some(take_value(&args, &mut i, "--out", inline)?);
-                    }
-                    "--section" | "-s" => {
-                        section_filter = Some(take_value(&args, &mut i, "--section", inline)?);
-                    }
-                    "--target" | "-t" => {
-                        let v = take_value(&args, &mut i, "--target", inline)?;
-                        let profile = TargetProfile::from_str(&v)?;
-                        has_target = true;
-                        target_forbidden.extend(profile.forbidden_features());
-                    }
-                    "--allow" => {
-                        if cmd != "check" {
-                            return Err("--allow is only supported with 'check'".to_string());
-                        }
-                        let v = take_value(&args, &mut i, "--allow", inline)?;
-                        explicit_allow.extend(parse_feature_list(&v)?);
-                    }
-                    "--forbid" => {
-                        let v = take_value(&args, &mut i, "--forbid", inline)?;
-                        explicit_forbid.extend(parse_feature_list(&v)?);
-                    }
-                    "--max-findings" => {
-                        let v = take_value(&args, &mut i, "--max-findings", inline)?;
-                        max_findings = v
-                            .parse::<usize>()
-                            .map_err(|_| format!("invalid --max-findings '{v}'"))?;
-                    }
-                    "--top" => {
-                        let v = take_value(&args, &mut i, "--top", inline)?;
-                        top_n = v
-                            .parse::<usize>()
-                            .map_err(|_| format!("invalid --top '{v}'"))?;
-                    }
-                    "--by-symbol" => {
-                        reject_inline_value(flag, inline)?;
-                        by_symbol = true;
-                    }
-                    _ => {
-                        return Err(format!("unknown flag '{raw_arg}'"));
-                    }
-                }
-                i += 1;
-            }
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || !raw_arg.starts_with('-') {
+            paths.push(PathBuf::from(raw_arg));
+            i += 1;
+            continue;
+        }
 
-            if paths.is_empty() {
-                return Err(format!("missing <path> argument for '{cmd}'"));
-            }
-            if cmd == "check" && !has_target && explicit_forbid.is_empty() {
-                return Err(
-                    "check requires at least one of --target <profile> or --forbid <features>"
-                        .to_string(),
-                );
-            }
-
-            // Policy precedence: --target forbidden set, minus --allow, plus --forbid.
-            let mut forbidden = target_forbidden;
-            for feat in &explicit_allow {
-                forbidden.remove(feat);
-            }
-            forbidden.extend(explicit_forbid);
-
-            let opts = AuditOptions {
-                section_filter,
-                forbidden,
-                max_findings,
-                by_symbol,
-            };
-
-            let any_input_is_dir = paths
-                .iter()
-                .any(|p| fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false));
-            let is_batch = paths.len() > 1 || recursive || any_input_is_dir;
-
-            if !is_batch {
-                let report = audit_path(&paths[0], &opts)?;
-                let exit_fail = cmd == "check" && !report.passed();
-
-                if out_path.is_some() || !quiet || exit_fail {
-                    let rendered = match format {
-                        ReportFormat::Text => render_text(&report, top_n),
-                        ReportFormat::Json => render_json(&report),
-                        ReportFormat::Sarif => render_sarif(&report),
-                        ReportFormat::Markdown => render_markdown(&report, top_n),
-                        ReportFormat::Github => render_github(&report),
-                    };
-                    write_output(out_path.as_deref(), &rendered)?;
-                }
-
-                if exit_fail {
-                    Ok(ExitCode::from(1))
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                let topic = if cmd == "check" {
+                    HelpTopic::Check
                 } else {
-                    Ok(ExitCode::SUCCESS)
+                    HelpTopic::Scan
+                };
+                return Ok(Command::Help(topic));
+            }
+            "-r" | "--recursive" => {
+                reject_inline_value(flag, inline)?;
+                recursive = true;
+            }
+            "-q" | "--quiet" => {
+                reject_inline_value(flag, inline)?;
+                quiet = true;
+            }
+            "--format" | "-f" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = parse_format(&v)?;
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            "--section" | "-s" => {
+                section_filter = Some(take_value(rest, &mut i, "--section", inline)?);
+            }
+            "--target" | "-t" => {
+                let v = take_value(rest, &mut i, "--target", inline)?;
+                let profile = TargetProfile::from_str(&v)?;
+                has_target = true;
+                target_forbidden.extend(profile.forbidden_features());
+            }
+            "--allow" => {
+                if cmd != "check" {
+                    return Err("--allow is only supported with 'check'".to_string());
                 }
-            } else {
-                let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-                let discovered = discover_targets(&path_bufs, &DiscoverOptions { recursive })?;
-                if discovered.files.is_empty() {
-                    return Err(format!(
-                        "no x86-64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s))",
-                        discovered.skipped_non_elf
-                    ));
-                }
-
-                let mut reports = Vec::with_capacity(discovered.files.len());
-                for file in &discovered.files {
-                    reports.push(audit_path(file, &opts)?);
-                }
-
-                let exit_fail = cmd == "check" && reports.iter().any(|r| !r.passed());
-                if out_path.is_some() || !quiet || exit_fail {
-                    let rendered = match format {
-                        ReportFormat::Text => {
-                            render_batch_text(&reports, discovered.skipped_non_elf, top_n)
-                        }
-                        ReportFormat::Json => {
-                            render_batch_json(&reports, discovered.skipped_non_elf)
-                        }
-                        ReportFormat::Sarif => render_batch_sarif(&reports),
-                        ReportFormat::Markdown => {
-                            render_batch_markdown(&reports, discovered.skipped_non_elf, top_n)
-                        }
-                        ReportFormat::Github => render_batch_github(&reports),
-                    };
-                    write_output(out_path.as_deref(), &rendered)?;
-                }
-
-                if exit_fail {
-                    Ok(ExitCode::from(1))
-                } else {
-                    Ok(ExitCode::SUCCESS)
-                }
+                let v = take_value(rest, &mut i, "--allow", inline)?;
+                explicit_allow.extend(parse_feature_list(&v)?);
+            }
+            "--forbid" => {
+                let v = take_value(rest, &mut i, "--forbid", inline)?;
+                explicit_forbid.extend(parse_feature_list(&v)?);
+            }
+            "--max-findings" => {
+                let v = take_value(rest, &mut i, "--max-findings", inline)?;
+                max_findings = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --max-findings '{v}'"))?;
+            }
+            "--top" => {
+                let v = take_value(rest, &mut i, "--top", inline)?;
+                top_n = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --top '{v}'"))?;
+            }
+            "--by-symbol" => {
+                reject_inline_value(flag, inline)?;
+                by_symbol = true;
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
             }
         }
-        "diff" => {
-            let mut paths: Vec<String> = Vec::new();
-            let mut format = ReportFormat::Text;
-            let mut out_path: Option<String> = None;
-            let mut section_filter: Option<String> = None;
-            let mut fail_on_regression = false;
-            let mut quiet = false;
-            let mut end_of_opts = false;
+        i += 1;
+    }
 
-            let mut i = 1;
-            while i < args.len() {
-                let raw_arg = args[i].as_str();
-                if !end_of_opts && raw_arg == "--" {
-                    end_of_opts = true;
-                    i += 1;
-                    continue;
-                }
-                if end_of_opts || !raw_arg.starts_with('-') {
-                    if paths.len() >= 2 {
-                        return Err(format!("unexpected positional argument '{raw_arg}'"));
-                    }
-                    paths.push(raw_arg.to_string());
-                    i += 1;
-                    continue;
-                }
+    if paths.is_empty() {
+        return Err(format!("missing <path> argument for '{cmd}'"));
+    }
+    if cmd == "check" && !has_target && explicit_forbid.is_empty() {
+        return Err(
+            "check requires at least one of --target <profile> or --forbid <features>".to_string(),
+        );
+    }
 
-                let (flag, inline) = split_flag(raw_arg);
-                match flag {
-                    "-h" | "--help" => {
-                        reject_inline_value(flag, inline)?;
-                        print!("{}", subcommand_usage("diff").unwrap());
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    "-q" | "--quiet" => {
-                        reject_inline_value(flag, inline)?;
-                        quiet = true;
-                    }
-                    "--format" | "-f" => {
-                        let v = take_value(&args, &mut i, "--format", inline)?;
-                        format = parse_format(&v)?;
-                    }
-                    "--out" | "-o" => {
-                        out_path = Some(take_value(&args, &mut i, "--out", inline)?);
-                    }
-                    "--section" | "-s" => {
-                        section_filter = Some(take_value(&args, &mut i, "--section", inline)?);
-                    }
-                    "--fail-on-regression" => {
-                        reject_inline_value(flag, inline)?;
-                        fail_on_regression = true;
-                    }
+    // Policy precedence: --target forbidden set, minus --allow, plus --forbid.
+    let mut forbidden = target_forbidden;
+    for feat in &explicit_allow {
+        forbidden.remove(feat);
+    }
+    forbidden.extend(explicit_forbid);
+
+    let opts = AuditOptions {
+        section_filter,
+        forbidden,
+        max_findings,
+        by_symbol,
+    };
+
+    let audit_args = AuditArgs {
+        paths,
+        opts,
+        format,
+        out,
+        top_n,
+        recursive,
+        quiet,
+    };
+
+    if cmd == "check" {
+        Ok(Command::Check(audit_args))
+    } else {
+        Ok(Command::Scan(audit_args))
+    }
+}
+
+fn parse_diff(rest: &[String]) -> Result<Command, String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut format = ReportFormat::Text;
+    let mut out: Option<PathBuf> = None;
+    let mut section_filter: Option<String> = None;
+    let mut fail_on_regression = false;
+    let mut quiet = false;
+    let mut end_of_opts = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || !raw_arg.starts_with('-') {
+            if paths.len() >= 2 {
+                return Err(format!("unexpected positional argument '{raw_arg}'"));
+            }
+            paths.push(PathBuf::from(raw_arg));
+            i += 1;
+            continue;
+        }
+
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Diff));
+            }
+            "-q" | "--quiet" => {
+                reject_inline_value(flag, inline)?;
+                quiet = true;
+            }
+            "--format" | "-f" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = parse_format(&v)?;
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            "--section" | "-s" => {
+                section_filter = Some(take_value(rest, &mut i, "--section", inline)?);
+            }
+            "--fail-on-regression" => {
+                reject_inline_value(flag, inline)?;
+                fail_on_regression = true;
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    if paths.len() != 2 {
+        return Err("diff requires two arguments: <before> <after>".to_string());
+    }
+
+    let mut iter = paths.into_iter();
+    let before = iter.next().unwrap();
+    let after = iter.next().unwrap();
+    Ok(Command::Diff {
+        before,
+        after,
+        section_filter,
+        format,
+        out,
+        fail_on_regression,
+        quiet,
+    })
+}
+
+fn parse_bench(rest: &[String]) -> Result<Command, String> {
+    let mut path: Option<PathBuf> = None;
+    let mut iterations: usize = 50;
+    let mut section_filter: Option<String> = None;
+    let mut format = ReportFormat::Text;
+    let mut out: Option<PathBuf> = None;
+    let mut end_of_opts = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || !raw_arg.starts_with('-') {
+            if path.is_some() {
+                return Err(format!("unexpected positional argument '{raw_arg}'"));
+            }
+            path = Some(PathBuf::from(raw_arg));
+            i += 1;
+            continue;
+        }
+
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Bench));
+            }
+            "--iterations" | "-n" => {
+                let v = take_value(rest, &mut i, "--iterations", inline)?;
+                iterations = v
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("invalid --iterations '{v}'"))?;
+            }
+            "--format" | "-f" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = match parse_format(&v)? {
+                    ReportFormat::Text => ReportFormat::Text,
+                    ReportFormat::Json => ReportFormat::Json,
+                    _ => return Err("bench supports --format text or json".to_string()),
+                };
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            "--section" | "-s" => {
+                section_filter = Some(take_value(rest, &mut i, "--section", inline)?);
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    let path = path.ok_or_else(|| "missing <binary> argument for 'bench'".to_string())?;
+    Ok(Command::Bench {
+        path,
+        iterations,
+        section_filter,
+        format,
+        out,
+    })
+}
+
+fn parse_profiles(rest: &[String]) -> Result<Command, String> {
+    let mut format = ReportFormat::Text;
+    let mut out: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !raw_arg.starts_with('-') {
+            return Err(format!("unexpected positional argument '{raw_arg}'"));
+        }
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Profiles));
+            }
+            "--format" | "-f" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = match parse_format(&v)? {
+                    ReportFormat::Text => ReportFormat::Text,
+                    ReportFormat::Json => ReportFormat::Json,
+                    ReportFormat::Markdown => ReportFormat::Markdown,
                     _ => {
-                        return Err(format!("unknown flag '{raw_arg}'"));
+                        return Err(
+                            "profiles supports --format text, json, or markdown".to_string()
+                        );
                     }
-                }
-                i += 1;
+                };
             }
-
-            if paths.len() != 2 {
-                return Err("diff requires two arguments: <before> <after>".to_string());
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
             }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
 
-            let before_path = &paths[0];
-            let after_path = &paths[1];
+    Ok(Command::Profiles { format, out })
+}
 
+fn parse_completions(rest: &[String]) -> Result<Command, String> {
+    let mut shell: Option<Shell> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut end_of_opts = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || !raw_arg.starts_with('-') {
+            if shell.is_some() {
+                return Err(format!("unexpected positional argument '{raw_arg}'"));
+            }
+            shell = Some(Shell::parse(raw_arg)?);
+            i += 1;
+            continue;
+        }
+
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Completions));
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    let shell = shell.ok_or_else(|| {
+        "missing <shell> argument for 'completions' (expected bash, zsh, or fish)".to_string()
+    })?;
+    Ok(Command::Completions { shell, out })
+}
+
+fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
+    let out = args.out.as_deref();
+    let any_input_is_dir = args
+        .paths
+        .iter()
+        .any(|p| fs::metadata(p).map(|m| m.is_dir()).unwrap_or(false));
+    let is_batch = args.paths.len() > 1 || args.recursive || any_input_is_dir;
+
+    if !is_batch {
+        let report = audit_path(&args.paths[0], &args.opts)?;
+        let exit_fail = is_check && !report.passed();
+
+        if out.is_some() || !args.quiet || exit_fail {
+            let rendered = match args.format {
+                ReportFormat::Text => render_text(&report, args.top_n),
+                ReportFormat::Json => render_json(&report),
+                ReportFormat::Sarif => render_sarif(&report),
+                ReportFormat::Markdown => render_markdown(&report, args.top_n),
+                ReportFormat::Github => render_github(&report),
+            };
+            write_output(out, &rendered)?;
+        }
+
+        return Ok(if exit_fail {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        });
+    }
+
+    let discovered = discover_targets(
+        &args.paths,
+        &DiscoverOptions {
+            recursive: args.recursive,
+        },
+    )?;
+    if discovered.files.is_empty() {
+        return Err(format!(
+            "no x86-64 ELF64 binaries or .a archives found (skipped {} non-ELF file(s))",
+            discovered.skipped_non_elf
+        ));
+    }
+
+    let mut reports = Vec::with_capacity(discovered.files.len());
+    for file in &discovered.files {
+        reports.push(audit_path(file, &args.opts)?);
+    }
+
+    let exit_fail = is_check && reports.iter().any(|r| !r.passed());
+    if out.is_some() || !args.quiet || exit_fail {
+        let rendered = match args.format {
+            ReportFormat::Text => {
+                render_batch_text(&reports, discovered.skipped_non_elf, args.top_n)
+            }
+            ReportFormat::Json => render_batch_json(&reports, discovered.skipped_non_elf),
+            ReportFormat::Sarif => render_batch_sarif(&reports),
+            ReportFormat::Markdown => {
+                render_batch_markdown(&reports, discovered.skipped_non_elf, args.top_n)
+            }
+            ReportFormat::Github => render_batch_github(&reports),
+        };
+        write_output(out, &rendered)?;
+    }
+
+    Ok(if exit_fail {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn exec(cmd: Command) -> Result<ExitCode, String> {
+    match cmd {
+        Command::Help(topic) => {
+            print!("{}", help_text(topic));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Version => {
+            println!("isa-audit {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Scan(args) => exec_audit(false, &args),
+        Command::Check(args) => exec_audit(true, &args),
+        Command::Diff {
+            before,
+            after,
+            section_filter,
+            format,
+            out,
+            fail_on_regression,
+            quiet,
+        } => {
             let opts = AuditOptions {
                 section_filter,
                 ..AuditOptions::default()
             };
-            let before_rep = audit_path(before_path, &opts)?;
-            let after_rep = audit_path(after_path, &opts)?;
+            let before_rep = audit_path(&before, &opts)?;
+            let after_rep = audit_path(&after, &opts)?;
             let diff = diff_reports(&before_rep, &after_rep);
 
             let exit_fail = fail_on_regression && diff.has_regression();
-            if out_path.is_some() || !quiet || exit_fail {
+            if out.is_some() || !quiet || exit_fail {
                 let rendered = match format {
                     ReportFormat::Text => render_diff_text(&diff),
                     ReportFormat::Json => render_diff_json(&diff),
@@ -485,68 +785,33 @@ fn run() -> Result<ExitCode, String> {
                     ReportFormat::Markdown => render_diff_markdown(&diff),
                     ReportFormat::Github => render_diff_github(&diff),
                 };
-                write_output(out_path.as_deref(), &rendered)?;
+                write_output(out.as_deref(), &rendered)?;
             }
 
-            if exit_fail {
-                Ok(ExitCode::from(1))
+            Ok(if exit_fail {
+                ExitCode::from(1)
             } else {
-                Ok(ExitCode::SUCCESS)
-            }
+                ExitCode::SUCCESS
+            })
         }
-        "bench" => {
-            let mut path: Option<String> = None;
-            let mut iterations: usize = 50;
-            let mut end_of_opts = false;
-            let mut i = 1;
-            while i < args.len() {
-                let raw_arg = args[i].as_str();
-                if !end_of_opts && raw_arg == "--" {
-                    end_of_opts = true;
-                    i += 1;
-                    continue;
-                }
-                if end_of_opts || !raw_arg.starts_with('-') {
-                    if path.is_some() {
-                        return Err(format!("unexpected positional argument '{raw_arg}'"));
-                    }
-                    path = Some(raw_arg.to_string());
-                    i += 1;
-                    continue;
-                }
+        Command::Bench {
+            path,
+            iterations,
+            section_filter,
+            format,
+            out,
+        } => {
+            let binary_path = path.to_string_lossy().into_owned();
+            let raw =
+                fs::read(&path).map_err(|e| format!("failed to read '{binary_path}': {e}"))?;
 
-                let (flag, inline) = split_flag(raw_arg);
-                match flag {
-                    "-h" | "--help" => {
-                        reject_inline_value(flag, inline)?;
-                        print!("{}", subcommand_usage("bench").unwrap());
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    "--iterations" | "-n" => {
-                        let v = take_value(&args, &mut i, "--iterations", inline)?;
-                        iterations = v
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|&n| n > 0)
-                            .ok_or_else(|| format!("invalid --iterations '{v}'"))?;
-                    }
-                    _ => {
-                        return Err(format!("unknown flag '{raw_arg}'"));
-                    }
-                }
-                i += 1;
-            }
-
-            let binary_path =
-                path.ok_or_else(|| "missing <binary> argument for 'bench'".to_string())?;
-            let raw = fs::read(&binary_path)
-                .map_err(|e| format!("failed to read '{binary_path}': {e}"))?;
-
-            let opts = AuditOptions::default();
+            let opts = AuditOptions {
+                section_filter: section_filter.clone(),
+                ..AuditOptions::default()
+            };
             let owned_thin =
                 if is_thin_archive(&raw) {
-                    let p = Path::new(&binary_path);
-                    let base_dir = p
+                    let base_dir = path
                         .parent()
                         .filter(|d| !d.as_os_str().is_empty())
                         .unwrap_or_else(|| Path::new("."));
@@ -576,74 +841,50 @@ fn run() -> Result<ExitCode, String> {
                 total_insns += r.total_instructions;
                 total_bytes += r.total_bytes_scanned;
             }
-            let elapsed = start.elapsed().as_secs_f64().max(1e-9);
-            let mb_per_sec = (total_bytes as f64 / (1024.0 * 1024.0)) / elapsed;
-            let mins_per_sec = (total_insns as f64 / 1_000_000.0) / elapsed;
+            let elapsed_secs = start.elapsed().as_secs_f64().max(1e-9);
+            let mib_per_sec = (total_bytes as f64 / (1024.0 * 1024.0)) / elapsed_secs;
+            let m_insns_per_sec = (total_insns as f64 / 1_000_000.0) / elapsed_secs;
 
-            println!("isa-audit benchmark: {binary_path}");
-            println!(
-                "  executable bytes : {} ({} instructions/pass)",
-                warmup.total_bytes_scanned, warmup.total_instructions
-            );
-            println!("  iterations       : {iterations}");
-            println!("  elapsed          : {:.4} s", elapsed);
-            println!(
-                "  throughput       : {:.2} MiB/s ({:.2} M insns/s)",
-                mb_per_sec, mins_per_sec
-            );
+            let bench = BenchReport {
+                path: binary_path,
+                section_filter,
+                executable_bytes: warmup.total_bytes_scanned,
+                instructions_per_pass: warmup.total_instructions,
+                iterations,
+                elapsed_secs,
+                mib_per_sec,
+                m_insns_per_sec,
+            };
+            let rendered = match format {
+                ReportFormat::Text => render_bench_text(&bench),
+                ReportFormat::Json => render_bench_json(&bench),
+                _ => unreachable!(),
+            };
+            write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)
         }
-        "profiles" => {
-            let mut format = ReportFormat::Text;
-            let mut out_path: Option<String> = None;
-            let mut i = 1;
-            while i < args.len() {
-                let raw_arg = args[i].as_str();
-                if !raw_arg.starts_with('-') {
-                    return Err(format!("unexpected positional argument '{raw_arg}'"));
-                }
-                let (flag, inline) = split_flag(raw_arg);
-                match flag {
-                    "-h" | "--help" => {
-                        reject_inline_value(flag, inline)?;
-                        print!("{}", subcommand_usage("profiles").unwrap());
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    "--format" | "-f" => {
-                        let v = take_value(&args, &mut i, "--format", inline)?;
-                        format = match parse_format(&v)? {
-                            ReportFormat::Text => ReportFormat::Text,
-                            ReportFormat::Json => ReportFormat::Json,
-                            ReportFormat::Markdown => ReportFormat::Markdown,
-                            _ => {
-                                return Err("profiles supports --format text, json, or markdown"
-                                    .to_string());
-                            }
-                        };
-                    }
-                    "--out" | "-o" => {
-                        out_path = Some(take_value(&args, &mut i, "--out", inline)?);
-                    }
-                    _ => {
-                        return Err(format!("unknown flag '{raw_arg}'"));
-                    }
-                }
-                i += 1;
-            }
-
+        Command::Profiles { format, out } => {
             let rendered = match format {
                 ReportFormat::Text => render_profiles_text(),
                 ReportFormat::Json => render_profiles_json(),
                 ReportFormat::Markdown => render_profiles_markdown(),
                 _ => unreachable!(),
             };
-            write_output(out_path.as_deref(), &rendered)?;
+            write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)
         }
-        other => Err(format!(
-            "unknown subcommand '{other}' (run --help for usage)"
-        )),
+        Command::Completions { shell, out } => {
+            let rendered = render_completions(shell);
+            write_output(out.as_deref(), &rendered)?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
+}
+
+fn run() -> Result<ExitCode, String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let cmd = parse_args(&args)?;
+    exec(cmd)
 }
 
 fn main() -> ExitCode {
@@ -653,5 +894,223 @@ fn main() -> ExitCode {
             eprintln!("error: {msg}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_args_handles_help_and_version() {
+        assert_eq!(parse_args(&[]).unwrap(), Command::Help(HelpTopic::Root));
+        assert_eq!(
+            parse_args(&sv(&["--help"])).unwrap(),
+            Command::Help(HelpTopic::Root)
+        );
+        assert_eq!(
+            parse_args(&sv(&["-h"])).unwrap(),
+            Command::Help(HelpTopic::Root)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help"])).unwrap(),
+            Command::Help(HelpTopic::Root)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "scan"])).unwrap(),
+            Command::Help(HelpTopic::Scan)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "check"])).unwrap(),
+            Command::Help(HelpTopic::Check)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "diff"])).unwrap(),
+            Command::Help(HelpTopic::Diff)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "bench"])).unwrap(),
+            Command::Help(HelpTopic::Bench)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "profiles"])).unwrap(),
+            Command::Help(HelpTopic::Profiles)
+        );
+        assert_eq!(
+            parse_args(&sv(&["help", "completions"])).unwrap(),
+            Command::Help(HelpTopic::Completions)
+        );
+        assert_eq!(parse_args(&sv(&["--version"])).unwrap(), Command::Version);
+        assert_eq!(parse_args(&sv(&["-V"])).unwrap(), Command::Version);
+        assert!(parse_args(&sv(&["help", "unknown"])).is_err());
+        assert!(parse_args(&sv(&["unknown"])).is_err());
+    }
+
+    #[test]
+    fn parse_args_handles_scan_flags_recursive_quiet_and_dash_sentinel() {
+        let cmd = parse_args(&sv(&[
+            "scan",
+            "-r",
+            "-q",
+            "--format=github",
+            "--section=.text",
+            "--by-symbol",
+            "--top=10",
+            "--out=report.txt",
+            "--",
+            "-weird.elf",
+            "dir/",
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            cmd,
+            Command::Scan(AuditArgs {
+                paths: vec![PathBuf::from("-weird.elf"), PathBuf::from("dir/")],
+                opts: AuditOptions {
+                    section_filter: Some(".text".to_string()),
+                    forbidden: BTreeSet::new(),
+                    max_findings: 50,
+                    by_symbol: true,
+                },
+                format: ReportFormat::Github,
+                out: Some(PathBuf::from("report.txt")),
+                top_n: 10,
+                recursive: true,
+                quiet: true,
+            })
+        );
+
+        assert!(parse_args(&sv(&["scan"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--allow=avx", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["scan", "--recursive=true", "a.elf"])).is_err());
+    }
+
+    #[test]
+    fn parse_args_handles_check_precedence_and_errors() {
+        let cmd = parse_args(&sv(&[
+            "check",
+            "--forbid=fma3",
+            "--allow=avx,fma3,aes",
+            "--target=x86-64-v2",
+            "--max-findings=15",
+            "--format",
+            "sarif",
+            "app.elf",
+        ]))
+        .unwrap();
+
+        let mut expected_forbidden = TargetProfile::X86_64V2.forbidden_features();
+        expected_forbidden.remove(&IsaFeature::Avx);
+        expected_forbidden.remove(&IsaFeature::Aes);
+        // --forbid overrides --allow for FMA3 regardless of flag order
+        expected_forbidden.insert(IsaFeature::Fma3);
+
+        assert_eq!(
+            cmd,
+            Command::Check(AuditArgs {
+                paths: vec![PathBuf::from("app.elf")],
+                opts: AuditOptions {
+                    section_filter: None,
+                    forbidden: expected_forbidden,
+                    max_findings: 15,
+                    by_symbol: false,
+                },
+                format: ReportFormat::Sarif,
+                out: None,
+                top_n: 25,
+                recursive: false,
+                quiet: false,
+            })
+        );
+
+        assert!(parse_args(&sv(&["check", "app.elf"])).is_err());
+        assert!(parse_args(&sv(&["check", "--allow=avx", "app.elf"])).is_err());
+        assert!(parse_args(&sv(&["check", "--target=invalid", "app.elf"])).is_err());
+    }
+
+    #[test]
+    fn parse_args_handles_diff_bench_profiles_and_completions() {
+        let diff = parse_args(&sv(&[
+            "diff",
+            "-q",
+            "--format=github",
+            "--section=.text",
+            "--fail-on-regression",
+            "--out=diff.txt",
+            "--",
+            "-before.elf",
+            "-after.elf",
+        ]))
+        .unwrap();
+        assert_eq!(
+            diff,
+            Command::Diff {
+                before: PathBuf::from("-before.elf"),
+                after: PathBuf::from("-after.elf"),
+                section_filter: Some(".text".to_string()),
+                format: ReportFormat::Github,
+                out: Some(PathBuf::from("diff.txt")),
+                fail_on_regression: true,
+                quiet: true,
+            }
+        );
+        assert!(parse_args(&sv(&["diff", "only_one.elf"])).is_err());
+        assert!(parse_args(&sv(&["diff", "a.elf", "b.elf", "c.elf"])).is_err());
+
+        let bench = parse_args(&sv(&[
+            "bench",
+            "--iterations=5",
+            "--format=json",
+            "--section=.text",
+            "--out=bench.json",
+            "--",
+            "-target.elf",
+        ]))
+        .unwrap();
+        assert_eq!(
+            bench,
+            Command::Bench {
+                path: PathBuf::from("-target.elf"),
+                iterations: 5,
+                section_filter: Some(".text".to_string()),
+                format: ReportFormat::Json,
+                out: Some(PathBuf::from("bench.json")),
+            }
+        );
+        assert!(parse_args(&sv(&["bench", "--iterations=0", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["bench", "--format=sarif", "a.elf"])).is_err());
+        assert!(parse_args(&sv(&["bench"])).is_err());
+
+        let profiles = parse_args(&sv(&["profiles", "--format=md", "--out=p.md"])).unwrap();
+        assert_eq!(
+            profiles,
+            Command::Profiles {
+                format: ReportFormat::Markdown,
+                out: Some(PathBuf::from("p.md")),
+            }
+        );
+        assert!(parse_args(&sv(&["profiles", "--format=github"])).is_err());
+        assert!(parse_args(&sv(&["profiles", "extra"])).is_err());
+
+        let comp = parse_args(&sv(&["completions", "zsh", "--out=_isa-audit"])).unwrap();
+        assert_eq!(
+            comp,
+            Command::Completions {
+                shell: Shell::Zsh,
+                out: Some(PathBuf::from("_isa-audit")),
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["completions", "--help"])).unwrap(),
+            Command::Help(HelpTopic::Completions)
+        );
+        assert!(parse_args(&sv(&["completions"])).is_err());
+        assert!(parse_args(&sv(&["completions", "tcsh"])).is_err());
+        assert!(parse_args(&sv(&["completions", "bash", "extra"])).is_err());
     }
 }

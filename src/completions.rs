@@ -1,0 +1,679 @@
+use std::fmt::Write as _;
+use std::str::FromStr;
+
+use crate::isa::{IsaFeature, TargetProfile};
+
+/// Supported shells for CLI tab-completion generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl Shell {
+    /// Parses a shell name (`bash`, `zsh`, or `fish`, case-insensitive).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bash" => Ok(Shell::Bash),
+            "zsh" => Ok(Shell::Zsh),
+            "fish" => Ok(Shell::Fish),
+            other => Err(format!(
+                "unsupported shell '{other}' (expected bash, zsh, or fish)"
+            )),
+        }
+    }
+
+    /// Canonical lowercase shell identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Shell::Bash => "bash",
+            Shell::Zsh => "zsh",
+            Shell::Fish => "fish",
+        }
+    }
+}
+
+impl FromStr for Shell {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Shell::parse(s)
+    }
+}
+
+const SUBCOMMANDS: &[&str] = &[
+    "scan",
+    "check",
+    "diff",
+    "bench",
+    "profiles",
+    "completions",
+    "help",
+];
+
+const ALL_FORMATS: &str = "text json sarif markdown github";
+const PROFILE_FORMATS: &str = "text json markdown";
+const BENCH_FORMATS: &str = "text json";
+const SHELL_NAMES: &str = "bash zsh fish";
+
+fn profile_ids_joined() -> String {
+    TargetProfile::ALL
+        .iter()
+        .map(|p| p.id())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn feature_ids_joined() -> String {
+    let mut ids: Vec<&str> = IsaFeature::ALL.iter().map(|f| f.id()).collect();
+    ids.extend(["avx512", "avx512-v4", "bmi"]);
+    ids.join(" ")
+}
+
+/// Generates a shell completion script for `isa-audit`.
+pub fn render_completions(shell: Shell) -> String {
+    let profiles = profile_ids_joined();
+    let features = feature_ids_joined();
+    match shell {
+        Shell::Bash => render_bash(&profiles, &features),
+        Shell::Zsh => render_zsh(&profiles, &features),
+        Shell::Fish => render_fish(&profiles, &features),
+    }
+}
+
+fn render_bash(profiles: &str, features: &str) -> String {
+    let subcommands = SUBCOMMANDS.join(" ");
+    let mut out = String::new();
+    let _ = writeln!(out, "# Bash completion for isa-audit");
+    let _ = writeln!(out, "_isa_audit_completions() {{");
+    let _ = writeln!(out, "    local cur prev subcmd");
+    let _ = writeln!(out, "    COMPREPLY=()");
+    let _ = writeln!(out, "    cur=\"${{COMP_WORDS[COMP_CWORD]}}\"");
+    let _ = writeln!(out, "    prev=\"${{COMP_WORDS[COMP_CWORD-1]}}\"");
+    let _ = writeln!(out, "    subcmd=\"${{COMP_WORDS[1]:-}}\"");
+    let _ = writeln!(out, "    local subcommands=\"{subcommands}\"");
+    let _ = writeln!(out, "    local profiles=\"{profiles}\"");
+    let _ = writeln!(out, "    local features=\"{features}\"");
+    let _ = writeln!(out, "    local formats=\"{ALL_FORMATS}\"");
+    let _ = writeln!(out, "    local profile_formats=\"{PROFILE_FORMATS}\"");
+    let _ = writeln!(out, "    local bench_formats=\"{BENCH_FORMATS}\"");
+    let _ = writeln!(out, "    local shells=\"{SHELL_NAMES}\"");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    if [[ $COMP_CWORD -eq 1 ]]; then");
+    let _ = writeln!(
+        out,
+        "        COMPREPLY=( $(compgen -W \"$subcommands -h --help -V --version\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "        return 0");
+    let _ = writeln!(out, "    fi");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    case \"$prev\" in");
+    let _ = writeln!(out, "        -t|--target)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"$profiles\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        --allow|--forbid)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"$features\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        -f|--format)");
+    let _ = writeln!(out, "            case \"$subcmd\" in");
+    let _ = writeln!(
+        out,
+        "                profiles) COMPREPLY=( $(compgen -W \"$profile_formats\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(
+        out,
+        "                bench) COMPREPLY=( $(compgen -W \"$bench_formats\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(
+        out,
+        "                *) COMPREPLY=( $(compgen -W \"$formats\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(out, "            esac");
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        -o|--out)");
+    let _ = writeln!(out, "            COMPREPLY=( $(compgen -f -- \"$cur\") )");
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(
+        out,
+        "        -s|--section|--top|--max-findings|-n|--iterations)"
+    );
+    let _ = writeln!(out, "            return 0");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "    esac");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    case \"$subcmd\" in");
+    let _ = writeln!(out, "        scan)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-r --recursive -q --quiet -f --format -o --out -s --section --forbid --target -t --by-symbol --top --max-findings -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -f -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        check)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-t --target --allow --forbid -r --recursive -q --quiet -f --format -o --out -s --section --by-symbol --max-findings --top -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -f -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        diff)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-q --quiet -f --format -o --out -s --section --fail-on-regression -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -f -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        bench)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-n --iterations -f --format -o --out -s --section -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -f -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        profiles)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"-f --format -o --out -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        completions)");
+    let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"-o --out -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            else");
+    let _ = writeln!(
+        out,
+        "                COMPREPLY=( $(compgen -W \"$shells\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            fi");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        help)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"$subcommands\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "    esac");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(
+        out,
+        "complete -o default -F _isa_audit_completions isa-audit"
+    );
+    out
+}
+
+fn render_zsh(profiles: &str, features: &str) -> String {
+    let subcommands = SUBCOMMANDS.join(" ");
+    let mut out = String::new();
+    let _ = writeln!(out, "#compdef isa-audit");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "_isa_audit() {{");
+    let _ = writeln!(out, "    local -a subcommands");
+    let _ = writeln!(out, "    subcommands=(");
+    let _ = writeln!(
+        out,
+        "        'scan:Scan ELF64 binaries, archives, or directories for x86-64 ISA extensions'"
+    );
+    let _ = writeln!(
+        out,
+        "        'check:Enforce an ISA target profile or feature allow/forbid policy'"
+    );
+    let _ = writeln!(
+        out,
+        "        'diff:Compare ISA feature usage between two binaries or archives'"
+    );
+    let _ = writeln!(
+        out,
+        "        'bench:Benchmark decoding throughput on a binary or archive'"
+    );
+    let _ = writeln!(
+        out,
+        "        'profiles:List built-in microarchitecture target profiles'"
+    );
+    let _ = writeln!(
+        out,
+        "        'completions:Generate shell completion script (bash, zsh, fish)'"
+    );
+    let _ = writeln!(out, "        'help:Show help for a subcommand'");
+    let _ = writeln!(out, "    )");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    local context state line");
+    let _ = writeln!(out, "    _arguments -C \\");
+    let _ = writeln!(
+        out,
+        "        '(-h --help)'{{-h,--help}}'[Show help message]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "        '(-V --version)'{{-V,--version}}'[Show version]' \\"
+    );
+    let _ = writeln!(out, "        '1:subcommand:->subcommand' \\");
+    let _ = writeln!(out, "        '*::arg:->args'");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    case \"$state\" in");
+    let _ = writeln!(out, "        subcommand)");
+    let _ = writeln!(
+        out,
+        "            _describe -t subcommands 'isa-audit subcommand' subcommands"
+    );
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        args)");
+    let _ = writeln!(out, "            case \"$line[1]\" in");
+    let _ = writeln!(out, "                scan)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively scan directories]' \\");
+    let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(out, "                        '(-s --section)'{{-s,--section}}'[Audit only section NAME]:section:' \\");
+    let _ = writeln!(out, "                        '(-t --target)'{{-t,--target}}'[Target profile]:profile:({profiles})' \\");
+    let _ = writeln!(
+        out,
+        "                        '--forbid[Forbid features]:features:({features})' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--by-symbol[Group non-baseline ISA features by symbol]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--max-findings[Maximum detailed findings retained]:count:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--top[Maximum findings or symbols shown]:count:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '*:path:_files'");
+    let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                check)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(out, "                        '(-t --target)'{{-t,--target}}'[Enforce built-in profile]:profile:({profiles})' \\");
+    let _ = writeln!(out, "                        '--allow[Allow specific features on top of target]:features:({features})' \\");
+    let _ = writeln!(
+        out,
+        "                        '--forbid[Forbid specific features]:features:({features})' \\"
+    );
+    let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively scan directories]' \\");
+    let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(out, "                        '(-s --section)'{{-s,--section}}'[Audit only section NAME]:section:' \\");
+    let _ = writeln!(
+        out,
+        "                        '--by-symbol[Group non-baseline ISA features by symbol]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--max-findings[Maximum detailed findings retained]:count:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--top[Maximum findings or symbols shown]:count:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '*:path:_files'");
+    let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                diff)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(out, "                        '(-q --quiet)'{{-q,--quiet}}'[Suppress stdout when exit code is 0]' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({ALL_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(out, "                        '(-s --section)'{{-s,--section}}'[Diff only section NAME]:section:' \\");
+    let _ = writeln!(out, "                        '--fail-on-regression[Exit 1 on newly introduced ISA extensions]' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '1:before:_files' \\");
+    let _ = writeln!(out, "                        '2:after:_files'");
+    let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                bench)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(out, "                        '(-n --iterations)'{{-n,--iterations}}'[Number of decode passes]:iterations:' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({BENCH_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(out, "                        '(-s --section)'{{-s,--section}}'[Benchmark only section NAME]:section:' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '1:binary:_files'");
+    let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                profiles)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({PROFILE_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]'"
+    );
+    let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                completions)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]' \\"
+    );
+    let _ = writeln!(out, "                        '1:shell:({SHELL_NAMES})'");
+    let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                help)");
+    let _ = writeln!(
+        out,
+        "                    _arguments '1:subcommand:({subcommands})'"
+    );
+    let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "            esac");
+    let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "    esac");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out, "_isa_audit \"$@\"");
+    out
+}
+
+fn render_fish(profiles: &str, features: &str) -> String {
+    let subcommands = SUBCOMMANDS.join(" ");
+    let mut out = String::new();
+    let _ = writeln!(out, "# Fish completion for isa-audit");
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_use_subcommand' -s h -l help -d 'Show help message'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_use_subcommand' -s V -l version -d 'Show version'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a scan -d 'Scan ELF64 binaries, archives, or directories'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a check -d 'Enforce an ISA target profile or feature policy'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a diff -d 'Compare ISA features between two binaries'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a bench -d 'Benchmark decoding throughput'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a profiles -d 'List built-in target profiles'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a completions -d 'Generate shell completions'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a help -d 'Show help for a subcommand'"
+    );
+    let _ = writeln!(out);
+
+    // scan & check shared flags
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s r -l recursive -d 'Recursively scan directories'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -s q -l quiet -d 'Suppress stdout when exit code is 0'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff' -s f -l format -xa '{ALL_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions' -s o -l out -r -F -d 'Write output to file'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench' -s s -l section -r -d 'Audit only section NAME'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -s t -l target -xa '{profiles}' -d 'Target microarchitecture profile'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from check' -l allow -xa '{features}' -d 'Permit specific ISA features'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l forbid -xa '{features}' -d 'Forbid specific ISA features'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l by-symbol -d 'Group non-baseline ISA features by symbol'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l max-findings -r -d 'Maximum detailed findings retained'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l top -r -d 'Maximum findings or symbols shown'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from diff' -l fail-on-regression -d 'Exit 1 on newly introduced ISA extensions'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from bench' -s n -l iterations -r -d 'Number of decode passes'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from bench' -s f -l format -xa '{BENCH_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from profiles' -s f -l format -xa '{PROFILE_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_seen_subcommand_from completions' -a '{SHELL_NAMES}' -d 'Target shell'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_seen_subcommand_from help' -a '{subcommands}' -d 'Subcommand'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check diff bench profiles completions' -s h -l help -d 'Show help'"
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_parse_handles_valid_and_invalid_names() {
+        assert_eq!(Shell::parse("bash").unwrap(), Shell::Bash);
+        assert_eq!(Shell::parse("ZSH").unwrap(), Shell::Zsh);
+        assert_eq!(Shell::parse(" fish ").unwrap(), Shell::Fish);
+        assert_eq!(Shell::Bash.as_str(), "bash");
+        assert_eq!(Shell::Zsh.as_str(), "zsh");
+        assert_eq!(Shell::Fish.as_str(), "fish");
+        assert!(Shell::parse("powershell").is_err());
+        assert!(Shell::parse("").is_err());
+    }
+
+    #[test]
+    fn completions_include_all_subcommands_flags_formats_profiles_and_features() {
+        let required_flags = [
+            "--target",
+            "--allow",
+            "--forbid",
+            "--format",
+            "--section",
+            "--out",
+            "--top",
+            "--max-findings",
+            "--by-symbol",
+            "--recursive",
+            "--quiet",
+            "--fail-on-regression",
+            "--iterations",
+            "--help",
+        ];
+        let required_formats = ["text", "json", "markdown", "sarif", "github"];
+
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
+            let script = render_completions(shell);
+            for sub in SUBCOMMANDS {
+                assert!(
+                    script.contains(sub),
+                    "{:?} completion missing subcommand '{sub}'",
+                    shell
+                );
+            }
+            for fmt in required_formats {
+                assert!(
+                    script.contains(fmt),
+                    "{:?} completion missing format '{fmt}'",
+                    shell
+                );
+            }
+            for &profile in TargetProfile::ALL {
+                assert!(
+                    script.contains(profile.id()),
+                    "{:?} completion missing profile '{}'",
+                    shell,
+                    profile.id()
+                );
+            }
+            for &feat in IsaFeature::ALL {
+                assert!(
+                    script.contains(feat.id()),
+                    "{:?} completion missing feature '{}'",
+                    shell,
+                    feat.id()
+                );
+            }
+            if shell != Shell::Fish {
+                for flag in required_flags {
+                    assert!(
+                        script.contains(flag),
+                        "{:?} completion missing flag '{flag}'",
+                        shell
+                    );
+                }
+            } else {
+                for flag in required_flags {
+                    let bare = flag.trim_start_matches("--");
+                    assert!(
+                        script.contains(&format!("-l {bare}")),
+                        "Fish completion missing -l {bare}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_completion_script_passes_bash_syntax_check() {
+        use std::process::{Command, Stdio};
+        let has_bash = Command::new("bash")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !has_bash {
+            return;
+        }
+        let script = render_completions(Shell::Bash);
+        let mut child = Command::new("bash")
+            .arg("-n")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn bash -n");
+        {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .expect("stdin")
+                .write_all(script.as_bytes())
+                .expect("write script");
+        }
+        let output = child.wait_with_output().expect("wait bash -n");
+        assert!(
+            output.status.success(),
+            "bash -n failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
