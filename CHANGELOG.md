@@ -2,6 +2,13 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.12.0] - 2026-11-30
+
+### Offline JSON baseline drift comparison (`isa-audit baseline-diff`)
+- Added `isa-audit baseline-diff <OLD_JSON> <NEW_JSON>` (`src/baseline_diff.rs`) to compare two saved single-file or batch `isa-audit scan --format json` reports completely offline, reusing `src/snapshot.rs` with stdin (`-`) support for one input, `--match-by path|basename` (with duplicate-basename protection), optional `--arch` filtering, `-q`/`--quiet`, and `-o`/`--out` (#39).
+- Added deterministic fleet drift classification tracking `added`, `removed`, `changed`, and `unchanged` binaries, ISA tier direction (`upgraded`, `downgraded`, `unchanged`), per-binary `added_extensions` and `removed_extensions`, and fleet summary counters (`total_old`, `total_new`, `added`, `removed`, `changed`, `unchanged`, `upgraded`, `downgraded`, `extensions_added_count`, `regressions`) (#39).
+- Added CI exit gating via `--fail-on-regression` (exit `1` on ISA tier upgrades by default, plus `--strict-extensions` to also flag newly added non-baseline extensions within the same tier) and 4 renderers (`text`, strict RFC 8259 `json`, `markdown`/`md`, and strict RFC 4180 `csv`), wired into all 4 shell completions (`bash`, `zsh`, `fish`, `powershell`), `isa-audit man`, `README.md`, and E2E tests (`tests/baseline_diff.rs`) (#39).
+
 ## [0.11.0] - 2026-11-30
 
 ### Scan/check RFC 4180 CSV export and static archive member filtering

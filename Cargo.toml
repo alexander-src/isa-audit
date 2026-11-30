@@ -1,6 +1,6 @@
 [package]
 name = "isa-audit"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Zero-dependency x86-64, AArch64, and RISC-V 64 ELF64, Mach-O, and PE32+ binary ISA feature auditor and CI gate"
