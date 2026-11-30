@@ -4,6 +4,7 @@
 
 pub mod analyzer;
 pub mod archive;
+pub mod baseline_diff;
 pub mod bench;
 pub mod completions;
 pub mod config;

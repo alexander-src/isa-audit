@@ -92,6 +92,13 @@ pub fn render_manpage() -> String {
     );
     let _ = writeln!(out, ".br");
     let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B baseline\\-diff");
+    let _ = writeln!(
+        out,
+        "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIOLD.JSON\\fR|\\fB\\-\\fR \\fINEW.JSON\\fR|\\fB\\-\\fR"
+    );
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(out, ".B bench");
     let _ = writeln!(
         out,
@@ -178,6 +185,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Compare ISA feature usage between two binaries, two \\&.a archives, two directories (with \\fB\\-r\\fR), or saved \\fBscan \\-\\-format json\\fR baseline snapshots (single or batch) against live binaries, directories, or other snapshots. Reports added and removed ISA extensions, optionally attributed by symbol (\\fB\\-\\-by\\-symbol\\fR) and filtered by expected additions (\\fB\\-\\-ignore\\fR). With \\fB\\-\\-fail\\-on\\-regression\\fR, exits 1 when non\\-ignored extensions are added."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B baseline\\-diff");
+    let _ = writeln!(
+        out,
+        "Compare two saved \\fBscan \\-\\-format json\\fR reports (single or batch; pass \\fB\\-\\fR for one input via stdin) completely offline. Matches binaries by normalized path or filename basename (\\fB\\-\\-match\\-by path|basename\\fR), classifies added, removed, and changed binaries with ISA level direction (\\fBupgraded\\fR, \\fBdowngraded\\fR, \\fBunchanged\\fR), reports fleet drift counters in \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR (\\fBmd\\fR), or RFC 4180 \\fBcsv\\fR, and gates CI regressions via \\fB\\-\\-fail\\-on\\-regression\\fR and \\fB\\-\\-strict\\-extensions\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -355,7 +369,21 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B \\-\\-fail\\-on\\-regression");
     let _ = writeln!(
         out,
-        "Exit with status 1 in \\fBdiff\\fR if \\fIAFTER\\fR introduces any non\\-ignored ISA extension absent from \\fIBEFORE\\fR."
+        "Exit with status 1 in \\fBdiff\\fR if \\fIAFTER\\fR introduces any non\\-ignored ISA extension absent from \\fIBEFORE\\fR, or in \\fBbaseline\\-diff\\fR if any matched binary suffers an ISA level upgrade (or any new extension under \\fB\\-\\-strict\\-extensions\\fR)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-match\\-by \" path|basename\"");
+    let _ = writeln!(
+        out,
+        "Select how \\fBbaseline\\-diff\\fR pairs binaries between OLD and NEW JSON reports: normalized \\fBpath\\fR (default) or filename \\fBbasename\\fR (for CI builds in differing temp directories)."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-strict\\-extensions");
+    let _ = writeln!(
+        out,
+        "In \\fBbaseline\\-diff\\fR, also treat newly introduced non\\-baseline extensions within the same ISA tier as regressions (in addition to ISA tier upgrades)."
     );
 
     let _ = writeln!(out, ".SS Output and Diagnostic Options");
@@ -540,7 +568,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B csv");
     let _ = writeln!(
         out,
-        "Strict RFC 4180 CSV output for \\fBscan\\fR, \\fBcheck\\fR (columns: \\fBpath\\fR, \\fBarch\\fR, \\fBcontainer\\fR, \\fBprofile\\fR, \\fBstatus\\fR, \\fBmin_profile\\fR, \\fBtotal_insns\\fR, \\fBnon_baseline_insns\\fR, \\fBfeatures\\fR, and \\fBviolation_count\\fR), and \\fBmatrix\\fR (\\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells) for DuckDB, pandas, CI ingestion, and spreadsheets."
+        "Strict RFC 4180 CSV output for \\fBscan\\fR, \\fBcheck\\fR (columns: \\fBpath\\fR, \\fBarch\\fR, \\fBcontainer\\fR, \\fBprofile\\fR, \\fBstatus\\fR, \\fBmin_profile\\fR, \\fBtotal_insns\\fR, \\fBnon_baseline_insns\\fR, \\fBfeatures\\fR, and \\fBviolation_count\\fR), \\fBbaseline\\-diff\\fR, and \\fBmatrix\\fR (\\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells) for DuckDB, pandas, CI ingestion, and spreadsheets."
     );
 
     // CONFIGURATION FILE
@@ -820,6 +848,23 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Compare two saved JSON scan baselines offline across differing build directories and gate CI on ISA tier upgrades:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit baseline\\-diff old.json new.json \\-\\-match\\-by basename \\-\\-fail\\-on\\-regression"
+    );
+    let _ = writeln!(
+        out,
+        "isa\\-audit baseline\\-diff old.json \\- \\-\\-strict\\-extensions \\-\\-format csv < new.json"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -868,6 +913,7 @@ mod tests {
             ".B check",
             ".B matrix",
             ".B diff",
+            ".B baseline\\-diff",
             ".B bench",
             ".B profiles",
             ".B explain",
@@ -918,6 +964,8 @@ mod tests {
             "\\-\\-exclude\\-member",
             "\\-\\-fail\\-fast",
             "\\-\\-fail\\-on\\-regression",
+            "\\-\\-match\\-by",
+            "\\-\\-strict\\-extensions",
             "\\-\\-format",
             "\\-\\-list",
             "\\-\\-out",

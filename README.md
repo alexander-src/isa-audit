@@ -52,6 +52,8 @@ isa-audit scan ./build/app --by-symbol --format json --out baseline.json
 isa-audit diff baseline.json ./build/app --by-symbol --format html --out diff.html --fail-on-regression
 isa-audit scan -r ./dist/ --format json --out dist-baseline.json
 isa-audit diff dist-baseline.json ./dist/ -r --fail-on-regression
+isa-audit baseline-diff old-baseline.json new-baseline.json --match-by basename --fail-on-regression
+isa-audit baseline-diff old-baseline.json - --strict-extensions --format csv < new-baseline.json
 
 # Emit self-contained HTML reports, JUnit XML (GitLab CI/Jenkins/Azure DevOps), SARIF, or JSON benchmarks
 isa-audit scan ./build/app --by-symbol --top-symbols 20 --format html --out isa-report.html
