@@ -12,6 +12,7 @@ use crate::isa::{
 use crate::macho::{
     is_fat_header_magic, is_macho64, is_macho_magic, parse_macho64, FatBinary, MachOError,
 };
+use crate::pe::{is_pe_magic, parse_pe32plus};
 
 const _: () = assert!(IsaFeature::COUNT <= 128);
 
@@ -542,6 +543,21 @@ pub fn audit_input_multi(
         let report = audit_binary(path_str.clone(), &macho, opts);
         let available_sections: BTreeSet<String> =
             macho.exec_sections.iter().map(|s| s.name.clone()).collect();
+        ensure_section_filter_matched(
+            &path_str,
+            opts,
+            &report.sections_scanned,
+            &available_sections,
+        )?;
+        return Ok(vec![report]);
+    }
+    if is_pe_magic(raw) {
+        let pe =
+            parse_pe32plus(raw).map_err(|e| format!("failed to parse PE '{path_str}': {e}"))?;
+        ensure_arch_matches(&path_str, pe.arch, opts)?;
+        let report = audit_binary(path_str.clone(), &pe, opts);
+        let available_sections: BTreeSet<String> =
+            pe.exec_sections.iter().map(|s| s.name.clone()).collect();
         ensure_section_filter_matched(
             &path_str,
             opts,

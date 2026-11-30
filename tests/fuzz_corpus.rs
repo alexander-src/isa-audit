@@ -10,6 +10,10 @@ use isa_audit::isa::{IsaFeature, TargetArch};
 use isa_audit::macho::{
     parse_macho64, FatBinary, CPU_TYPE_ARM64, CPU_TYPE_X86_64, FAT_MAGIC, FAT_MAGIC_64, MH_MAGIC_64,
 };
+use isa_audit::pe::{
+    is_pe32plus_header, parse_pe32plus, DOS_MAGIC, IMAGE_FILE_MACHINE_AMD64,
+    IMAGE_FILE_MACHINE_ARM64, PE32_PLUS_MAGIC, PE_SIGNATURE,
+};
 use isa_audit::snapshot::{looks_like_json_bytes, parse_json_snapshot};
 
 /// Deterministic zero-dependency Xorshift64 PRNG for repeatable fuzz corpora.
@@ -1034,5 +1038,140 @@ fn fuzz_json_snapshot_parser_2400_mutated_inputs() {
     assert!(
         ok_count > 0 && err_count > 0,
         "JSON snapshot fuzz must hit both Ok and Err (ok={ok_count}, err={err_count})"
+    );
+}
+
+fn build_seed_pe32plus(machine: u16, code: &[u8]) -> Vec<u8> {
+    let image_base: u64 = 0x1_4000_0000;
+    let text_rva: u32 = 0x1000;
+    let edata_rva: u32 = 0x2000;
+    let pe_off: u32 = 0x80;
+    let opt_size: u16 = 240;
+    let text_off: u32 = 0x200;
+    let text_raw: u32 = 0x200;
+    let edata_off: u32 = 0x400;
+    let edata_raw: u32 = 0x200;
+
+    let mut edata = vec![0u8; 40];
+    edata[16..20].copy_from_slice(&1u32.to_le_bytes());
+    edata[20..24].copy_from_slice(&1u32.to_le_bytes());
+    edata[24..28].copy_from_slice(&1u32.to_le_bytes());
+    edata[28..32].copy_from_slice(&(edata_rva + 40).to_le_bytes());
+    edata[32..36].copy_from_slice(&(edata_rva + 44).to_le_bytes());
+    edata[36..40].copy_from_slice(&(edata_rva + 48).to_le_bytes());
+    edata.extend_from_slice(&text_rva.to_le_bytes());
+    edata.extend_from_slice(&(edata_rva + 50).to_le_bytes());
+    edata.extend_from_slice(&0u16.to_le_bytes());
+    edata.extend_from_slice(b"entry_fn\0");
+
+    let mut buf = vec![0u8; (edata_off + edata_raw) as usize];
+    buf[0..2].copy_from_slice(DOS_MAGIC);
+    buf[60..64].copy_from_slice(&pe_off.to_le_bytes());
+
+    let p = pe_off as usize;
+    buf[p..p + 4].copy_from_slice(PE_SIGNATURE);
+    let coff = p + 4;
+    buf[coff..coff + 2].copy_from_slice(&machine.to_le_bytes());
+    buf[coff + 2..coff + 4].copy_from_slice(&2u16.to_le_bytes());
+    buf[coff + 16..coff + 18].copy_from_slice(&opt_size.to_le_bytes());
+    buf[coff + 18..coff + 20].copy_from_slice(&0x2022u16.to_le_bytes());
+
+    let opt = coff + 20;
+    buf[opt..opt + 2].copy_from_slice(&PE32_PLUS_MAGIC.to_le_bytes());
+    buf[opt + 16..opt + 20].copy_from_slice(&text_rva.to_le_bytes());
+    buf[opt + 24..opt + 32].copy_from_slice(&image_base.to_le_bytes());
+    buf[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    buf[opt + 112..opt + 116].copy_from_slice(&edata_rva.to_le_bytes());
+    buf[opt + 116..opt + 120].copy_from_slice(&(edata.len() as u32).to_le_bytes());
+
+    let sec1 = opt + opt_size as usize;
+    buf[sec1..sec1 + 5].copy_from_slice(b".text");
+    buf[sec1 + 8..sec1 + 12].copy_from_slice(&(code.len() as u32).to_le_bytes());
+    buf[sec1 + 12..sec1 + 16].copy_from_slice(&text_rva.to_le_bytes());
+    buf[sec1 + 16..sec1 + 20].copy_from_slice(&text_raw.to_le_bytes());
+    buf[sec1 + 20..sec1 + 24].copy_from_slice(&text_off.to_le_bytes());
+    buf[sec1 + 36..sec1 + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+
+    let sec2 = sec1 + 40;
+    buf[sec2..sec2 + 6].copy_from_slice(b".edata");
+    buf[sec2 + 8..sec2 + 12].copy_from_slice(&(edata.len() as u32).to_le_bytes());
+    buf[sec2 + 12..sec2 + 16].copy_from_slice(&edata_rva.to_le_bytes());
+    buf[sec2 + 16..sec2 + 20].copy_from_slice(&edata_raw.to_le_bytes());
+    buf[sec2 + 20..sec2 + 24].copy_from_slice(&edata_off.to_le_bytes());
+    buf[sec2 + 36..sec2 + 40].copy_from_slice(&0x4000_0040u32.to_le_bytes());
+
+    buf[text_off as usize..text_off as usize + code.len()].copy_from_slice(code);
+    buf[edata_off as usize..edata_off as usize + edata.len()].copy_from_slice(&edata);
+
+    // Append 1 COFF symbol + string table to fuzz COFF symbol parsing too
+    let sym_off = buf.len() as u32;
+    let mut rec = [0u8; 18];
+    rec[4..8].copy_from_slice(&4u32.to_le_bytes());
+    rec[8..12].copy_from_slice(&0u32.to_le_bytes());
+    rec[12..14].copy_from_slice(&1i16.to_le_bytes());
+    rec[16] = 2;
+    buf.extend_from_slice(&rec);
+    let mut strtab = Vec::new();
+    let name = b"coff_long_symbol_name\0";
+    strtab.extend_from_slice(&((4 + name.len()) as u32).to_le_bytes());
+    strtab.extend_from_slice(name);
+    buf.extend_from_slice(&strtab);
+    buf[coff + 8..coff + 12].copy_from_slice(&sym_off.to_le_bytes());
+    buf[coff + 12..coff + 16].copy_from_slice(&1u32.to_le_bytes());
+    buf
+}
+
+#[test]
+fn fuzz_pe32plus_parser_2400_mutated_inputs() {
+    let mut rng = Xorshift64::new(0x5A4D_5045_8664_AA64);
+    let x86_seed = build_seed_pe32plus(
+        IMAGE_FILE_MACHINE_AMD64,
+        &[0xC5, 0xF4, 0x58, 0xC2, 0xC4, 0xE2, 0x71, 0xA8, 0xC2, 0xC3],
+    );
+    let arm_seed = build_seed_pe32plus(
+        IMAGE_FILE_MACHINE_ARM64,
+        &[
+            0x20, 0x48, 0x28, 0x4E, 0x20, 0x00, 0xA2, 0x04, 0xC0, 0x03, 0x5F, 0xD6,
+        ],
+    );
+
+    let opts = AuditOptions {
+        by_symbol: true,
+        ..AuditOptions::default()
+    };
+
+    let mut pe_ok = 0usize;
+    let mut pe_err = 0usize;
+    for case in 0..2_400usize {
+        let mutated = if case == 0 {
+            x86_seed.clone()
+        } else if case == 1 {
+            arm_seed.clone()
+        } else if case % 10 == 0 {
+            let mut g = vec![b'M', b'Z'];
+            let extra = rng.next_usize(260);
+            g.resize(2 + extra, 0);
+            rng.fill_bytes(&mut g[2..]);
+            g
+        } else {
+            let seed = if (case & 1) == 0 {
+                &x86_seed
+            } else {
+                &arm_seed
+            };
+            mutate_bytes(seed, &mut rng)
+        };
+
+        let _ = is_pe32plus_header(&mutated);
+        match parse_pe32plus(&mutated) {
+            Ok(_) => pe_ok += 1,
+            Err(_) => pe_err += 1,
+        }
+        let _ = audit_input_multi("fuzz.exe", &mutated, &opts);
+    }
+
+    assert!(
+        pe_ok > 0 && pe_err > 0,
+        "PE32+ fuzz must hit both Ok and Err (ok={pe_ok}, err={pe_err})"
     );
 }

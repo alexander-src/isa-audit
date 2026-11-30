@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! `isa-audit`: Zero-dependency x86-64 and AArch64 ELF64 and Mach-O binary ISA feature auditor and CI verification gate.
+//! `isa-audit`: Zero-dependency x86-64 and AArch64 ELF64, Mach-O, and PE32+ binary ISA feature auditor and CI verification gate.
 
 pub mod analyzer;
 pub mod archive;
@@ -15,6 +15,7 @@ pub mod html;
 pub mod isa;
 pub mod macho;
 pub mod manpage;
+pub mod pe;
 pub mod report;
 pub mod snapshot;
 pub mod walk;
