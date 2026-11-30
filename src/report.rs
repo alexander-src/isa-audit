@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::analyzer::{AuditReport, DiffReport};
-use crate::isa::{IsaFeature, TargetProfile};
+use crate::analyzer::{AuditReport, DiffReport, Finding};
+use crate::isa::{infer_min_profile, IsaFeature, TargetProfile};
 
 /// Output report format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +11,7 @@ pub enum ReportFormat {
     Json,
     Sarif,
     Markdown,
+    Github,
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {
@@ -177,38 +178,44 @@ pub fn render_text(report: &AuditReport, top_n: usize) -> String {
     out
 }
 
-/// Renders a strict RFC 8259 JSON report.
-pub fn render_json(report: &AuditReport) -> String {
-    let mut out = String::new();
-    out.push_str("{\n");
-    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
-    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
-    let _ = writeln!(out, "  \"path\": {},", json_escape(&report.path));
-    let _ = writeln!(out, "  \"passed\": {},", report.passed());
+fn write_report_json(out: &mut String, report: &AuditReport, pad: &str) {
+    let _ = writeln!(out, "{pad}{{");
+    let _ = writeln!(out, "{pad}  \"tool\": \"isa-audit\",");
     let _ = writeln!(
         out,
-        "  \"min_profile\": {},",
+        "{pad}  \"version\": \"{}\",",
+        env!("CARGO_PKG_VERSION")
+    );
+    let _ = writeln!(out, "{pad}  \"path\": {},", json_escape(&report.path));
+    let _ = writeln!(out, "{pad}  \"passed\": {},", report.passed());
+    let _ = writeln!(
+        out,
+        "{pad}  \"min_profile\": {},",
         json_escape(report.min_profile)
     );
     let _ = writeln!(
         out,
-        "  \"total_bytes_scanned\": {},",
+        "{pad}  \"total_bytes_scanned\": {},",
         report.total_bytes_scanned
     );
     let _ = writeln!(
         out,
-        "  \"total_instructions\": {},",
+        "{pad}  \"total_instructions\": {},",
         report.total_instructions
     );
-    let _ = writeln!(out, "  \"invalid_steps\": {},", report.invalid_steps);
-    let _ = writeln!(out, "  \"total_violations\": {},", report.total_violations);
+    let _ = writeln!(out, "{pad}  \"invalid_steps\": {},", report.invalid_steps);
     let _ = writeln!(
         out,
-        "  \"violations_truncated\": {},",
+        "{pad}  \"total_violations\": {},",
+        report.total_violations
+    );
+    let _ = writeln!(
+        out,
+        "{pad}  \"violations_truncated\": {},",
         report.violations_truncated
     );
 
-    out.push_str("  \"members_scanned\": [");
+    let _ = write!(out, "{pad}  \"members_scanned\": [");
     for (idx, m) in report.members_scanned.iter().enumerate() {
         if idx > 0 {
             out.push_str(", ");
@@ -218,9 +225,9 @@ pub fn render_json(report: &AuditReport) -> String {
     out.push_str("],\n");
 
     if report.sections_scanned.is_empty() {
-        out.push_str("  \"sections_scanned\": [],\n");
+        let _ = writeln!(out, "{pad}  \"sections_scanned\": [],");
     } else {
-        out.push_str("  \"sections_scanned\": [\n");
+        let _ = writeln!(out, "{pad}  \"sections_scanned\": [");
         for (idx, sec) in report.sections_scanned.iter().enumerate() {
             let comma = if idx + 1 < report.sections_scanned.len() {
                 ","
@@ -229,7 +236,7 @@ pub fn render_json(report: &AuditReport) -> String {
             };
             let _ = writeln!(
                 out,
-                "    {{\"name\": {}, \"vaddr\": {}, \"size\": {}, \"instructions\": {}, \"invalid_steps\": {}}}{comma}",
+                "{pad}    {{\"name\": {}, \"vaddr\": {}, \"size\": {}, \"instructions\": {}, \"invalid_steps\": {}}}{comma}",
                 json_escape(&sec.name),
                 json_escape(&format!("0x{:x}", sec.vaddr)),
                 sec.size,
@@ -237,10 +244,10 @@ pub fn render_json(report: &AuditReport) -> String {
                 sec.invalid_steps
             );
         }
-        out.push_str("  ],\n");
+        let _ = writeln!(out, "{pad}  ],");
     }
 
-    out.push_str("  \"forbidden_policy\": [");
+    let _ = write!(out, "{pad}  \"forbidden_policy\": [");
     for (idx, f) in report.forbidden_policy.iter().enumerate() {
         if idx > 0 {
             out.push_str(", ");
@@ -249,15 +256,15 @@ pub fn render_json(report: &AuditReport) -> String {
     }
     out.push_str("],\n");
 
-    out.push_str("  \"features\": {\n");
+    let _ = writeln!(out, "{pad}  \"features\": {{");
     let feat_len = report.feature_counts.len();
     for (idx, (feat, count)) in report.feature_counts.iter().enumerate() {
         let comma = if idx + 1 < feat_len { "," } else { "" };
-        let _ = writeln!(out, "    {}: {}{comma}", json_escape(feat.id()), count);
+        let _ = writeln!(out, "{pad}    {}: {}{comma}", json_escape(feat.id()), count);
     }
-    out.push_str("  },\n");
+    let _ = writeln!(out, "{pad}  }},");
 
-    out.push_str("  \"findings\": [\n");
+    let _ = writeln!(out, "{pad}  \"findings\": [");
     for (idx, f) in report.findings.iter().enumerate() {
         let comma = if idx + 1 < report.findings.len() {
             ","
@@ -274,7 +281,7 @@ pub fn render_json(report: &AuditReport) -> String {
         };
         let _ = writeln!(
             out,
-            "    {{\"member\": {}, \"feature\": {}, \"mnemonic\": {}, \"section\": {}, \"vaddr\": {}, \"symbol\": {}, \"symbol_offset\": {}, \"bytes\": {}}}{comma}",
+            "{pad}    {{\"member\": {}, \"feature\": {}, \"mnemonic\": {}, \"section\": {}, \"vaddr\": {}, \"symbol\": {}, \"symbol_offset\": {}, \"bytes\": {}}}{comma}",
             member_json,
             json_escape(f.feature.id()),
             json_escape(f.mnemonic),
@@ -286,11 +293,11 @@ pub fn render_json(report: &AuditReport) -> String {
         );
     }
     if let Some(ref syms) = report.by_symbol {
-        out.push_str("  ],\n");
+        let _ = writeln!(out, "{pad}  ],");
         if syms.is_empty() {
-            out.push_str("  \"by_symbol\": []\n");
+            let _ = writeln!(out, "{pad}  \"by_symbol\": []");
         } else {
-            out.push_str("  \"by_symbol\": [\n");
+            let _ = writeln!(out, "{pad}  \"by_symbol\": [");
             for (idx, sym) in syms.iter().enumerate() {
                 let comma = if idx + 1 < syms.len() { "," } else { "" };
                 let member_json = match &sym.member {
@@ -307,7 +314,7 @@ pub fn render_json(report: &AuditReport) -> String {
                 feats_json.push('}');
                 let _ = writeln!(
                     out,
-                    "    {{\"member\": {}, \"symbol\": {}, \"section\": {}, \"min_profile\": {}, \"total_non_baseline\": {}, \"features\": {}}}{comma}",
+                    "{pad}    {{\"member\": {}, \"symbol\": {}, \"section\": {}, \"min_profile\": {}, \"total_non_baseline\": {}, \"features\": {}}}{comma}",
                     member_json,
                     json_escape(&sym.symbol),
                     json_escape(&sym.section),
@@ -316,12 +323,19 @@ pub fn render_json(report: &AuditReport) -> String {
                     feats_json
                 );
             }
-            out.push_str("  ]\n");
+            let _ = writeln!(out, "{pad}  ]");
         }
     } else {
-        out.push_str("  ]\n");
+        let _ = writeln!(out, "{pad}  ]");
     }
-    out.push_str("}\n");
+    let _ = write!(out, "{pad}}}");
+}
+
+/// Renders a strict RFC 8259 JSON report.
+pub fn render_json(report: &AuditReport) -> String {
+    let mut out = String::new();
+    write_report_json(&mut out, report, "");
+    out.push('\n');
     out
 }
 
@@ -1023,6 +1037,656 @@ pub fn render_profiles_json() -> String {
     out
 }
 
+/// Renders all built-in microarchitecture target profiles as GitHub-flavored Markdown.
+pub fn render_profiles_markdown() -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "### isa-audit Target Profiles\n");
+    let _ = writeln!(out, "| Profile | Aliases | Description | Features |");
+    let _ = writeln!(out, "| --- | --- | --- | --- |");
+
+    for &profile in TargetProfile::ALL {
+        let aliases: Vec<String> = profile.aliases().iter().map(|a| md_code_span(a)).collect();
+        let allowed = profile.allowed_features();
+        let feats: Vec<String> = allowed.iter().map(|f| md_code_span(f.id())).collect();
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} |",
+            md_code_span(profile.id()),
+            aliases.join(", "),
+            profile.description(),
+            feats.join(", ")
+        );
+    }
+
+    let v4_allowed = TargetProfile::X86_64V4.allowed_features();
+    let extra: Vec<String> = IsaFeature::ALL_EXTENSIONS
+        .iter()
+        .copied()
+        .filter(|f| !v4_allowed.contains(f))
+        .map(|f| md_code_span(f.id()))
+        .collect();
+    let _ = writeln!(
+        out,
+        "\n#### Standalone Extensions (outside `x86-64-v1`..`v4`)\n\n{}",
+        extra.join(", ")
+    );
+    out
+}
+
+fn gh_escape_prop(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            ':' => out.push_str("%3A"),
+            ',' => out.push_str("%2C"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn gh_escape_msg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn write_github_findings(out: &mut String, report: &AuditReport) {
+    let file_prop = gh_escape_prop(&report.path);
+    for f in &report.findings {
+        let loc_part = match &f.member {
+            Some(m) => format!("{m}:{}", f.section),
+            None => f.section.clone(),
+        };
+        let sym_part = match &f.symbol {
+            Some(s) => format!(" in {s}+0x{:x}", f.symbol_offset),
+            None => String::new(),
+        };
+        let title = gh_escape_prop(&format!("isa-audit/{}", f.feature.id()));
+        let msg = gh_escape_msg(&format!(
+            "Forbidden {} instruction ({}) at 0x{:x} ({loc_part}{sym_part}) [{}]",
+            f.feature.label(),
+            f.mnemonic,
+            f.vaddr,
+            hex_bytes(&f.bytes)
+        ));
+        let _ = writeln!(out, "::error file={file_prop},title={title}::{msg}");
+    }
+    if report.violations_truncated {
+        let omitted = report
+            .total_violations
+            .saturating_sub(report.findings.len() as u64);
+        let msg = gh_escape_msg(&format!(
+            "{omitted} additional violation(s) omitted; increase --max-findings to inspect"
+        ));
+        let _ = writeln!(
+            out,
+            "::notice file={file_prop},title=isa-audit/summary::{msg}"
+        );
+    }
+}
+
+/// Renders GitHub Actions workflow annotations (`::error` / `::notice`) for an audit report.
+pub fn render_github(report: &AuditReport) -> String {
+    let mut out = String::new();
+    if !report.findings.is_empty() {
+        write_github_findings(&mut out, report);
+        return out;
+    }
+
+    let file_prop = gh_escape_prop(&report.path);
+    if !report.forbidden_policy.is_empty() {
+        let msg = gh_escape_msg(&format!(
+            "PASS (min-profile: {}, {} instructions scanned, 0 violations)",
+            report.min_profile, report.total_instructions
+        ));
+        let _ = writeln!(out, "::notice file={file_prop},title=isa-audit/pass::{msg}");
+    } else {
+        let non_base: Vec<&str> = report
+            .feature_counts
+            .keys()
+            .filter(|&&f| f != IsaFeature::Baseline)
+            .map(|f| f.label())
+            .collect();
+        let feat_desc = if non_base.is_empty() {
+            "baseline only".to_string()
+        } else {
+            non_base.join(", ")
+        };
+        let msg = gh_escape_msg(&format!(
+            "min-profile: {} ({} instructions scanned; features: {feat_desc})",
+            report.min_profile, report.total_instructions
+        ));
+        let _ = writeln!(out, "::notice file={file_prop},title=isa-audit/scan::{msg}");
+    }
+    out
+}
+
+/// Renders GitHub Actions workflow annotations (`::error` / `::notice`) for a binary diff.
+pub fn render_diff_github(diff: &DiffReport) -> String {
+    let mut out = String::new();
+    let after_prop = gh_escape_prop(&diff.after_path);
+
+    for &feat in &diff.added_features {
+        let after_count = diff
+            .deltas
+            .iter()
+            .find(|d| d.feature == feat)
+            .map(|d| d.after)
+            .unwrap_or(0);
+        let title = gh_escape_prop(&format!("isa-audit/{}", feat.id()));
+        let msg = gh_escape_msg(&format!(
+            "ISA regression: {} newly introduced ({after_count} instruction(s)) compared to {} (profile: {} -> {})",
+            feat.label(),
+            diff.before_path,
+            diff.before_min_profile,
+            diff.after_min_profile
+        ));
+        let _ = writeln!(out, "::error file={after_prop},title={title}::{msg}");
+    }
+
+    if !diff.removed_features.is_empty() {
+        let removed: Vec<&str> = diff.removed_features.iter().map(|f| f.label()).collect();
+        let msg = gh_escape_msg(&format!(
+            "Removed ISA features compared to {}: {} (profile: {} -> {})",
+            diff.before_path,
+            removed.join(", "),
+            diff.before_min_profile,
+            diff.after_min_profile
+        ));
+        let _ = writeln!(
+            out,
+            "::notice file={after_prop},title=isa-audit/diff::{msg}"
+        );
+    } else if diff.added_features.is_empty() {
+        let msg = gh_escape_msg(&format!(
+            "No ISA feature regressions compared to {} (profile: {} -> {})",
+            diff.before_path, diff.before_min_profile, diff.after_min_profile
+        ));
+        let _ = writeln!(
+            out,
+            "::notice file={after_prop},title=isa-audit/diff::{msg}"
+        );
+    }
+
+    out
+}
+
+struct BatchTotals {
+    files_scanned: usize,
+    files_passed: usize,
+    files_failed: usize,
+    passed: bool,
+    total_bytes_scanned: usize,
+    total_instructions: u64,
+    invalid_steps: u64,
+    total_violations: u64,
+    violations_truncated: bool,
+    forbidden_policy: BTreeSet<IsaFeature>,
+    feature_counts: BTreeMap<IsaFeature, u64>,
+    min_profile: &'static str,
+}
+
+impl BatchTotals {
+    fn from_reports(reports: &[AuditReport]) -> Self {
+        let files_scanned = reports.len();
+        let files_passed = reports.iter().filter(|r| r.passed()).count();
+        let files_failed = files_scanned - files_passed;
+        let mut total_bytes_scanned = 0usize;
+        let mut total_instructions = 0u64;
+        let mut invalid_steps = 0u64;
+        let mut total_violations = 0u64;
+        let mut violations_truncated = false;
+        let mut forbidden_policy = BTreeSet::new();
+        let mut feature_counts: BTreeMap<IsaFeature, u64> = BTreeMap::new();
+
+        for r in reports {
+            total_bytes_scanned += r.total_bytes_scanned;
+            total_instructions += r.total_instructions;
+            invalid_steps += r.invalid_steps;
+            total_violations += r.total_violations;
+            violations_truncated |= r.violations_truncated;
+            forbidden_policy.extend(r.forbidden_policy.iter().copied());
+            for (&feat, &count) in &r.feature_counts {
+                *feature_counts.entry(feat).or_insert(0) += count;
+            }
+        }
+
+        let observed: BTreeSet<IsaFeature> = feature_counts.keys().copied().collect();
+        let min_profile = infer_min_profile(&observed);
+
+        Self {
+            files_scanned,
+            files_passed,
+            files_failed,
+            passed: files_failed == 0,
+            total_bytes_scanned,
+            total_instructions,
+            invalid_steps,
+            total_violations,
+            violations_truncated,
+            forbidden_policy,
+            feature_counts,
+            min_profile,
+        }
+    }
+}
+
+/// Renders an aggregated human-readable terminal report across multiple audited targets.
+pub fn render_batch_text(reports: &[AuditReport], skipped_non_elf: usize, top_n: usize) -> String {
+    let totals = BatchTotals::from_reports(reports);
+    let mut out = String::new();
+    let _ = writeln!(out, "isa-audit batch report:");
+    let _ = writeln!(
+        out,
+        "  files scanned : {} ({} passed, {} failed, {} skipped non-ELF)",
+        totals.files_scanned, totals.files_passed, totals.files_failed, skipped_non_elf
+    );
+    let _ = writeln!(out, "  min-profile   : {}", totals.min_profile);
+    let _ = writeln!(
+        out,
+        "  decoded       : {} bytes, {} instructions ({} recovery steps)",
+        totals.total_bytes_scanned, totals.total_instructions, totals.invalid_steps
+    );
+
+    if !totals.forbidden_policy.is_empty() {
+        let status = if totals.passed { "PASS" } else { "FAIL" };
+        let forbidden_list: Vec<&str> = totals.forbidden_policy.iter().map(|f| f.id()).collect();
+        let _ = writeln!(
+            out,
+            "  policy-status : {status} (forbid: {}, violations: {})",
+            forbidden_list.join(", "),
+            totals.total_violations
+        );
+    }
+
+    let _ = writeln!(out, "\nAudited Files:");
+    let _ = writeln!(
+        out,
+        "  {:<6} {:<15} {:>10} {:>10}   PATH",
+        "STATUS", "MIN-PROFILE", "INSNS", "VIOLATIONS"
+    );
+    let _ = writeln!(out, "  {}", "-".repeat(72));
+    for r in reports {
+        let status = if r.forbidden_policy.is_empty() {
+            "ok"
+        } else if r.passed() {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        let _ = writeln!(
+            out,
+            "  {:<6} {:<15} {:>10} {:>10}   {}",
+            status, r.min_profile, r.total_instructions, r.total_violations, r.path
+        );
+    }
+
+    let _ = writeln!(out, "\nAggregate ISA Feature Breakdown:");
+    let _ = writeln!(out, "  {:<18} {:>12}   {:>7}", "FEATURE", "COUNT", "STATUS");
+    let _ = writeln!(out, "  {}", "-".repeat(42));
+    let mut rows: Vec<(IsaFeature, u64)> = totals
+        .feature_counts
+        .iter()
+        .map(|(&f, &c)| (f, c))
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (feat, count) in rows {
+        let tag = if totals.forbidden_policy.contains(&feat) {
+            "FORBIDDEN"
+        } else {
+            "ok"
+        };
+        let _ = writeln!(out, "  {:<18} {:>12}   {:>7}", feat.label(), count, tag);
+    }
+
+    let all_findings: Vec<(&str, &Finding)> = reports
+        .iter()
+        .flat_map(|r| r.findings.iter().map(move |f| (r.path.as_str(), f)))
+        .collect();
+    if !all_findings.is_empty() {
+        let shown = all_findings.len().min(top_n);
+        let _ = writeln!(
+            out,
+            "\nForbidden Instruction Sites (showing {shown} of {}):",
+            totals.total_violations
+        );
+        for &(path, f) in all_findings.iter().take(shown) {
+            let base_loc = match &f.symbol {
+                Some(sym) => format!("{sym}+0x{:x}", f.symbol_offset),
+                None => format!("{}@0x{:x}", f.section, f.vaddr),
+            };
+            let loc = match &f.member {
+                Some(member) => format!("{path}:{member}:{base_loc}"),
+                None => format!("{path}:{base_loc}"),
+            };
+            let _ = writeln!(
+                out,
+                "  0x{:012x}  {:<10} {:<14} {:<40} [{}]",
+                f.vaddr,
+                f.feature.label(),
+                f.mnemonic,
+                loc,
+                hex_bytes(&f.bytes)
+            );
+        }
+        if totals.violations_truncated || shown < all_findings.len() {
+            let _ = writeln!(
+                out,
+                "  ... ({} additional violation(s) omitted; increase --max-findings to inspect)",
+                totals.total_violations.saturating_sub(shown as u64)
+            );
+        }
+    }
+
+    out
+}
+
+/// Renders an aggregated strict RFC 8259 JSON report across multiple audited targets.
+pub fn render_batch_json(reports: &[AuditReport], skipped_non_elf: usize) -> String {
+    let totals = BatchTotals::from_reports(reports);
+    let mut out = String::new();
+    out.push_str("{\n");
+    let _ = writeln!(out, "  \"tool\": \"isa-audit\",");
+    let _ = writeln!(out, "  \"version\": \"{}\",", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "  \"mode\": \"batch\",");
+    let _ = writeln!(out, "  \"passed\": {},", totals.passed);
+    let _ = writeln!(
+        out,
+        "  \"min_profile\": {},",
+        json_escape(totals.min_profile)
+    );
+    let _ = writeln!(out, "  \"files_scanned\": {},", totals.files_scanned);
+    let _ = writeln!(out, "  \"files_passed\": {},", totals.files_passed);
+    let _ = writeln!(out, "  \"files_failed\": {},", totals.files_failed);
+    let _ = writeln!(out, "  \"skipped_non_elf\": {skipped_non_elf},");
+    let _ = writeln!(
+        out,
+        "  \"total_bytes_scanned\": {},",
+        totals.total_bytes_scanned
+    );
+    let _ = writeln!(
+        out,
+        "  \"total_instructions\": {},",
+        totals.total_instructions
+    );
+    let _ = writeln!(out, "  \"invalid_steps\": {},", totals.invalid_steps);
+    let _ = writeln!(out, "  \"total_violations\": {},", totals.total_violations);
+    let _ = writeln!(
+        out,
+        "  \"violations_truncated\": {},",
+        totals.violations_truncated
+    );
+
+    out.push_str("  \"forbidden_policy\": [");
+    for (idx, f) in totals.forbidden_policy.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_escape(f.id()));
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"features\": {\n");
+    let feat_len = totals.feature_counts.len();
+    for (idx, (feat, count)) in totals.feature_counts.iter().enumerate() {
+        let comma = if idx + 1 < feat_len { "," } else { "" };
+        let _ = writeln!(out, "    {}: {}{comma}", json_escape(feat.id()), count);
+    }
+    out.push_str("  },\n");
+
+    if reports.is_empty() {
+        out.push_str("  \"reports\": []\n");
+    } else {
+        out.push_str("  \"reports\": [\n");
+        for (idx, r) in reports.iter().enumerate() {
+            let comma = if idx + 1 < reports.len() { "," } else { "" };
+            write_report_json(&mut out, r, "    ");
+            let _ = writeln!(out, "{comma}");
+        }
+        out.push_str("  ]\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// Renders an aggregated GitHub-flavored Markdown report across multiple audited targets.
+pub fn render_batch_markdown(
+    reports: &[AuditReport],
+    skipped_non_elf: usize,
+    top_n: usize,
+) -> String {
+    let totals = BatchTotals::from_reports(reports);
+    let mut out = String::new();
+    let _ = writeln!(out, "### isa-audit Batch Report\n");
+    let _ = writeln!(
+        out,
+        "- Files scanned: {} ({} passed, {} failed, {} skipped non-ELF)",
+        totals.files_scanned, totals.files_passed, totals.files_failed, skipped_non_elf
+    );
+    let _ = writeln!(out, "- Minimum profile: `{}`", totals.min_profile);
+    let _ = writeln!(
+        out,
+        "- Decoded: {} bytes, {} instructions ({} recovery steps)",
+        totals.total_bytes_scanned, totals.total_instructions, totals.invalid_steps
+    );
+    if !totals.forbidden_policy.is_empty() {
+        let status = if totals.passed { "PASS" } else { "FAIL" };
+        let forbidden_list: Vec<&str> = totals.forbidden_policy.iter().map(|f| f.id()).collect();
+        let _ = writeln!(
+            out,
+            "- Policy status: **{status}** (forbid: `{}`, violations: {})",
+            forbidden_list.join(", "),
+            totals.total_violations
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "\n| File | Min Profile | Instructions | Violations | Status |"
+    );
+    let _ = writeln!(out, "| --- | --- | ---: | ---: | --- |");
+    for r in reports {
+        let status = if r.forbidden_policy.is_empty() {
+            "ok"
+        } else if r.passed() {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        let _ = writeln!(
+            out,
+            "| {} | `{}` | {} | {} | {} |",
+            md_code_span(&r.path),
+            r.min_profile,
+            r.total_instructions,
+            r.total_violations,
+            status
+        );
+    }
+
+    let _ = writeln!(out, "\n#### Aggregate ISA Feature Breakdown\n");
+    let _ = writeln!(out, "| Feature | Count | Status |");
+    let _ = writeln!(out, "| --- | ---: | --- |");
+    let mut rows: Vec<(IsaFeature, u64)> = totals
+        .feature_counts
+        .iter()
+        .map(|(&f, &c)| (f, c))
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (feat, count) in rows {
+        let tag = if totals.forbidden_policy.contains(&feat) {
+            "FORBIDDEN"
+        } else {
+            "ok"
+        };
+        let _ = writeln!(out, "| {} | {} | {} |", feat.label(), count, tag);
+    }
+
+    let all_findings: Vec<(&str, &Finding)> = reports
+        .iter()
+        .flat_map(|r| r.findings.iter().map(move |f| (r.path.as_str(), f)))
+        .collect();
+    if !all_findings.is_empty() {
+        let shown = all_findings.len().min(top_n);
+        let _ = writeln!(
+            out,
+            "\n#### Forbidden Instruction Sites (showing {shown} of {})\n",
+            totals.total_violations
+        );
+        let _ = writeln!(
+            out,
+            "| File | Address | Feature | Mnemonic | Location | Bytes |"
+        );
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+        for &(path, f) in all_findings.iter().take(shown) {
+            let base_loc = match &f.symbol {
+                Some(sym) => format!("{sym}+0x{:x}", f.symbol_offset),
+                None => format!("{}@0x{:x}", f.section, f.vaddr),
+            };
+            let loc = match &f.member {
+                Some(member) => format!("{member}:{base_loc}"),
+                None => base_loc,
+            };
+            let _ = writeln!(
+                out,
+                "| {} | `0x{:012x}` | {} | {} | {} | `{}` |",
+                md_code_span(path),
+                f.vaddr,
+                f.feature.label(),
+                md_code_span(f.mnemonic),
+                md_code_span(&loc),
+                hex_bytes(&f.bytes)
+            );
+        }
+        if totals.violations_truncated || shown < all_findings.len() {
+            let _ = writeln!(
+                out,
+                "\n_{} additional violation(s) omitted; increase `--max-findings` to inspect._",
+                totals.total_violations.saturating_sub(shown as u64)
+            );
+        }
+    }
+
+    out
+}
+
+/// Renders a single SARIF 2.1.0 run aggregating findings across multiple audited targets.
+pub fn render_batch_sarif(reports: &[AuditReport]) -> String {
+    let mut rule_indices: BTreeMap<IsaFeature, usize> = BTreeMap::new();
+    let mut rules: Vec<SarifRule> = Vec::new();
+    let mut entries: Vec<(String, &Finding)> = Vec::new();
+
+    for report in reports {
+        let uri = sarif_uri(&report.path);
+        for f in &report.findings {
+            rule_indices.entry(f.feature).or_insert_with(|| {
+                let idx = rules.len();
+                rules.push(SarifRule {
+                    id: format!("isa-audit/forbidden-{}", f.feature.id()),
+                    name: format!("Forbidden{}", sarif_rule_pascal_suffix(f.feature)),
+                    short_description: format!("Forbidden {} instruction", f.feature.label()),
+                    full_description: format!(
+                        "Detects x86-64 {} instructions disallowed by the configured isa-audit policy.",
+                        f.feature.label()
+                    ),
+                    default_level: "error",
+                });
+                idx
+            });
+            entries.push((uri.clone(), f));
+        }
+    }
+
+    let mut out = String::new();
+    write_sarif_driver_header(&mut out, &rules);
+
+    if entries.is_empty() {
+        out.push_str("      \"results\": []\n    }\n  ]\n}\n");
+        return out;
+    }
+
+    out.push_str("      \"results\": [\n");
+    for (idx, (uri, f)) in entries.iter().enumerate() {
+        let comma = if idx + 1 < entries.len() { "," } else { "" };
+        let rule_index = rule_indices[&f.feature];
+        let rule_id = &rules[rule_index].id;
+        let loc_part = match &f.member {
+            Some(m) => format!("{m}:{}", f.section),
+            None => f.section.clone(),
+        };
+        let sym_part = match &f.symbol {
+            Some(s) => format!(" in {s}+0x{:x}", f.symbol_offset),
+            None => String::new(),
+        };
+        let msg = format!(
+            "Forbidden {} instruction ({}) at 0x{:x} ({loc_part}{sym_part}) [{}]",
+            f.feature.label(),
+            f.mnemonic,
+            f.vaddr,
+            hex_bytes(&f.bytes)
+        );
+        let _ = writeln!(out, "        {{");
+        let _ = writeln!(out, "          \"ruleId\": {},", json_escape(rule_id));
+        let _ = writeln!(out, "          \"ruleIndex\": {rule_index},");
+        let _ = writeln!(out, "          \"level\": \"error\",");
+        let _ = writeln!(
+            out,
+            "          \"message\": {{\"text\": {}}},",
+            json_escape(&msg)
+        );
+        let _ = writeln!(
+            out,
+            "          \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": {}}}}}}}]",
+            json_escape(uri)
+        );
+        let _ = writeln!(out, "        }}{comma}");
+    }
+    out.push_str("      ]\n    }\n  ]\n}\n");
+    out
+}
+
+/// Renders GitHub Actions workflow annotations aggregated across multiple audited targets.
+pub fn render_batch_github(reports: &[AuditReport]) -> String {
+    let totals = BatchTotals::from_reports(reports);
+    let mut out = String::new();
+
+    let has_findings = reports.iter().any(|r| !r.findings.is_empty());
+    if has_findings {
+        for r in reports {
+            if !r.findings.is_empty() {
+                write_github_findings(&mut out, r);
+            }
+        }
+        return out;
+    }
+
+    if !totals.forbidden_policy.is_empty() {
+        let msg = gh_escape_msg(&format!(
+            "PASS: scanned {} file(s), min-profile: {}, {} instructions, 0 violations",
+            totals.files_scanned, totals.min_profile, totals.total_instructions
+        ));
+        let _ = writeln!(out, "::notice title=isa-audit/pass::{msg}");
+    } else {
+        let msg = gh_escape_msg(&format!(
+            "Scanned {} file(s), min-profile: {}, {} instructions",
+            totals.files_scanned, totals.min_profile, totals.total_instructions
+        ));
+        let _ = writeln!(out, "::notice title=isa-audit/scan::{msg}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -1370,5 +2034,194 @@ mod tests {
         assert!(json.contains("\"symbol\": \"fma_hot\""));
         assert!(json.contains("\"symbol\": \"avx_cold\""));
         assert!(json.contains("\"features\": {\"fma3\": 2}"));
+    }
+
+    #[test]
+    fn render_github_and_diff_github_emit_escaped_annotations() {
+        let failing = AuditReport {
+            path: "dir:1/my,bin%2.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: vec![SectionSummary {
+                name: ".text".to_string(),
+                vaddr: 0x401000,
+                size: 5,
+                instructions: 1,
+                invalid_steps: 0,
+            }],
+            total_bytes_scanned: 5,
+            total_instructions: 1,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Fma3, 3)]),
+            min_profile: "x86-64-v3",
+            forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
+            total_violations: 3,
+            violations_truncated: true,
+            findings: vec![Finding {
+                member: Some("unit.o".to_string()),
+                feature: IsaFeature::Fma3,
+                mnemonic: "vfmadd",
+                section: ".text".to_string(),
+                vaddr: 0x401000,
+                symbol: Some("fma_fn".to_string()),
+                symbol_offset: 0,
+                bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
+            }],
+            by_symbol: None,
+        };
+
+        let gh_fail = render_github(&failing);
+        assert!(gh_fail.contains(
+            "::error file=dir%3A1/my%2Cbin%252.elf,title=isa-audit/fma3::Forbidden FMA3 instruction (vfmadd) at 0x401000 (unit.o:.text in fma_fn+0x0) [c4 e2 71 a8 c2]"
+        ));
+        assert!(gh_fail.contains(
+            "::notice file=dir%3A1/my%2Cbin%252.elf,title=isa-audit/summary::2 additional violation(s) omitted"
+        ));
+
+        let passing = AuditReport {
+            path: "ok.elf".to_string(),
+            findings: Vec::new(),
+            total_violations: 0,
+            violations_truncated: false,
+            ..failing.clone()
+        };
+        let gh_pass = render_github(&passing);
+        assert!(gh_pass.contains("::notice file=ok.elf,title=isa-audit/pass::PASS"));
+
+        let scan_only = AuditReport {
+            forbidden_policy: BTreeSet::new(),
+            ..passing
+        };
+        let gh_scan = render_github(&scan_only);
+        assert!(gh_scan.contains("::notice file=ok.elf,title=isa-audit/scan::min-profile:"));
+
+        let diff = DiffReport {
+            before_path: "before.elf".to_string(),
+            after_path: "after:1.elf".to_string(),
+            before_min_profile: "avx-no-fma",
+            after_min_profile: "x86-64-v3",
+            before_instructions: 10,
+            after_instructions: 12,
+            deltas: vec![FeatureDelta {
+                feature: IsaFeature::Fma3,
+                before: 0,
+                after: 2,
+                delta: 2,
+            }],
+            added_features: BTreeSet::from([IsaFeature::Fma3]),
+            removed_features: BTreeSet::new(),
+        };
+        let gh_diff = render_diff_github(&diff);
+        assert!(gh_diff.contains(
+            "::error file=after%3A1.elf,title=isa-audit/fma3::ISA regression: FMA3 newly introduced (2 instruction(s))"
+        ));
+
+        let clean_diff = DiffReport {
+            added_features: BTreeSet::new(),
+            ..diff
+        };
+        let gh_clean = render_diff_github(&clean_diff);
+        assert!(gh_clean.contains("::notice file=after%3A1.elf,title=isa-audit/diff::No ISA"));
+    }
+
+    #[test]
+    fn render_profiles_markdown_lists_all_profiles_and_extensions() {
+        let md = render_profiles_markdown();
+        assert!(md.contains("### isa-audit Target Profiles"));
+        assert!(md.contains("| Profile | Aliases | Description | Features |"));
+        for &p in TargetProfile::ALL {
+            assert!(
+                md.contains(&format!("| `{}` |", p.id())),
+                "missing profile {}",
+                p.id()
+            );
+        }
+        assert!(md.contains("#### Standalone Extensions"));
+        assert!(md.contains("`avx512fp16`"));
+    }
+
+    #[test]
+    fn render_batch_formats_aggregate_multi_file_reports() {
+        let pass_rep = AuditReport {
+            path: "build/a.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: vec![SectionSummary {
+                name: ".text".to_string(),
+                vaddr: 0x401000,
+                size: 8,
+                instructions: 2,
+                invalid_steps: 0,
+            }],
+            total_bytes_scanned: 8,
+            total_instructions: 2,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Baseline, 1), (IsaFeature::Avx, 1)]),
+            min_profile: "avx-no-fma",
+            forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
+            total_violations: 0,
+            violations_truncated: false,
+            findings: Vec::new(),
+            by_symbol: None,
+        };
+        let fail_rep = AuditReport {
+            path: "build/b fma.elf".to_string(),
+            members_scanned: Vec::new(),
+            sections_scanned: vec![SectionSummary {
+                name: ".text".to_string(),
+                vaddr: 0x401000,
+                size: 5,
+                instructions: 1,
+                invalid_steps: 0,
+            }],
+            total_bytes_scanned: 5,
+            total_instructions: 1,
+            invalid_steps: 0,
+            feature_counts: BTreeMap::from([(IsaFeature::Fma3, 1)]),
+            min_profile: "x86-64-v3",
+            forbidden_policy: BTreeSet::from([IsaFeature::Fma3]),
+            total_violations: 1,
+            violations_truncated: false,
+            findings: vec![Finding {
+                member: None,
+                feature: IsaFeature::Fma3,
+                mnemonic: "vfmadd",
+                section: ".text".to_string(),
+                vaddr: 0x401000,
+                symbol: None,
+                symbol_offset: 0,
+                bytes: vec![0xc4, 0xe2, 0x71, 0xa8, 0xc2],
+            }],
+            by_symbol: None,
+        };
+
+        let reports = [pass_rep.clone(), fail_rep];
+
+        let text = render_batch_text(&reports, 2, 25);
+        assert!(text.contains("files scanned : 2 (1 passed, 1 failed, 2 skipped non-ELF)"));
+        assert!(text.contains("min-profile   : x86-64-v3"));
+        assert!(text.contains("policy-status : FAIL"));
+
+        let json = render_batch_json(&reports, 2);
+        assert!(json.contains("\"mode\": \"batch\""));
+        assert!(json.contains("\"passed\": false"));
+        assert!(json.contains("\"files_scanned\": 2"));
+        assert!(json.contains("\"skipped_non_elf\": 2"));
+        assert!(json.contains("\"reports\": ["));
+
+        let md = render_batch_markdown(&reports, 2, 25);
+        assert!(md.contains("### isa-audit Batch Report"));
+        assert!(md.contains("| `build/a.elf` | `avx-no-fma` | 2 | 0 | PASS |"));
+        assert!(md.contains("| `build/b fma.elf` | `x86-64-v3` | 1 | 1 | FAIL |"));
+
+        let sarif = render_batch_sarif(&reports);
+        assert!(sarif.contains("\"invocations\": [{\"executionSuccessful\": true}]"));
+        assert!(sarif.contains("\"id\": \"isa-audit/forbidden-fma3\""));
+        assert!(sarif.contains("\"uri\": \"build/b%20fma.elf\""));
+        assert_eq!(sarif.matches("\"runs\": [").count(), 1);
+
+        let gh = render_batch_github(&reports);
+        assert!(gh.contains("::error file=build/b fma.elf,title=isa-audit/fma3::"));
+
+        let gh_all_pass = render_batch_github(&[pass_rep]);
+        assert!(gh_all_pass.contains("::notice title=isa-audit/pass::PASS: scanned 1 file(s)"));
     }
 }

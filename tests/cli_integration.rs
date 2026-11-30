@@ -864,3 +864,298 @@ fn cli_self_scan_verifies_linux_x86_64_binary_is_baseline() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+fn build_ar_with_member(member_name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::from(*b"!<arch>\n");
+    let mut hdr = [b' '; 60];
+    let name_slash = format!("{member_name}/");
+    assert!(name_slash.len() <= 16);
+    hdr[..name_slash.len()].copy_from_slice(name_slash.as_bytes());
+    hdr[16..17].copy_from_slice(b"0");
+    hdr[28..29].copy_from_slice(b"0");
+    hdr[34..35].copy_from_slice(b"0");
+    hdr[40..46].copy_from_slice(b"100644");
+    let size_s = payload.len().to_string();
+    hdr[48..48 + size_s.len()].copy_from_slice(size_s.as_bytes());
+    hdr[58..60].copy_from_slice(b"\x60\n");
+    out.extend_from_slice(&hdr);
+    out.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        out.push(b'\n');
+    }
+    out
+}
+
+fn build_aarch64_elf_stub() -> Vec<u8> {
+    let mut buf = vec![0u8; 64];
+    buf[0..4].copy_from_slice(b"\x7fELF");
+    buf[4] = 2; // ELFCLASS64
+    buf[5] = 1; // ELFDATA2LSB
+    buf[6] = 1;
+    buf[16..18].copy_from_slice(&2u16.to_le_bytes());
+    buf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    buf
+}
+
+#[test]
+fn cli_recursive_directory_scan_and_check_across_all_five_formats() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let root = std::env::temp_dir().join(format!("isa_audit_dir_cli_{pid}"));
+    let _ = fs::remove_dir_all(&root);
+    let nested = root.join("nested");
+    let empty_dir = root.join("empty_only");
+    fs::create_dir_all(&nested).expect("create nested dir");
+    fs::create_dir_all(&empty_dir).expect("create empty dir");
+
+    let avx_elf = build_minimal_elf(&[0xc5, 0xf4, 0x58, 0xc2, 0xc3]);
+    let fma_elf = build_minimal_elf(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc3]);
+    let base_elf = build_minimal_elf(&[0x90, 0xc3]);
+
+    let top_elf = root.join("a_avx.elf");
+    let top_ar = root.join("b_fma.a");
+    let notes_txt = root.join("notes.txt");
+    let arm64_elf = root.join("arm64.elf");
+    let deep_elf = nested.join("c_base.elf");
+
+    fs::write(&top_elf, &avx_elf).unwrap();
+    fs::write(&top_ar, build_ar_with_member("fma.o", &fma_elf)).unwrap();
+    fs::write(&notes_txt, b"not an elf binary\n").unwrap();
+    fs::write(&arm64_elf, build_aarch64_elf_stub()).unwrap();
+    fs::write(&deep_elf, &base_elf).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&root, nested.join("loop_back")).expect("create dir symlink loop");
+        symlink(&top_elf, root.join("alias.elf")).expect("create file symlink");
+    }
+
+    // 1. Non-recursive directory scan inspects only top-level auditable files (2 scanned, 2 skipped)
+    let flat_scan = Command::new(bin)
+        .args(["scan", root.to_str().unwrap(), "--format=json"])
+        .output()
+        .expect("run flat dir scan");
+    assert_eq!(flat_scan.status.code(), Some(0));
+    let flat_json = String::from_utf8_lossy(&flat_scan.stdout);
+    assert!(flat_json.contains("\"mode\": \"batch\""));
+    assert!(flat_json.contains("\"files_scanned\": 2"));
+    assert!(flat_json.contains("\"skipped_non_elf\": 2"));
+
+    // 2. Recursive check fails avx-no-fma across all 5 formats and skips symlink loop safely
+    for fmt in ["text", "json", "markdown", "sarif", "github"] {
+        let out = Command::new(bin)
+            .args([
+                "check",
+                "-r",
+                root.to_str().unwrap(),
+                "--target=avx-no-fma",
+                &format!("--format={fmt}"),
+            ])
+            .output()
+            .expect("run recursive check");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected exit 1 for recursive check format={fmt}, stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        match fmt {
+            "text" => {
+                assert!(
+                    stdout.contains("files scanned : 3 (2 passed, 1 failed, 2 skipped non-ELF)")
+                );
+                assert!(stdout.contains("policy-status : FAIL"));
+            }
+            "json" => {
+                assert!(stdout.contains("\"mode\": \"batch\""));
+                assert!(stdout.contains("\"passed\": false"));
+                assert!(stdout.contains("\"files_scanned\": 3"));
+                assert!(stdout.contains("\"files_passed\": 2"));
+                assert!(stdout.contains("\"files_failed\": 1"));
+                assert!(stdout.contains("\"skipped_non_elf\": 2"));
+            }
+            "markdown" => {
+                assert!(stdout.contains("### isa-audit Batch Report"));
+                assert!(stdout.contains("FAIL"));
+            }
+            "sarif" => {
+                assert!(stdout.contains("\"version\": \"2.1.0\""));
+                assert!(stdout.contains("\"invocations\": [{\"executionSuccessful\": true}]"));
+                assert!(stdout.contains("\"id\": \"isa-audit/forbidden-fma3\""));
+                assert_eq!(stdout.matches("\"runs\": [").count(), 1);
+            }
+            "github" => {
+                assert!(stdout.contains("::error file="));
+                assert!(stdout.contains("title=isa-audit/fma3::"));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // 3. Recursive check passes x86-64-v3 (exit 0)
+    let pass_rec = Command::new(bin)
+        .args([
+            "check",
+            "--recursive",
+            root.to_str().unwrap(),
+            "--target=x86-64-v3",
+            "--format=github",
+        ])
+        .output()
+        .expect("run passing recursive check");
+    assert_eq!(pass_rec.status.code(), Some(0));
+    let pass_gh = String::from_utf8_lossy(&pass_rec.stdout);
+    assert!(pass_gh.contains("::notice title=isa-audit/pass::PASS: scanned 3 file(s)"));
+
+    // 4. Multiple explicit positional file arguments trigger batch mode
+    let multi = Command::new(bin)
+        .args([
+            "check",
+            top_elf.to_str().unwrap(),
+            deep_elf.to_str().unwrap(),
+            "--target=avx-no-fma",
+            "--format=json",
+        ])
+        .output()
+        .expect("run multi-file check");
+    assert_eq!(multi.status.code(), Some(0));
+    let multi_json = String::from_utf8_lossy(&multi.stdout);
+    assert!(multi_json.contains("\"mode\": \"batch\""));
+    assert!(multi_json.contains("\"files_scanned\": 2"));
+    assert!(multi_json.contains("\"passed\": true"));
+
+    // 5. Single explicit non-directory file without -r preserves single-file JSON schema
+    let single = Command::new(bin)
+        .args(["scan", top_elf.to_str().unwrap(), "--format=json"])
+        .output()
+        .expect("run single-file scan");
+    assert_eq!(single.status.code(), Some(0));
+    let single_json = String::from_utf8_lossy(&single.stdout);
+    assert!(!single_json.contains("\"mode\": \"batch\""));
+    assert!(single_json.contains("\"sections_scanned\": ["));
+
+    // 6. Single explicit invalid file still returns strict exit code 2
+    let bad_explicit = Command::new(bin)
+        .args(["scan", notes_txt.to_str().unwrap()])
+        .output()
+        .expect("run invalid explicit file");
+    assert_eq!(bad_explicit.status.code(), Some(2));
+
+    // 7. Empty directory returns exit code 2 cleanly
+    let empty_scan = Command::new(bin)
+        .args(["scan", "-r", empty_dir.to_str().unwrap()])
+        .output()
+        .expect("run empty dir scan");
+    assert_eq!(empty_scan.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_quiet_flag_github_format_and_profiles_markdown() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let avx_path = std::env::temp_dir().join(format!("isa_audit_q_avx_{pid}.elf"));
+    let fma_path = std::env::temp_dir().join(format!("isa_audit_q_fma_{pid}.elf"));
+
+    fs::write(
+        &avx_path,
+        build_minimal_elf(&[0xc5, 0xf4, 0x58, 0xc2, 0xc3]),
+    )
+    .unwrap();
+    fs::write(
+        &fma_path,
+        build_minimal_elf(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc5, 0xf4, 0x58, 0xc2, 0xc3]),
+    )
+    .unwrap();
+
+    // 1. -q suppresses stdout on exit 0 for scan, check, and diff
+    let q_scan = Command::new(bin)
+        .args(["scan", "-q", avx_path.to_str().unwrap()])
+        .output()
+        .expect("run quiet scan");
+    assert_eq!(q_scan.status.code(), Some(0));
+    assert!(q_scan.stdout.is_empty());
+
+    let q_check_pass = Command::new(bin)
+        .args([
+            "check",
+            "--quiet",
+            avx_path.to_str().unwrap(),
+            "--target=avx-no-fma",
+        ])
+        .output()
+        .expect("run quiet passing check");
+    assert_eq!(q_check_pass.status.code(), Some(0));
+    assert!(q_check_pass.stdout.is_empty());
+
+    // -q still outputs violations on check exit 1
+    let q_check_fail = Command::new(bin)
+        .args([
+            "check",
+            "-q",
+            fma_path.to_str().unwrap(),
+            "--target=avx-no-fma",
+            "--format=github",
+        ])
+        .output()
+        .expect("run quiet failing check");
+    assert_eq!(q_check_fail.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&q_check_fail.stdout).contains("::error file="));
+
+    // diff -q suppresses stdout on exit 0 and outputs regression on exit 1
+    let q_diff_ok = Command::new(bin)
+        .args([
+            "diff",
+            "-q",
+            fma_path.to_str().unwrap(),
+            avx_path.to_str().unwrap(),
+            "--fail-on-regression",
+        ])
+        .output()
+        .expect("run quiet diff ok");
+    assert_eq!(q_diff_ok.status.code(), Some(0));
+    assert!(q_diff_ok.stdout.is_empty());
+
+    let q_diff_reg = Command::new(bin)
+        .args([
+            "diff",
+            "--quiet",
+            avx_path.to_str().unwrap(),
+            fma_path.to_str().unwrap(),
+            "--format=github",
+            "--fail-on-regression",
+        ])
+        .output()
+        .expect("run quiet diff regression");
+    assert_eq!(q_diff_reg.status.code(), Some(1));
+    let gh_diff_out = String::from_utf8_lossy(&q_diff_reg.stdout);
+    assert!(gh_diff_out.contains("::error file="));
+    assert!(gh_diff_out.contains("title=isa-audit/fma3::"));
+
+    // 2. Single-file scan and check --format=github
+    let gh_scan = Command::new(bin)
+        .args(["scan", avx_path.to_str().unwrap(), "--format=github"])
+        .output()
+        .expect("run github scan");
+    assert_eq!(gh_scan.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&gh_scan.stdout).contains("::notice file="));
+
+    // 3. profiles --format=markdown and --format=md
+    for fmt in ["markdown", "md"] {
+        let out = Command::new(bin)
+            .args(["profiles", &format!("--format={fmt}")])
+            .output()
+            .expect("run profiles markdown");
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("### isa-audit Target Profiles"));
+        assert!(txt.contains("| `x86-64-v1` |"));
+        assert!(txt.contains("| `sapphirerapids` |"));
+    }
+
+    let _ = fs::remove_file(&avx_path);
+    let _ = fs::remove_file(&fma_path);
+}

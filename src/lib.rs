@@ -8,3 +8,4 @@ pub mod decoder;
 pub mod elf;
 pub mod isa;
 pub mod report;
+pub mod walk;
