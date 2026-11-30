@@ -2,6 +2,28 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.7.0] - 2026-11-30
+
+### Cross-platform binary formats (macOS Mach-O/Universal Fat and Windows PE32+)
+- Added zero-dependency, safe (`#![forbid(unsafe_code)]`) little-endian 64-bit Mach-O (`MH_MAGIC_64`, `CPU_TYPE_X86_64` and `CPU_TYPE_ARM64`) and macOS Universal/Fat (`FAT_MAGIC` and `FAT_MAGIC_64`) parsing in `src/macho.rs`, extracting executable `LC_SEGMENT_64` sections and `LC_SYMTAB` symbol spans (#22).
+- Added `--arch <x86-64|aarch64>` (aliases `x86_64`, `amd64`, `x64`, `arm64`) across `scan`, `check`, `diff`, and `bench`, `<path>(x86_64)` / `<path>(arm64)` Fat slice labeling, Mach-O `.o` support inside Unix `.a` archives, strict Java `.class` (`0xCAFEBABE`) disambiguation during `-r` directory walks, and 2,400 mutated Mach-O/Fat fuzz inputs (#22).
+- Added zero-dependency, safe Windows 64-bit PE32+ (`MZ` -> `e_lfanew` -> `PE\0\0`, `0x20B`) parsing for `AMD64` (`0x8664`) and `ARM64` (`0xAA64`) `.exe` and `.dll` binaries in `src/pe.rs`, trimming code sections to `min(SizeOfRawData, VirtualSize)`, resolving symbol spans from both the Export Directory Table (skipping forwarders) and optional COFF symbol tables, skipping non-PE `MZ` files and 32-bit PE32 binaries during `-r` walks, and adding 2,400 mutated PE32+ fuzz inputs (#24).
+
+### JSON baseline diffs, HTML reports, and `explain` reference
+- Added RFC 8259 JSON baseline snapshot input (`src/snapshot.rs`) for `isa-audit diff <before> <after>` so CI can diff live binaries, directories, or other snapshots against saved `scan --format json` / `check --format json` baselines (single or batch) with `--by-symbol`, `--ignore`, and `--arch`, plus 2,400 mutated JSON fuzz inputs (#23).
+- Added `--format html` (`src/html.rs`) across `scan`, `check`, and `diff` (single, batch, Universal/Fat, and directory/snapshot diffs) emitting self-contained, zero-JavaScript, dark/light (`prefers-color-scheme`) HTML reports with strict entity escaping, summary cards, feature breakdown tables, symbol attribution, and diff highlights (#23).
+- Added `isa-audit explain <FEATURE|PROFILE>` and `isa-audit explain --list` (`--format text|json`, `src/explain.rs`) documenting all 61 tracked ISA features (44 x86-64, 17 AArch64) and 15 built-in profiles (9 x86-64, 6 AArch64) with minimum profiles, example CPU generations, `gcc`/`clang` and `rustc` flags, and representative instructions; updated `bash`/`zsh`/`fish` completions and `isa-audit man` (#23).
+
+### Performance and memory optimization (`oa`-verified)
+- Replaced legacy x86-64 prefix/opcode branching with compile-time lookup tables and a branchless 16-byte-window baseline fast path, added a 256-entry AArch64 top-byte prefilter table (`chunks_exact(4)`), added monotonic symbol cursor resolution, single-entry `by_symbol` caching, deterministic `std::thread::scope` parallel chunk scanning for sections >= 1 MiB, selective ELF64 section loading for files >= 1 MiB, and direct JSON `by_symbol` buffer formatting (#21).
+- Verified with `oa compare` (`--check-output`, `pairs=11`, `warmup=2`, bit-for-bit identical stdout SHA-256) on 148 MiB `/usr/lib/libLLVM.so.23.1` (78.7 MiB `.text`, 19.3M instructions) and a 16 MiB AArch64 ELF binary (#21):
+  - `libLLVM.so.23.1` `scan --format json`: 317.09 ms -> 34.93 ms (**8.72x**, 95% CI [8.35x, 9.16x], p=0.0001), peak RSS 168,340 KiB -> 99,104 KiB (**-41.1%**).
+  - `libLLVM.so.23.1` `scan --by-symbol --format json`: 330.58 ms -> 48.46 ms (**6.84x**, 95% CI [6.78x, 7.01x], p=0.0001), peak RSS 177,528 KiB -> 108,536 KiB (**-38.9%**).
+  - `libLLVM.so.23.1` `check --target icelake --format json`: 306.05 ms -> 34.08 ms (**9.09x**, 95% CI [8.88x, 9.48x], p=0.0001), peak RSS 168,296 KiB -> 100,092 KiB (**-40.5%**).
+  - `libLLVM.so.23.1` `scan --format json` (1 core, `--pin-core 0`): 304.39 ms -> 129.18 ms (**2.36x**, 95% CI [2.34x, 2.38x], p=0.0001), peak RSS **-43.1%**.
+  - 16 MiB AArch64 ELF `scan --format json` (1 core, `--pin-core 0`): 44.03 ms -> 7.51 ms (**5.90x**, 95% CI [5.77x, 6.35x], p=0.0001).
+  - `bench` on `libLLVM.so.23.1`: 265.37 MiB/s -> **641.02 MiB/s** single-core, **3,389.44 MiB/s** multi-core.
+
 ## [0.6.0] - 2026-11-30
 
 ### AArch64 support and x86-64 decoder accuracy

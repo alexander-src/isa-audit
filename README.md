@@ -54,7 +54,7 @@ isa-audit completions bash --out /etc/bash_completion.d/isa-audit
 isa-audit man --out /usr/local/share/man/man1/isa-audit.1
 ```
 
-Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, architecture mismatch, I/O, archive, or malformed ELF error.
+Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, architecture mismatch, I/O, archive, or malformed binary error.
 
 ## Configuration
 
@@ -105,10 +105,13 @@ ignore_ifunc = true
 
 ## Speed
 
-Single-threaded release build on Linux x86-64 (50 iterations, 0 recovery steps):
+Release build on Linux x86-64 (measured with `oa compare`, `pairs=11`, `warmup=2`, bit-for-bit identical output):
 
-- `isa-audit` self-scan (522 KB `.text`, 128,255 insns): **267.6 MiB/s** (~68.9M insns/s)
-- `/usr/lib/libc.so.6` (1.69 MB `.text`, 379,408 insns): **255.6 MiB/s** (~60.2M insns/s)
+- `/usr/lib/libLLVM.so.23.1` (148 MiB, 78.7 MiB `.text`, 19.3M insns):
+  - `scan --format json`: **34.93 ms** multi-core (**3,389.4 MiB/s**, 99.1 MiB peak RSS); **129.18 ms** single-core (**641.0 MiB/s**)
+  - `scan --by-symbol --format json`: **48.46 ms** multi-core (108.5 MiB peak RSS)
+  - `check --target icelake --format json`: **34.08 ms** multi-core (100.1 MiB peak RSS)
+- 16 MiB AArch64 ELF `scan --format json` (single-core): **7.51 ms**
 
 ## Limitations
 
