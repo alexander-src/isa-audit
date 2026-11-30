@@ -8,6 +8,7 @@ pub mod completions;
 pub mod config;
 pub mod decoder;
 pub mod decoder_aarch64;
+pub mod diff;
 pub mod elf;
 pub mod isa;
 pub mod report;

@@ -2157,3 +2157,374 @@ fn cli_aarch64_elf64_scan_check_diff_arch_mismatch_and_mixed_batch() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_diff_ignore_and_by_symbol_across_x86_and_aarch64_all_formats() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("isa_audit_diff_sym_ign_{pid}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create diff sym/ignore temp dir");
+
+    // x86-64 before: crc32 eax, ecx (SSE4.2, 5B) + ret (1B) in old_sse_fn
+    let x86_before = build_elf_with_symbols(
+        &[0xf2, 0x0f, 0x38, 0xf0, 0xc1, 0xc3],
+        &[("old_sse_fn", 0, 6)],
+    );
+    // x86-64 after:
+    //   0..7:   vec_avx2 -> vpermq (AVX2, 6B) + ret (1B)
+    //   7..20:  hot_avx512 -> 2x vaddps zmm0, zmm1, zmm2 (EVEX 6B each) + ret (1B)
+    //   20..27: helper_avx512 -> 1x vaddps zmm0, zmm1, zmm2 (6B) + ret (1B)
+    let mut x86_after_code = Vec::new();
+    x86_after_code.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b, 0xc3]);
+    x86_after_code.extend_from_slice(&[0x62, 0xf1, 0x74, 0x48, 0x58, 0xc2]);
+    x86_after_code.extend_from_slice(&[0x62, 0xf1, 0x74, 0x48, 0x58, 0xc2, 0xc3]);
+    x86_after_code.extend_from_slice(&[0x62, 0xf1, 0x74, 0x48, 0x58, 0xc2, 0xc3]);
+    let x86_after = build_elf_with_symbols(
+        &x86_after_code,
+        &[
+            ("vec_avx2", 0, 7),
+            ("hot_avx512", 7, 13),
+            ("helper_avx512", 20, 7),
+        ],
+    );
+
+    let xb_path = dir.join("x86_before.elf");
+    let xa_path = dir.join("x86_after.elf");
+    fs::write(&xb_path, x86_before).unwrap();
+    fs::write(&xa_path, x86_after).unwrap();
+
+    // 1. Partial --ignore=avx2 with --by-symbol across all 5 formats: avx512f still regresses (exit 1)
+    for fmt in ["text", "json", "markdown", "sarif", "github"] {
+        let out = Command::new(bin)
+            .args([
+                "diff",
+                xb_path.to_str().unwrap(),
+                xa_path.to_str().unwrap(),
+                "--ignore=avx2",
+                "--by-symbol",
+                "--fail-on-regression",
+                "--format",
+                fmt,
+            ])
+            .output()
+            .expect("run diff --ignore --by-symbol");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "format {fmt} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let s = String::from_utf8_lossy(&out.stdout);
+        match fmt {
+            "text" => {
+                assert!(s.contains("ignored       : AVX2"));
+                assert!(s.contains("IGNORED"));
+                assert!(s.contains("Added ISA Features by Symbol:"));
+                assert!(s.contains("hot_avx512 (2), helper_avx512 (1)"));
+                assert!(s.contains("Removed ISA Features by Symbol:"));
+                assert!(s.contains("old_sse_fn (1)"));
+            }
+            "json" => {
+                validate_rfc8259_json(&s).expect("diff --by-symbol JSON valid");
+                assert!(s.contains("\"arch\": \"x86-64\""));
+                assert!(s.contains("\"regressed\": true"));
+                assert!(s.contains("\"added_features\": [\"avx512f\"]"));
+                assert!(s.contains("\"ignored_features\": [\"avx2\"]"));
+                assert!(s.contains("\"removed_features\": [\"sse4.2\"]"));
+                assert!(s.contains("\"added_by_symbol\":"));
+                assert!(s.contains("\"symbol\": \"hot_avx512\""));
+                assert!(s.contains("\"symbol\": \"helper_avx512\""));
+                assert!(s.contains("\"removed_by_symbol\":"));
+                assert!(s.contains("\"symbol\": \"old_sse_fn\""));
+            }
+            "markdown" => {
+                assert!(s.contains("- Ignored features: AVX2"));
+                assert!(s.contains("| AVX2 | 0 | 1 | +1 | IGNORED |"));
+                assert!(s.contains("#### Added ISA Features by Symbol"));
+                assert!(s.contains("| AVX-512F | `hot_avx512` | 2 |"));
+                assert!(s.contains("#### Removed ISA Features by Symbol"));
+                assert!(s.contains("| SSE4.2 | `old_sse_fn` | 1 |"));
+            }
+            "sarif" => {
+                validate_rfc8259_json(&s).expect("diff --by-symbol SARIF valid");
+                assert!(s.contains("\"id\": \"isa-audit/added-avx512f\""));
+                assert!(!s.contains("isa-audit/added-avx2"));
+                assert!(s.contains("hot_avx512 (2)"));
+            }
+            "github" => {
+                assert!(s.contains("title=isa-audit/avx512f"));
+                assert!(s.contains("hot_avx512 (2)"));
+                assert!(!s.contains("title=isa-audit/avx2"));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // 2. Ignoring both avx2 and avx512f clears the regression (exit 0)
+    let ignored_all = Command::new(bin)
+        .args([
+            "diff",
+            xb_path.to_str().unwrap(),
+            xa_path.to_str().unwrap(),
+            "--ignore=avx2",
+            "--ignore=avx512f",
+            "--fail-on-regression",
+            "--format=sarif",
+        ])
+        .output()
+        .expect("run diff fully ignored");
+    assert_eq!(ignored_all.status.code(), Some(0));
+    let isarif = String::from_utf8_lossy(&ignored_all.stdout);
+    validate_rfc8259_json(&isarif).expect("clean ignored SARIF valid");
+    assert!(isarif.contains("\"results\": []"));
+
+    // 3. AArch64 diff --by-symbol + --ignore=arm-lse attributes arm-sve and arm-crc32
+    let arm_before = build_aarch64_elf_with_symbols(
+        &[0x20, 0x40, 0xc2, 0x1a, 0xc0, 0x03, 0x5f, 0xd6], // crc32b + ret
+        &[("old_crc", 0, 8)],
+    );
+    let mut arm_after_code = Vec::new();
+    arm_after_code.extend_from_slice(&[0x41, 0x00, 0x20, 0xb8, 0xc0, 0x03, 0x5f, 0xd6]); // ldadd + ret
+    arm_after_code.extend_from_slice(&[0x20, 0x00, 0xa2, 0x04, 0xc0, 0x03, 0x5f, 0xd6]); // sve add + ret
+    let arm_after =
+        build_aarch64_elf_with_symbols(&arm_after_code, &[("lock_fn", 0, 8), ("sve_kernel", 8, 8)]);
+    let ab_path = dir.join("arm_before.elf");
+    let aa_path = dir.join("arm_after.elf");
+    fs::write(&ab_path, arm_before).unwrap();
+    fs::write(&aa_path, arm_after).unwrap();
+
+    let arm_diff = Command::new(bin)
+        .args([
+            "diff",
+            ab_path.to_str().unwrap(),
+            aa_path.to_str().unwrap(),
+            "--ignore=arm-lse",
+            "--by-symbol",
+            "--fail-on-regression",
+            "--format=json",
+        ])
+        .output()
+        .expect("run aarch64 diff --by-symbol");
+    assert_eq!(arm_diff.status.code(), Some(1));
+    let aj = String::from_utf8_lossy(&arm_diff.stdout);
+    validate_rfc8259_json(&aj).expect("aarch64 diff JSON valid");
+    assert!(aj.contains("\"arch\": \"aarch64\""));
+    assert!(aj.contains("\"added_features\": [\"arm-sve\"]"));
+    assert!(aj.contains("\"ignored_features\": [\"arm-lse\"]"));
+    assert!(aj.contains("\"removed_features\": [\"arm-crc32\"]"));
+    assert!(aj.contains("\"symbol\": \"sve_kernel\""));
+    assert!(aj.contains("\"symbol\": \"old_crc\""));
+
+    // 4. Architecture mismatch guards on diff (exit 2)
+    let mismatch_bin = Command::new(bin)
+        .args(["diff", xb_path.to_str().unwrap(), aa_path.to_str().unwrap()])
+        .output()
+        .expect("run cross-arch diff");
+    assert_eq!(mismatch_bin.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&mismatch_bin.stderr).contains("architecture mismatch"));
+
+    let mismatch_ign = Command::new(bin)
+        .args([
+            "diff",
+            ab_path.to_str().unwrap(),
+            aa_path.to_str().unwrap(),
+            "--ignore=avx2",
+        ])
+        .output()
+        .expect("run cross-arch --ignore diff");
+    assert_eq!(mismatch_ign.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&mismatch_ign.stderr).contains("architecture mismatch"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_diff_recursive_directories_across_all_five_formats_and_errors() {
+    let bin = env!("CARGO_BIN_EXE_isa-audit");
+    let pid = std::process::id();
+    let root = std::env::temp_dir().join(format!("isa_audit_dir_diff_{pid}"));
+    let _ = fs::remove_dir_all(&root);
+    let dir_a = root.join("before");
+    let dir_b = root.join("after");
+    fs::create_dir_all(dir_a.join("nested")).unwrap();
+    fs::create_dir_all(dir_b.join("nested")).unwrap();
+    fs::create_dir_all(dir_a.join("arm")).unwrap();
+    fs::create_dir_all(dir_b.join("arm")).unwrap();
+
+    let x86_base = build_elf_with_symbols(&[0x90, 0xc3], &[("base_fn", 0, 2)]);
+    let x86_fma = build_elf_with_symbols(
+        &[0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc3],
+        &[("new_fma_fn", 0, 6)],
+    );
+    let x86_old_fma = build_elf_with_symbols(
+        &[0xc4, 0xe2, 0x71, 0xa8, 0xc2, 0xc3],
+        &[("legacy_fma_fn", 0, 6)],
+    );
+    let arm_base = build_aarch64_elf_with_symbols(
+        &[0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6],
+        &[("arm_base_fn", 0, 8)],
+    );
+    let arm_sve = build_aarch64_elf_with_symbols(
+        &[0x20, 0x00, 0xa2, 0x04, 0xc0, 0x03, 0x5f, 0xd6],
+        &[("arm_sve_fn", 0, 8)],
+    );
+
+    // Matched unchanged (x86)
+    fs::write(dir_a.join("same.elf"), &x86_base).unwrap();
+    fs::write(dir_b.join("same.elf"), &x86_base).unwrap();
+    // Matched regressed (x86: +FMA3)
+    fs::write(dir_a.join("nested/regressed.elf"), &x86_base).unwrap();
+    fs::write(dir_b.join("nested/regressed.elf"), &x86_fma).unwrap();
+    // Matched improved (x86: -FMA3)
+    fs::write(dir_a.join("nested/improved.elf"), &x86_old_fma).unwrap();
+    fs::write(dir_b.join("nested/improved.elf"), &x86_base).unwrap();
+    // Matched regressed (AArch64: +ARM-SVE)
+    fs::write(dir_a.join("arm/kernel.elf"), &arm_base).unwrap();
+    fs::write(dir_b.join("arm/kernel.elf"), &arm_sve).unwrap();
+    // Added / removed / excluded / non-ELF
+    fs::write(dir_a.join("removed_only.elf"), &x86_base).unwrap();
+    fs::write(dir_b.join("added_only.elf"), &x86_base).unwrap();
+    fs::write(dir_a.join("skip.debug"), &x86_base).unwrap();
+    fs::write(dir_b.join("skip.debug"), &x86_fma).unwrap();
+    fs::write(dir_a.join("notes.txt"), b"before notes\n").unwrap();
+    fs::write(dir_b.join("notes.txt"), b"after notes\n").unwrap();
+
+    // 1. Recursive dir diff with --by-symbol and --exclude=*.debug across all 5 formats (exit 1)
+    for fmt in ["text", "json", "markdown", "sarif", "github"] {
+        let out = Command::new(bin)
+            .args([
+                "diff",
+                "-r",
+                dir_a.to_str().unwrap(),
+                dir_b.to_str().unwrap(),
+                "--exclude=*.debug",
+                "--by-symbol",
+                "--fail-on-regression",
+                "--format",
+                fmt,
+            ])
+            .output()
+            .expect("run dir diff");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "dir-diff {fmt} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let s = String::from_utf8_lossy(&out.stdout);
+        match fmt {
+            "text" => {
+                assert!(s.contains("matched files   : 4 (2 regressed, 1 improved, 1 unchanged)"));
+                assert!(s.contains("1 added, 1 removed (2 skipped non-ELF, 2 excluded)"));
+                assert!(s.contains("added_only.elf"));
+                assert!(s.contains("removed_only.elf"));
+                assert!(s.contains("new_fma_fn (1)"));
+                assert!(s.contains("arm_sve_fn (1)"));
+            }
+            "json" => {
+                validate_rfc8259_json(&s).expect("dir-diff JSON valid");
+                assert!(s.contains("\"mode\": \"dir-diff\""));
+                assert!(s.contains("\"regressed\": true"));
+                assert!(s.contains("\"matched_count\": 4"));
+                assert!(s.contains("\"regressed_count\": 2"));
+                assert!(s.contains("\"improved_count\": 1"));
+                assert!(s.contains("\"unchanged_count\": 1"));
+                assert!(s.contains("\"skipped_non_elf\": 2"));
+                assert!(s.contains("\"excluded\": 2"));
+                assert!(s.contains("\"added_files\": [\"added_only.elf\"]"));
+                assert!(s.contains("\"removed_files\": [\"removed_only.elf\"]"));
+                assert!(s.contains("\"symbol\": \"new_fma_fn\""));
+                assert!(s.contains("\"symbol\": \"arm_sve_fn\""));
+            }
+            "markdown" => {
+                assert!(s.contains("### isa-audit Directory Diff"));
+                assert!(s.contains("| `nested/regressed.elf` | `x86-64` |"));
+                assert!(s.contains("| `arm/kernel.elf` | `aarch64` |"));
+                assert!(s.contains("#### Added Binaries"));
+                assert!(s.contains("#### Removed Binaries"));
+                assert!(s.contains("#### Added ISA Features by Symbol"));
+                assert!(s.contains("`new_fma_fn`"));
+                assert!(s.contains("`arm_sve_fn`"));
+            }
+            "sarif" => {
+                validate_rfc8259_json(&s).expect("dir-diff SARIF valid");
+                assert!(s.contains("\"id\": \"isa-audit/added-fma3\""));
+                assert!(s.contains("\"id\": \"isa-audit/added-arm-sve\""));
+                assert!(s.contains("new_fma_fn (1)"));
+                assert!(s.contains("arm_sve_fn (1)"));
+            }
+            "github" => {
+                assert!(s.contains("title=isa-audit/fma3"));
+                assert!(s.contains("title=isa-audit/arm-sve"));
+                assert!(s.contains("new_fma_fn (1)"));
+                assert!(s.contains("arm_sve_fn (1)"));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // 2. Ignoring both fma3 and arm-sve passes dir-diff with exit 0
+    let pass_dir = Command::new(bin)
+        .args([
+            "diff",
+            "-r",
+            dir_a.to_str().unwrap(),
+            dir_b.to_str().unwrap(),
+            "--exclude=*.debug",
+            "--ignore=fma3,arm-sve",
+            "--fail-on-regression",
+            "--format=json",
+        ])
+        .output()
+        .expect("run ignored dir diff");
+    assert_eq!(
+        pass_dir.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&pass_dir.stderr)
+    );
+    let pj = String::from_utf8_lossy(&pass_dir.stdout);
+    validate_rfc8259_json(&pj).expect("ignored dir-diff JSON valid");
+    assert!(pj.contains("\"regressed\": false"));
+
+    // 3. Error cases: file-vs-dir mismatch, -r on files, and arch-mismatched --ignore (all exit 2)
+    let file_vs_dir = Command::new(bin)
+        .args([
+            "diff",
+            dir_a.join("same.elf").to_str().unwrap(),
+            dir_b.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run file vs dir diff");
+    assert_eq!(file_vs_dir.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&file_vs_dir.stderr).contains("cannot diff file against directory")
+    );
+
+    let rec_on_files = Command::new(bin)
+        .args([
+            "diff",
+            "-r",
+            dir_a.join("same.elf").to_str().unwrap(),
+            dir_b.join("same.elf").to_str().unwrap(),
+        ])
+        .output()
+        .expect("run -r on regular files");
+    assert_eq!(rec_on_files.status.code(), Some(2));
+
+    let x86_only_mismatch = Command::new(bin)
+        .args([
+            "diff",
+            "-r",
+            dir_a.join("nested").to_str().unwrap(),
+            dir_b.join("nested").to_str().unwrap(),
+            "--ignore=arm-sve",
+        ])
+        .output()
+        .expect("run arch-mismatched --ignore on x86-only dirs");
+    assert_eq!(x86_only_mismatch.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&x86_only_mismatch.stderr).contains("architecture mismatch"));
+
+    let _ = fs::remove_dir_all(&root);
+}
