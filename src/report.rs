@@ -942,7 +942,7 @@ pub fn render_profiles_text() -> String {
         let feat_ids: Vec<&str> = allowed.iter().map(|f| f.id()).collect();
         let _ = writeln!(
             out,
-            "  {:<12} (aliases: {aliases})\n    description : {}\n    features    : {}\n",
+            "  {:<15} (aliases: {aliases})\n    description : {}\n    features    : {}\n",
             profile.id(),
             profile.description(),
             feat_ids.join(", ")

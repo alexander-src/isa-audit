@@ -15,6 +15,7 @@ pub enum IsaFeature {
     Aes,
     Vaes,
     Vpclmulqdq,
+    Gfni,
     Movbe,
     Lzcnt,
     Bmi1,
@@ -33,6 +34,13 @@ pub enum IsaFeature {
     Avx512Vl,
     Avx512Bw,
     Avx512Dq,
+    Avx512Vnni,
+    Avx512Vbmi,
+    Avx512Bitalg,
+    Avx512Vpopcntdq,
+    Avx512Ifma,
+    Avx512Bf16,
+    Avx512Fp16,
 }
 
 impl IsaFeature {
@@ -48,6 +56,7 @@ impl IsaFeature {
         IsaFeature::Aes,
         IsaFeature::Vaes,
         IsaFeature::Vpclmulqdq,
+        IsaFeature::Gfni,
         IsaFeature::Movbe,
         IsaFeature::Lzcnt,
         IsaFeature::Bmi1,
@@ -66,6 +75,13 @@ impl IsaFeature {
         IsaFeature::Avx512Vl,
         IsaFeature::Avx512Bw,
         IsaFeature::Avx512Dq,
+        IsaFeature::Avx512Vnni,
+        IsaFeature::Avx512Vbmi,
+        IsaFeature::Avx512Bitalg,
+        IsaFeature::Avx512Vpopcntdq,
+        IsaFeature::Avx512Ifma,
+        IsaFeature::Avx512Bf16,
+        IsaFeature::Avx512Fp16,
     ];
 
     /// Total number of `IsaFeature` variants (including `Baseline`).
@@ -82,6 +98,7 @@ impl IsaFeature {
         IsaFeature::Aes,
         IsaFeature::Vaes,
         IsaFeature::Vpclmulqdq,
+        IsaFeature::Gfni,
         IsaFeature::Movbe,
         IsaFeature::Lzcnt,
         IsaFeature::Bmi1,
@@ -100,6 +117,13 @@ impl IsaFeature {
         IsaFeature::Avx512Vl,
         IsaFeature::Avx512Bw,
         IsaFeature::Avx512Dq,
+        IsaFeature::Avx512Vnni,
+        IsaFeature::Avx512Vbmi,
+        IsaFeature::Avx512Bitalg,
+        IsaFeature::Avx512Vpopcntdq,
+        IsaFeature::Avx512Ifma,
+        IsaFeature::Avx512Bf16,
+        IsaFeature::Avx512Fp16,
     ];
 
     /// Bijective index in `0..Self::COUNT` for dense array counting and `u64` bitmasks.
@@ -116,24 +140,32 @@ impl IsaFeature {
             IsaFeature::Aes => 7,
             IsaFeature::Vaes => 8,
             IsaFeature::Vpclmulqdq => 9,
-            IsaFeature::Movbe => 10,
-            IsaFeature::Lzcnt => 11,
-            IsaFeature::Bmi1 => 12,
-            IsaFeature::Bmi2 => 13,
-            IsaFeature::Adx => 14,
-            IsaFeature::Sha => 15,
-            IsaFeature::Rdrand => 16,
-            IsaFeature::Rdseed => 17,
-            IsaFeature::Rdpid => 18,
-            IsaFeature::F16c => 19,
-            IsaFeature::Avx => 20,
-            IsaFeature::Avx2 => 21,
-            IsaFeature::Fma3 => 22,
-            IsaFeature::AvxVnni => 23,
-            IsaFeature::Avx512F => 24,
-            IsaFeature::Avx512Vl => 25,
-            IsaFeature::Avx512Bw => 26,
-            IsaFeature::Avx512Dq => 27,
+            IsaFeature::Gfni => 10,
+            IsaFeature::Movbe => 11,
+            IsaFeature::Lzcnt => 12,
+            IsaFeature::Bmi1 => 13,
+            IsaFeature::Bmi2 => 14,
+            IsaFeature::Adx => 15,
+            IsaFeature::Sha => 16,
+            IsaFeature::Rdrand => 17,
+            IsaFeature::Rdseed => 18,
+            IsaFeature::Rdpid => 19,
+            IsaFeature::F16c => 20,
+            IsaFeature::Avx => 21,
+            IsaFeature::Avx2 => 22,
+            IsaFeature::Fma3 => 23,
+            IsaFeature::AvxVnni => 24,
+            IsaFeature::Avx512F => 25,
+            IsaFeature::Avx512Vl => 26,
+            IsaFeature::Avx512Bw => 27,
+            IsaFeature::Avx512Dq => 28,
+            IsaFeature::Avx512Vnni => 29,
+            IsaFeature::Avx512Vbmi => 30,
+            IsaFeature::Avx512Bitalg => 31,
+            IsaFeature::Avx512Vpopcntdq => 32,
+            IsaFeature::Avx512Ifma => 33,
+            IsaFeature::Avx512Bf16 => 34,
+            IsaFeature::Avx512Fp16 => 35,
         }
     }
 
@@ -150,6 +182,7 @@ impl IsaFeature {
             IsaFeature::Aes => "aes",
             IsaFeature::Vaes => "vaes",
             IsaFeature::Vpclmulqdq => "vpclmulqdq",
+            IsaFeature::Gfni => "gfni",
             IsaFeature::Movbe => "movbe",
             IsaFeature::Lzcnt => "lzcnt",
             IsaFeature::Bmi1 => "bmi1",
@@ -168,6 +201,13 @@ impl IsaFeature {
             IsaFeature::Avx512Vl => "avx512vl",
             IsaFeature::Avx512Bw => "avx512bw",
             IsaFeature::Avx512Dq => "avx512dq",
+            IsaFeature::Avx512Vnni => "avx512vnni",
+            IsaFeature::Avx512Vbmi => "avx512vbmi",
+            IsaFeature::Avx512Bitalg => "avx512bitalg",
+            IsaFeature::Avx512Vpopcntdq => "avx512vpopcntdq",
+            IsaFeature::Avx512Ifma => "avx512ifma",
+            IsaFeature::Avx512Bf16 => "avx512bf16",
+            IsaFeature::Avx512Fp16 => "avx512fp16",
         }
     }
 
@@ -184,6 +224,7 @@ impl IsaFeature {
             IsaFeature::Aes => "AES-NI",
             IsaFeature::Vaes => "VAES",
             IsaFeature::Vpclmulqdq => "VPCLMULQDQ",
+            IsaFeature::Gfni => "GFNI",
             IsaFeature::Movbe => "MOVBE",
             IsaFeature::Lzcnt => "LZCNT",
             IsaFeature::Bmi1 => "BMI1",
@@ -202,6 +243,13 @@ impl IsaFeature {
             IsaFeature::Avx512Vl => "AVX-512VL",
             IsaFeature::Avx512Bw => "AVX-512BW",
             IsaFeature::Avx512Dq => "AVX-512DQ",
+            IsaFeature::Avx512Vnni => "AVX-512VNNI",
+            IsaFeature::Avx512Vbmi => "AVX-512VBMI",
+            IsaFeature::Avx512Bitalg => "AVX-512BITALG",
+            IsaFeature::Avx512Vpopcntdq => "AVX-512VPOPCNTDQ",
+            IsaFeature::Avx512Ifma => "AVX-512IFMA",
+            IsaFeature::Avx512Bf16 => "AVX-512BF16",
+            IsaFeature::Avx512Fp16 => "AVX-512FP16",
         }
     }
 
@@ -213,6 +261,13 @@ impl IsaFeature {
                 | IsaFeature::Avx512Vl
                 | IsaFeature::Avx512Bw
                 | IsaFeature::Avx512Dq
+                | IsaFeature::Avx512Vnni
+                | IsaFeature::Avx512Vbmi
+                | IsaFeature::Avx512Bitalg
+                | IsaFeature::Avx512Vpopcntdq
+                | IsaFeature::Avx512Ifma
+                | IsaFeature::Avx512Bf16
+                | IsaFeature::Avx512Fp16
         )
     }
 }
@@ -238,6 +293,7 @@ impl FromStr for IsaFeature {
             "aes" | "aesni" | "aes-ni" => Ok(IsaFeature::Aes),
             "vaes" => Ok(IsaFeature::Vaes),
             "vpclmulqdq" | "vpclmul" => Ok(IsaFeature::Vpclmulqdq),
+            "gfni" => Ok(IsaFeature::Gfni),
             "movbe" => Ok(IsaFeature::Movbe),
             "lzcnt" | "abm" => Ok(IsaFeature::Lzcnt),
             "bmi1" | "bmi" => Ok(IsaFeature::Bmi1),
@@ -256,12 +312,33 @@ impl FromStr for IsaFeature {
             "avx512vl" | "avx-512vl" => Ok(IsaFeature::Avx512Vl),
             "avx512bw" | "avx-512bw" => Ok(IsaFeature::Avx512Bw),
             "avx512dq" | "avx-512dq" => Ok(IsaFeature::Avx512Dq),
+            "avx512vnni" | "avx-512vnni" | "avx512-vnni" | "avx512_vnni" => {
+                Ok(IsaFeature::Avx512Vnni)
+            }
+            "avx512vbmi" | "avx-512vbmi" | "avx512-vbmi" | "avx512_vbmi" => {
+                Ok(IsaFeature::Avx512Vbmi)
+            }
+            "avx512bitalg" | "avx-512bitalg" | "avx512-bitalg" | "avx512_bitalg" => {
+                Ok(IsaFeature::Avx512Bitalg)
+            }
+            "avx512vpopcntdq" | "avx-512vpopcntdq" | "avx512-vpopcntdq" | "avx512_vpopcntdq" => {
+                Ok(IsaFeature::Avx512Vpopcntdq)
+            }
+            "avx512ifma" | "avx-512ifma" | "avx512-ifma" | "avx512_ifma" => {
+                Ok(IsaFeature::Avx512Ifma)
+            }
+            "avx512bf16" | "avx-512bf16" | "avx512-bf16" | "avx512_bf16" => {
+                Ok(IsaFeature::Avx512Bf16)
+            }
+            "avx512fp16" | "avx-512fp16" | "avx512-fp16" | "avx512_fp16" => {
+                Ok(IsaFeature::Avx512Fp16)
+            }
             other => Err(format!("unknown ISA feature '{other}'")),
         }
     }
 }
 
-/// Parses a comma-separated list of features, expanding group aliases like `avx512`.
+/// Parses a comma-separated list of features, expanding group aliases like `avx512` and `avx512-v4`.
 pub fn parse_feature_list(spec: &str) -> Result<BTreeSet<IsaFeature>, String> {
     let mut set = BTreeSet::new();
     for raw in spec.split(',') {
@@ -271,6 +348,13 @@ pub fn parse_feature_list(spec: &str) -> Result<BTreeSet<IsaFeature>, String> {
         }
         match token.as_str() {
             "avx512" | "avx-512" => {
+                for &feat in IsaFeature::ALL_EXTENSIONS {
+                    if feat.is_avx512() {
+                        set.insert(feat);
+                    }
+                }
+            }
+            "avx512-v4" | "avx-512-v4" | "avx512_v4" => {
                 set.insert(IsaFeature::Avx512F);
                 set.insert(IsaFeature::Avx512Vl);
                 set.insert(IsaFeature::Avx512Bw);
@@ -296,6 +380,9 @@ pub enum TargetProfile {
     AvxNoFma,
     X86_64V3,
     X86_64V4,
+    Icelake,
+    Zen4,
+    SapphireRapids,
 }
 
 impl TargetProfile {
@@ -306,6 +393,9 @@ impl TargetProfile {
         TargetProfile::AvxNoFma,
         TargetProfile::X86_64V3,
         TargetProfile::X86_64V4,
+        TargetProfile::Icelake,
+        TargetProfile::Zen4,
+        TargetProfile::SapphireRapids,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -315,6 +405,9 @@ impl TargetProfile {
             TargetProfile::AvxNoFma => "avx-no-fma",
             TargetProfile::X86_64V3 => "x86-64-v3",
             TargetProfile::X86_64V4 => "x86-64-v4",
+            TargetProfile::Icelake => "icelake",
+            TargetProfile::Zen4 => "zen4",
+            TargetProfile::SapphireRapids => "sapphirerapids",
         }
     }
 
@@ -326,6 +419,9 @@ impl TargetProfile {
             TargetProfile::AvxNoFma => &["avx", "sandybridge"],
             TargetProfile::X86_64V3 => &["v3"],
             TargetProfile::X86_64V4 => &["v4"],
+            TargetProfile::Icelake => &["icelake-server"],
+            TargetProfile::Zen4 => &["genoa"],
+            TargetProfile::SapphireRapids => &["emeraldrapids"],
         }
     }
 
@@ -337,6 +433,11 @@ impl TargetProfile {
             TargetProfile::AvxNoFma => "v2 + AVX, AES-NI, PCLMULQDQ (forbids FMA3/AVX2/AVX-512)",
             TargetProfile::X86_64V3 => "v2 + AVX, AVX2, FMA3, BMI1, BMI2, F16C, LZCNT, MOVBE",
             TargetProfile::X86_64V4 => "v3 + AVX-512F/VL/BW/DQ",
+            TargetProfile::Icelake => {
+                "v4 + VAES, VPCLMULQDQ, SHA, RDPID, RDRAND, RDSEED, ADX, GFNI, AVX-512 VNNI/VBMI/BITALG/VPOPCNTDQ/IFMA"
+            }
+            TargetProfile::Zen4 => "icelake + AVX-512BF16",
+            TargetProfile::SapphireRapids => "zen4 + AVX-VNNI, AVX-512FP16",
         }
     }
 
@@ -351,6 +452,9 @@ impl TargetProfile {
                 | TargetProfile::AvxNoFma
                 | TargetProfile::X86_64V3
                 | TargetProfile::X86_64V4
+                | TargetProfile::Icelake
+                | TargetProfile::Zen4
+                | TargetProfile::SapphireRapids
         ) {
             s.extend([
                 IsaFeature::Sse3,
@@ -365,7 +469,14 @@ impl TargetProfile {
             s.extend([IsaFeature::Avx, IsaFeature::Aes, IsaFeature::Pclmulqdq]);
         }
 
-        if matches!(self, TargetProfile::X86_64V3 | TargetProfile::X86_64V4) {
+        if matches!(
+            self,
+            TargetProfile::X86_64V3
+                | TargetProfile::X86_64V4
+                | TargetProfile::Icelake
+                | TargetProfile::Zen4
+                | TargetProfile::SapphireRapids
+        ) {
             s.extend([
                 IsaFeature::Avx,
                 IsaFeature::Avx2,
@@ -380,13 +491,48 @@ impl TargetProfile {
             ]);
         }
 
-        if matches!(self, TargetProfile::X86_64V4) {
+        if matches!(
+            self,
+            TargetProfile::X86_64V4
+                | TargetProfile::Icelake
+                | TargetProfile::Zen4
+                | TargetProfile::SapphireRapids
+        ) {
             s.extend([
                 IsaFeature::Avx512F,
                 IsaFeature::Avx512Vl,
                 IsaFeature::Avx512Bw,
                 IsaFeature::Avx512Dq,
             ]);
+        }
+
+        if matches!(
+            self,
+            TargetProfile::Icelake | TargetProfile::Zen4 | TargetProfile::SapphireRapids
+        ) {
+            s.extend([
+                IsaFeature::Vaes,
+                IsaFeature::Vpclmulqdq,
+                IsaFeature::Sha,
+                IsaFeature::Rdpid,
+                IsaFeature::Rdrand,
+                IsaFeature::Rdseed,
+                IsaFeature::Adx,
+                IsaFeature::Gfni,
+                IsaFeature::Avx512Vnni,
+                IsaFeature::Avx512Vbmi,
+                IsaFeature::Avx512Bitalg,
+                IsaFeature::Avx512Vpopcntdq,
+                IsaFeature::Avx512Ifma,
+            ]);
+        }
+
+        if matches!(self, TargetProfile::Zen4 | TargetProfile::SapphireRapids) {
+            s.insert(IsaFeature::Avx512Bf16);
+        }
+
+        if matches!(self, TargetProfile::SapphireRapids) {
+            s.extend([IsaFeature::AvxVnni, IsaFeature::Avx512Fp16]);
         }
 
         s
@@ -413,23 +559,21 @@ impl FromStr for TargetProfile {
             "avx-no-fma" | "avx" | "sandybridge" => Ok(TargetProfile::AvxNoFma),
             "x86-64-v3" | "v3" => Ok(TargetProfile::X86_64V3),
             "x86-64-v4" | "v4" => Ok(TargetProfile::X86_64V4),
+            "icelake" | "icelake-server" => Ok(TargetProfile::Icelake),
+            "zen4" | "genoa" => Ok(TargetProfile::Zen4),
+            "sapphirerapids" | "sapphire-rapids" | "emeraldrapids" | "emerald-rapids" => {
+                Ok(TargetProfile::SapphireRapids)
+            }
             other => Err(format!(
-                "unknown target profile '{other}' (expected: x86-64-v1, x86-64-v2, avx-no-fma, x86-64-v3, x86-64-v4)"
+                "unknown target profile '{other}' (expected: x86-64-v1, x86-64-v2, avx-no-fma, x86-64-v3, x86-64-v4, icelake, zen4, sapphirerapids)"
             )),
         }
     }
 }
 
-/// Infers the lowest standard microarchitecture level that supports every observed feature.
+/// Infers the lowest built-in microarchitecture profile that supports every observed feature.
 pub fn infer_min_profile(observed: &BTreeSet<IsaFeature>) -> &'static str {
-    let profiles = [
-        TargetProfile::X86_64V1,
-        TargetProfile::X86_64V2,
-        TargetProfile::AvxNoFma,
-        TargetProfile::X86_64V3,
-        TargetProfile::X86_64V4,
-    ];
-    for profile in profiles {
+    for &profile in TargetProfile::ALL {
         let allowed = profile.allowed_features();
         if observed.iter().all(|f| allowed.contains(f)) {
             return profile.id();
@@ -445,7 +589,7 @@ mod tests {
     #[test]
     fn profile_ordering_and_feature_membership() {
         let profiles = TargetProfile::ALL;
-        assert_eq!(profiles.len(), 5);
+        assert_eq!(profiles.len(), 8);
         assert_eq!(
             profiles.iter().map(|p| p.id()).collect::<Vec<_>>(),
             vec![
@@ -454,6 +598,9 @@ mod tests {
                 "avx-no-fma",
                 "x86-64-v3",
                 "x86-64-v4",
+                "icelake",
+                "zen4",
+                "sapphirerapids",
             ]
         );
 
@@ -481,22 +628,51 @@ mod tests {
             assert!(all_ext.is_subset(&covered));
         }
 
-        // Standalone extensions stay outside x86-64-v4 per x86-64 psABI.
+        // Post-Skylake-X and standalone extensions stay strictly outside x86-64-v4 per psABI.
         let v4_forbidden = TargetProfile::X86_64V4.forbidden_features();
         for ext in [
             IsaFeature::Sha,
             IsaFeature::Adx,
             IsaFeature::Vaes,
             IsaFeature::Vpclmulqdq,
+            IsaFeature::Gfni,
             IsaFeature::Rdrand,
             IsaFeature::Rdseed,
             IsaFeature::Rdpid,
             IsaFeature::AvxVnni,
+            IsaFeature::Avx512Vnni,
+            IsaFeature::Avx512Vbmi,
+            IsaFeature::Avx512Bitalg,
+            IsaFeature::Avx512Vpopcntdq,
+            IsaFeature::Avx512Ifma,
+            IsaFeature::Avx512Bf16,
+            IsaFeature::Avx512Fp16,
         ] {
             assert!(v4_forbidden.contains(&ext), "{ext} should not be in v4");
         }
 
-        // is_avx512 matches only the four AVX-512 features.
+        // Server profile boundaries: Icelake forbids BF16/FP16/AVX-VNNI, Zen4 adds BF16,
+        // SapphireRapids adds AVX-VNNI and FP16.
+        let icl_forbid = TargetProfile::Icelake.forbidden_features();
+        assert_eq!(
+            icl_forbid,
+            BTreeSet::from([
+                IsaFeature::AvxVnni,
+                IsaFeature::Avx512Bf16,
+                IsaFeature::Avx512Fp16,
+            ])
+        );
+        let zen4_forbid = TargetProfile::Zen4.forbidden_features();
+        assert_eq!(
+            zen4_forbid,
+            BTreeSet::from([IsaFeature::AvxVnni, IsaFeature::Avx512Fp16])
+        );
+        assert!(TargetProfile::SapphireRapids
+            .forbidden_features()
+            .is_empty());
+
+        // is_avx512 matches all 11 AVX-512 family variants and excludes GFNI/AVX-VNNI.
+        let mut avx512_count = 0usize;
         for &feat in IsaFeature::ALL_EXTENSIONS {
             let expect = matches!(
                 feat,
@@ -504,9 +680,21 @@ mod tests {
                     | IsaFeature::Avx512Vl
                     | IsaFeature::Avx512Bw
                     | IsaFeature::Avx512Dq
+                    | IsaFeature::Avx512Vnni
+                    | IsaFeature::Avx512Vbmi
+                    | IsaFeature::Avx512Bitalg
+                    | IsaFeature::Avx512Vpopcntdq
+                    | IsaFeature::Avx512Ifma
+                    | IsaFeature::Avx512Bf16
+                    | IsaFeature::Avx512Fp16
             );
             assert_eq!(feat.is_avx512(), expect);
+            if expect {
+                avx512_count += 1;
+            }
         }
+        assert_eq!(avx512_count, 11);
+        assert!(!IsaFeature::Gfni.is_avx512());
     }
 
     #[test]
@@ -527,28 +715,57 @@ mod tests {
                 assert_eq!(TargetProfile::from_str(alias).unwrap(), profile);
             }
         }
+        assert_eq!(
+            TargetProfile::from_str("sapphire-rapids").unwrap(),
+            TargetProfile::SapphireRapids
+        );
+        assert_eq!(
+            TargetProfile::from_str("emerald-rapids").unwrap(),
+            TargetProfile::SapphireRapids
+        );
 
-        let expanded = parse_feature_list(" avx512 , , bmi , AVX-VNNI , rdrnd , sse4_1 , aes-ni ")
-            .expect("parse alias list");
+        let expanded =
+            parse_feature_list(" avx512 , , bmi , AVX-VNNI , gfni , rdrnd , sse4_1 , aes-ni ")
+                .expect("parse alias list");
         for feat in [
             IsaFeature::Avx512F,
             IsaFeature::Avx512Vl,
             IsaFeature::Avx512Bw,
             IsaFeature::Avx512Dq,
+            IsaFeature::Avx512Vnni,
+            IsaFeature::Avx512Vbmi,
+            IsaFeature::Avx512Bitalg,
+            IsaFeature::Avx512Vpopcntdq,
+            IsaFeature::Avx512Ifma,
+            IsaFeature::Avx512Bf16,
+            IsaFeature::Avx512Fp16,
             IsaFeature::Bmi1,
             IsaFeature::Bmi2,
             IsaFeature::AvxVnni,
+            IsaFeature::Gfni,
             IsaFeature::Rdrand,
             IsaFeature::Sse41,
             IsaFeature::Aes,
         ] {
             assert!(expanded.contains(&feat), "missing expanded feature {feat}");
         }
-        assert_eq!(expanded.len(), 10);
+        assert_eq!(expanded.len(), 18);
+
+        let v4_only = parse_feature_list("avx512-v4").expect("parse avx512-v4 alias");
+        assert_eq!(
+            v4_only,
+            BTreeSet::from([
+                IsaFeature::Avx512F,
+                IsaFeature::Avx512Vl,
+                IsaFeature::Avx512Bw,
+                IsaFeature::Avx512Dq,
+            ])
+        );
+        assert_eq!(parse_feature_list("avx-512-v4,avx512_v4").unwrap(), v4_only);
     }
 
     #[test]
-    fn infer_min_profile_maps_tiers_and_custom() {
+    fn infer_min_profile_maps_tiers_and_server_profiles() {
         assert_eq!(infer_min_profile(&BTreeSet::new()), "x86-64-v1");
         assert_eq!(
             infer_min_profile(&BTreeSet::from([IsaFeature::Baseline])),
@@ -571,12 +788,24 @@ mod tests {
             "x86-64-v4"
         );
         assert_eq!(
-            infer_min_profile(&BTreeSet::from([IsaFeature::Avx2, IsaFeature::AvxVnni])),
-            "custom"
+            infer_min_profile(&BTreeSet::from([IsaFeature::Sha])),
+            "icelake"
         );
         assert_eq!(
-            infer_min_profile(&BTreeSet::from([IsaFeature::Sha])),
-            "custom"
+            infer_min_profile(&BTreeSet::from([IsaFeature::Gfni, IsaFeature::Avx512Vnni])),
+            "icelake"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Avx512Bf16])),
+            "zen4"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Avx2, IsaFeature::AvxVnni])),
+            "sapphirerapids"
+        );
+        assert_eq!(
+            infer_min_profile(&BTreeSet::from([IsaFeature::Avx512Fp16])),
+            "sapphirerapids"
         );
     }
 

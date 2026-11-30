@@ -601,6 +601,13 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
         "avx-no-fma",
         "x86-64-v3",
         "x86-64-v4",
+        "icelake",
+        "zen4",
+        "sapphirerapids",
+        "gfni",
+        "avx512vnni",
+        "avx512bf16",
+        "avx512fp16",
         "avxvnni",
         "rdrand",
     ] {
@@ -618,6 +625,9 @@ fn cli_profiles_subcommand_and_per_subcommand_help() {
     assert!(jtxt.contains("\"id\": \"x86-64-v1\""));
     assert!(jtxt.contains("\"aliases\": [\"x86-64\", \"v1\", \"baseline\"]"));
     assert!(jtxt.contains("\"id\": \"x86-64-v4\""));
+    assert!(jtxt.contains("\"id\": \"icelake\""));
+    assert!(jtxt.contains("\"id\": \"zen4\""));
+    assert!(jtxt.contains("\"id\": \"sapphirerapids\""));
     assert!(jtxt.contains("\"extra_extensions\": ["));
 
     // 3. profiles rejects unsupported format
