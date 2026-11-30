@@ -388,19 +388,28 @@ pub fn audit_path(path: impl AsRef<Path>, opts: &AuditOptions) -> Result<AuditRe
     }
 }
 
+fn build_forbidden_mask(forbidden: &BTreeSet<IsaFeature>) -> u64 {
+    let mut mask = 0u64;
+    for &feat in forbidden {
+        mask |= 1u64 << feat.index();
+    }
+    mask
+}
+
 fn scan_elf_into(
     member: Option<&str>,
     elf: &ElfBinary<'_>,
     opts: &AuditOptions,
     acc: &mut ScanAccumulator,
 ) {
+    let forbidden_mask = build_forbidden_mask(&opts.forbidden);
     for sec in &elf.exec_sections {
         if let Some(ref filter) = opts.section_filter {
             if sec.name != *filter {
                 continue;
             }
         }
-        let mut summary = scan_section(member, elf, sec, opts, acc);
+        let mut summary = scan_section(member, elf, sec, opts, forbidden_mask, acc);
         if let Some(member_name) = member {
             summary.name = format!("{member_name}:{}", summary.name);
         }
@@ -416,6 +425,7 @@ fn scan_section(
     elf: &ElfBinary<'_>,
     sec: &ExecSection<'_>,
     opts: &AuditOptions,
+    forbidden_mask: u64,
     acc: &mut ScanAccumulator,
 ) -> SectionSummary {
     let sec_start = sec.vaddr;
@@ -459,6 +469,10 @@ fn scan_section(
 
     let mut sec_insns = 0u64;
     let mut sec_invalid = 0u64;
+    let mut local_counts = [0u64; IsaFeature::COUNT];
+    let mut local_sym_counts: BTreeMap<Option<usize>, [u64; IsaFeature::COUNT]> = BTreeMap::new();
+    let mut sym_cache: (u64, u64, Option<usize>) = (0, 0, None);
+    let baseline_idx = IsaFeature::Baseline.index();
 
     for (range_start, range_end) in ranges {
         let mut pos = range_start;
@@ -469,10 +483,11 @@ fn scan_section(
                 sec_invalid += 1;
             } else {
                 sec_insns += 1;
-                *acc.feature_counts.entry(insn.feature).or_insert(0) += 1;
+                let feat_idx = insn.feature.index();
+                local_counts[feat_idx] += 1;
 
-                let track_sym = opts.by_symbol && insn.feature != IsaFeature::Baseline;
-                let is_forbidden = opts.forbidden.contains(&insn.feature);
+                let track_sym = opts.by_symbol && feat_idx != baseline_idx;
+                let is_forbidden = (forbidden_mask & (1u64 << feat_idx)) != 0;
                 let record_finding = is_forbidden && acc.findings.len() < opts.max_findings;
                 if is_forbidden {
                     acc.total_violations += 1;
@@ -480,24 +495,27 @@ fn scan_section(
 
                 if track_sym || record_finding {
                     let vaddr = sec.vaddr.saturating_add(pos as u64);
-                    let resolved = elf.resolve_symbol(sec.index, vaddr);
+                    let sym_idx = if vaddr >= sym_cache.0 && vaddr < sym_cache.1 {
+                        sym_cache.2
+                    } else {
+                        let (resolved_idx, valid_end) = elf.resolve_symbol_cached(sec.index, vaddr);
+                        sym_cache = (vaddr, valid_end, resolved_idx);
+                        resolved_idx
+                    };
 
                     if track_sym {
-                        let sym_name = match resolved {
-                            Some((name, _)) => name.to_string(),
-                            None => "<unknown>".to_string(),
-                        };
-                        let key = (member.map(str::to_string), sec.name.clone(), sym_name);
-                        *acc.symbol_features
-                            .entry(key)
-                            .or_default()
-                            .entry(insn.feature)
-                            .or_insert(0) += 1;
+                        let entry = local_sym_counts
+                            .entry(sym_idx)
+                            .or_insert([0u64; IsaFeature::COUNT]);
+                        entry[feat_idx] += 1;
                     }
 
                     if record_finding {
-                        let (symbol, symbol_offset) = match resolved {
-                            Some((name, off)) => (Some(name.to_string()), off),
+                        let (symbol, symbol_offset) = match sym_idx {
+                            Some(idx) => {
+                                let sym = &elf.symbols[idx];
+                                (Some(sym.name.clone()), vaddr - sym.addr)
+                            }
                             None => (None, 0),
                         };
                         let end = (pos + step).min(range_end);
@@ -518,11 +536,161 @@ fn scan_section(
         }
     }
 
+    for (idx, &count) in local_counts.iter().enumerate() {
+        if count > 0 {
+            *acc.feature_counts.entry(IsaFeature::ALL[idx]).or_insert(0) += count;
+        }
+    }
+
+    if opts.by_symbol {
+        for (sym_idx, counts) in local_sym_counts {
+            let sym_name = match sym_idx {
+                Some(idx) => elf.symbols[idx].name.clone(),
+                None => "<unknown>".to_string(),
+            };
+            let key = (member.map(str::to_string), sec.name.clone(), sym_name);
+            let feat_map = acc.symbol_features.entry(key).or_default();
+            for (idx, &count) in counts.iter().enumerate() {
+                if count > 0 {
+                    *feat_map.entry(IsaFeature::ALL[idx]).or_insert(0) += count;
+                }
+            }
+        }
+    }
+
     SectionSummary {
         name: sec.name.clone(),
         vaddr: sec.vaddr,
         size: sec.bytes.len(),
         instructions: sec_insns,
         invalid_steps: sec_invalid,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::SymbolSpan;
+
+    #[test]
+    fn forbidden_mask_covers_all_features_without_collisions() {
+        for &feat in IsaFeature::ALL {
+            let set = BTreeSet::from([feat]);
+            let mask = build_forbidden_mask(&set);
+            assert_eq!(mask, 1u64 << feat.index());
+            assert_eq!(mask.count_ones(), 1);
+        }
+        let all: BTreeSet<IsaFeature> = IsaFeature::ALL.iter().copied().collect();
+        let all_mask = build_forbidden_mask(&all);
+        assert_eq!(all_mask.count_ones() as usize, IsaFeature::COUNT);
+    }
+
+    #[test]
+    fn hot_loop_and_symbol_cache_preserve_overlapping_spans_and_gaps() {
+        let mut text = Vec::new();
+        // 0x00..0x04: leading gap (AVX)
+        text.extend_from_slice(&[0xc5, 0xf4, 0x58, 0xc2]); // vaddps xmm0, xmm1, xmm2
+                                                           // 0x04..0x09: outer_fn before inner_fn (FMA3)
+        text.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]); // vfmadd213ps
+                                                                 // 0x09..0x0f: inner_fn #1 (AVX2)
+        text.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]); // vpermq
+                                                                       // 0x0f..0x15: inner_fn #2 (AVX2, sequential cache hit)
+        text.extend_from_slice(&[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x1b]); // vpermq
+                                                                       // 0x15..0x1a: outer_fn tail #1 after inner_fn ends (FMA3)
+        text.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]); // vfmadd213ps
+                                                                 // 0x1a..0x1f: outer_fn tail #2 (FMA3, sequential cache hit)
+        text.extend_from_slice(&[0xc4, 0xe2, 0x71, 0xa8, 0xc2]); // vfmadd213ps
+                                                                 // 0x1f..0x24: trailing gap (SSE4.2)
+        text.extend_from_slice(&[0xf2, 0x0f, 0x38, 0xf0, 0xc1]); // crc32 eax, ecx
+
+        let base: u64 = 0x401000;
+        let elf = ElfBinary {
+            elf_type: 2,
+            entry_point: base,
+            exec_sections: vec![ExecSection {
+                index: 1,
+                name: ".text".to_string(),
+                vaddr: base,
+                offset: 0,
+                bytes: &text,
+            }],
+            symbols: vec![
+                SymbolSpan {
+                    name: "outer_fn".to_string(),
+                    section_index: 1,
+                    addr: base + 0x04,
+                    size: 27, // 0x04..0x1f
+                },
+                SymbolSpan {
+                    name: "inner_fn".to_string(),
+                    section_index: 1,
+                    addr: base + 0x09,
+                    size: 12, // 0x09..0x15
+                },
+            ],
+        };
+
+        let opts = AuditOptions {
+            forbidden: BTreeSet::from([
+                IsaFeature::Avx,
+                IsaFeature::Avx2,
+                IsaFeature::Fma3,
+                IsaFeature::Sse42,
+            ]),
+            max_findings: 32,
+            section_filter: None,
+            by_symbol: true,
+        };
+        let report = audit_binary("overlap.elf", &elf, &opts);
+
+        assert_eq!(report.total_instructions, 7);
+        assert_eq!(report.total_violations, 7);
+        assert_eq!(report.findings.len(), 7);
+        assert_eq!(report.feature_counts.get(&IsaFeature::Avx), Some(&1));
+        assert_eq!(report.feature_counts.get(&IsaFeature::Avx2), Some(&2));
+        assert_eq!(report.feature_counts.get(&IsaFeature::Fma3), Some(&3));
+        assert_eq!(report.feature_counts.get(&IsaFeature::Sse42), Some(&1));
+
+        // Verify every finding matches direct ElfBinary::resolve_symbol bit-for-bit.
+        for finding in &report.findings {
+            let direct = elf.resolve_symbol(1, finding.vaddr);
+            assert_eq!(
+                (finding.symbol.as_deref(), finding.symbol_offset),
+                match direct {
+                    Some((name, off)) => (Some(name), off),
+                    None => (None, 0),
+                },
+                "mismatch at vaddr 0x{:x}",
+                finding.vaddr
+            );
+        }
+
+        // Verify per-symbol breakdown matches expected attribution and counts.
+        let by_sym = report.by_symbol.expect("by_symbol present");
+        assert_eq!(by_sym.len(), 3);
+        let outer = by_sym
+            .iter()
+            .find(|s| s.symbol == "outer_fn")
+            .expect("outer_fn present");
+        assert_eq!(
+            outer.feature_counts,
+            BTreeMap::from([(IsaFeature::Fma3, 3)])
+        );
+        let inner = by_sym
+            .iter()
+            .find(|s| s.symbol == "inner_fn")
+            .expect("inner_fn present");
+        assert_eq!(
+            inner.feature_counts,
+            BTreeMap::from([(IsaFeature::Avx2, 2)])
+        );
+        let unknown = by_sym
+            .iter()
+            .find(|s| s.symbol == "<unknown>")
+            .expect("<unknown> present");
+        assert_eq!(
+            unknown.feature_counts,
+            BTreeMap::from([(IsaFeature::Avx, 1), (IsaFeature::Sse42, 1)])
+        );
     }
 }

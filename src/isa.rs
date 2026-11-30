@@ -36,6 +36,41 @@ pub enum IsaFeature {
 }
 
 impl IsaFeature {
+    /// All ISA features including `Baseline`, in canonical index order.
+    pub const ALL: &'static [IsaFeature] = &[
+        IsaFeature::Baseline,
+        IsaFeature::Sse3,
+        IsaFeature::Ssse3,
+        IsaFeature::Sse41,
+        IsaFeature::Sse42,
+        IsaFeature::Popcnt,
+        IsaFeature::Pclmulqdq,
+        IsaFeature::Aes,
+        IsaFeature::Vaes,
+        IsaFeature::Vpclmulqdq,
+        IsaFeature::Movbe,
+        IsaFeature::Lzcnt,
+        IsaFeature::Bmi1,
+        IsaFeature::Bmi2,
+        IsaFeature::Adx,
+        IsaFeature::Sha,
+        IsaFeature::Rdrand,
+        IsaFeature::Rdseed,
+        IsaFeature::Rdpid,
+        IsaFeature::F16c,
+        IsaFeature::Avx,
+        IsaFeature::Avx2,
+        IsaFeature::Fma3,
+        IsaFeature::AvxVnni,
+        IsaFeature::Avx512F,
+        IsaFeature::Avx512Vl,
+        IsaFeature::Avx512Bw,
+        IsaFeature::Avx512Dq,
+    ];
+
+    /// Total number of `IsaFeature` variants (including `Baseline`).
+    pub const COUNT: usize = Self::ALL.len();
+
     /// All non-baseline features in canonical display order.
     pub const ALL_EXTENSIONS: &'static [IsaFeature] = &[
         IsaFeature::Sse3,
@@ -66,6 +101,41 @@ impl IsaFeature {
         IsaFeature::Avx512Bw,
         IsaFeature::Avx512Dq,
     ];
+
+    /// Bijective index in `0..Self::COUNT` for dense array counting and `u64` bitmasks.
+    #[inline]
+    pub const fn index(self) -> usize {
+        match self {
+            IsaFeature::Baseline => 0,
+            IsaFeature::Sse3 => 1,
+            IsaFeature::Ssse3 => 2,
+            IsaFeature::Sse41 => 3,
+            IsaFeature::Sse42 => 4,
+            IsaFeature::Popcnt => 5,
+            IsaFeature::Pclmulqdq => 6,
+            IsaFeature::Aes => 7,
+            IsaFeature::Vaes => 8,
+            IsaFeature::Vpclmulqdq => 9,
+            IsaFeature::Movbe => 10,
+            IsaFeature::Lzcnt => 11,
+            IsaFeature::Bmi1 => 12,
+            IsaFeature::Bmi2 => 13,
+            IsaFeature::Adx => 14,
+            IsaFeature::Sha => 15,
+            IsaFeature::Rdrand => 16,
+            IsaFeature::Rdseed => 17,
+            IsaFeature::Rdpid => 18,
+            IsaFeature::F16c => 19,
+            IsaFeature::Avx => 20,
+            IsaFeature::Avx2 => 21,
+            IsaFeature::Fma3 => 22,
+            IsaFeature::AvxVnni => 23,
+            IsaFeature::Avx512F => 24,
+            IsaFeature::Avx512Vl => 25,
+            IsaFeature::Avx512Bw => 26,
+            IsaFeature::Avx512Dq => 27,
+        }
+    }
 
     /// Canonical lowercase CLI/JSON identifier.
     pub const fn id(self) -> &'static str {
@@ -517,5 +587,29 @@ mod tests {
         assert!(parse_feature_list("avx2,not_an_isa").is_err());
         assert!(TargetProfile::from_str("x86-64-v9").is_err());
         assert!(TargetProfile::from_str("").is_err());
+    }
+
+    #[test]
+    fn feature_count_all_and_index_are_bijective_within_u64() {
+        const _: () = assert!(IsaFeature::COUNT <= 64);
+        assert_eq!(IsaFeature::ALL.len(), IsaFeature::COUNT);
+        assert_eq!(IsaFeature::ALL_EXTENSIONS.len() + 1, IsaFeature::COUNT);
+        assert_eq!(IsaFeature::Baseline.index(), 0);
+        assert_eq!(IsaFeature::ALL[0], IsaFeature::Baseline);
+
+        let mut seen = [false; IsaFeature::COUNT];
+        for (pos, &feat) in IsaFeature::ALL.iter().enumerate() {
+            let idx = feat.index();
+            assert_eq!(idx, pos, "ALL[{pos}] has mismatched index {idx}");
+            assert_eq!(IsaFeature::ALL[idx], feat);
+            assert!(!seen[idx], "duplicate index {idx} for {feat}");
+            seen[idx] = true;
+        }
+        assert!(seen.iter().all(|&s| s));
+
+        for &ext in IsaFeature::ALL_EXTENSIONS {
+            assert_ne!(ext.index(), 0);
+            assert_eq!(IsaFeature::ALL[ext.index()], ext);
+        }
     }
 }

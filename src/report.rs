@@ -352,6 +352,8 @@ fn sarif_rule_pascal_suffix(feat: IsaFeature) -> String {
 }
 
 /// Normalizes a filesystem path into a valid SARIF 2.1.0 `artifactLocation.uri` value.
+/// Preserves a Windows drive letter colon at byte index 1 (`[A-Za-z]:/...`) while
+/// percent-encoding colons in POSIX paths so they are not parsed as URI schemes.
 fn sarif_uri(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     let mut trimmed = normalized.as_str();
@@ -361,9 +363,16 @@ fn sarif_uri(path: &str) -> String {
     if trimmed.is_empty() {
         trimmed = ".";
     }
+    let bytes = trimmed.as_bytes();
+    let has_windows_drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
     let mut out = String::with_capacity(trimmed.len());
-    for b in trimmed.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+    for (idx, &b) in bytes.iter().enumerate() {
+        let is_drive_colon = has_windows_drive && idx == 1;
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/')
+            || is_drive_colon
+        {
             out.push(b as char);
         } else {
             let _ = write!(out, "%{b:02X}");
@@ -418,6 +427,7 @@ fn write_sarif_driver_header(out: &mut String, rules: &[SarifRule]) {
         out.push_str("          ]\n");
     }
     out.push_str("        }\n      },\n");
+    out.push_str("      \"invocations\": [{\"executionSuccessful\": true}],\n");
 }
 
 /// Renders a SARIF 2.1.0 report compatible with GitHub Code Scanning.
@@ -696,25 +706,18 @@ pub fn render_diff_json(diff: &DiffReport) -> String {
     out
 }
 
-fn md_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+fn md_code_span(s: &str) -> String {
+    let mut sanitized = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
-            '|' => out.push_str("\\|"),
-            '`' => out.push_str("\\`"),
-            '\r' => out.push_str("\\r"),
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
+            '|' => sanitized.push_str("\\|"),
+            '\r' | '\n' => sanitized.push(' '),
+            c => sanitized.push(c),
         }
     }
-    out
-}
-
-fn md_code_span(s: &str) -> String {
-    let escaped = md_escape(s);
     let mut max_run = 0usize;
     let mut cur_run = 0usize;
-    for ch in escaped.chars() {
+    for ch in sanitized.chars() {
         if ch == '`' {
             cur_run += 1;
             if cur_run > max_run {
@@ -725,10 +728,14 @@ fn md_code_span(s: &str) -> String {
         }
     }
     let fence = "`".repeat(max_run + 1);
-    if escaped.starts_with('`') || escaped.ends_with('`') {
-        format!("{fence} {escaped} {fence}")
+    if sanitized.starts_with('`')
+        || sanitized.ends_with('`')
+        || sanitized.starts_with(' ')
+        || sanitized.ends_with(' ')
+    {
+        format!("{fence} {sanitized} {fence}")
     } else {
-        format!("{fence}{escaped}{fence}")
+        format!("{fence}{sanitized}{fence}")
     }
 }
 
@@ -1036,6 +1043,12 @@ mod tests {
             sarif_uri("C:\\Users\\Jane Doe\\bin\\lib%test.a"),
             "C:/Users/Jane%20Doe/bin/lib%25test.a"
         );
+        assert_eq!(sarif_uri("C:\\dir\\a:b.o"), "C:/dir/a%3Ab.o");
+        assert_eq!(sarif_uri("c:/work/app.o"), "c:/work/app.o");
+        assert_eq!(sarif_uri("foo:bar.o"), "foo%3Abar.o");
+        assert_eq!(sarif_uri("./a:b/c:d.elf"), "a%3Ab/c%3Ad.elf");
+        assert_eq!(sarif_uri("/tmp/build:1/app.elf"), "/tmp/build%3A1/app.elf");
+        assert_eq!(sarif_uri("C:relative.o"), "C%3Arelative.o");
     }
 
     #[test]
@@ -1099,6 +1112,7 @@ mod tests {
 
         let sarif = render_sarif(&report);
         assert!(sarif.contains("\"rules\": ["));
+        assert!(sarif.contains("\"invocations\": [{\"executionSuccessful\": true}]"));
         assert!(sarif.contains("\"id\": \"isa-audit/forbidden-fma3\""));
         assert!(sarif.contains("\"name\": \"ForbiddenFma3\""));
         assert!(sarif.contains("\"id\": \"isa-audit/forbidden-avx2\""));
@@ -1121,6 +1135,16 @@ mod tests {
                 .count(),
             1
         );
+
+        let clean_report = AuditReport {
+            findings: Vec::new(),
+            total_violations: 0,
+            ..report
+        };
+        let clean_sarif = render_sarif(&clean_report);
+        assert!(clean_sarif.contains("\"rules\": []"));
+        assert!(clean_sarif.contains("\"invocations\": [{\"executionSuccessful\": true}]"));
+        assert!(clean_sarif.contains("\"results\": []"));
     }
 
     #[test]
@@ -1156,6 +1180,7 @@ mod tests {
 
         let sarif = render_diff_sarif(&diff);
         assert!(sarif.contains("\"version\": \"2.1.0\""));
+        assert!(sarif.contains("\"invocations\": [{\"executionSuccessful\": true}]"));
         assert!(sarif.contains("\"id\": \"isa-audit/added-avx2\""));
         assert!(sarif.contains("\"name\": \"AddedAvx2\""));
         assert!(sarif.contains("\"id\": \"isa-audit/added-fma3\""));
@@ -1172,6 +1197,7 @@ mod tests {
         };
         let clean_sarif = render_diff_sarif(&clean_diff);
         assert!(clean_sarif.contains("\"rules\": []"));
+        assert!(clean_sarif.contains("\"invocations\": [{\"executionSuccessful\": true}]"));
         assert!(clean_sarif.contains("\"results\": []"));
     }
 
@@ -1230,10 +1256,12 @@ mod tests {
 
     #[test]
     fn render_markdown_escapes_pipes_backticks_and_newlines() {
-        assert_eq!(md_escape("a|b`c\rd\ne"), "a\\|b\\`c\\rd\\ne");
         assert_eq!(md_code_span("plain.o"), "`plain.o`");
-        assert_eq!(md_code_span("a|b`c\nd"), "``a\\|b\\`c\\nd``");
-        assert_eq!(md_code_span("`edge`"), "`` \\`edge\\` ``");
+        assert_eq!(md_code_span("a|b`c\nd"), "``a\\|b`c d``");
+        assert_eq!(md_code_span("a``b"), "```a``b```");
+        assert_eq!(md_code_span("`edge`"), "`` `edge` ``");
+        assert_eq!(md_code_span(" lead"), "`  lead `");
+        assert_eq!(md_code_span("trail\n"), "` trail  `");
 
         let report = AuditReport {
             path: "dir|1/bin`x\ny\rz.elf".to_string(),
@@ -1268,14 +1296,18 @@ mod tests {
 
         let md = render_markdown(&report, 10);
         assert!(!md.contains('\r'));
+        assert!(
+            !md.contains("\\`"),
+            "backticks inside Markdown code spans must use longer fences, not backslashes:\n{md}"
+        );
         let heading = md.lines().next().unwrap();
-        assert_eq!(heading, "### isa-audit: ``dir\\|1/bin\\`x\\ny\\rz.elf``");
+        assert_eq!(heading, "### isa-audit: ``dir\\|1/bin`x y z.elf``");
 
         let finding_row = md
             .lines()
             .find(|l| l.starts_with("| `0x000000401000`"))
             .expect("finding row present");
-        assert!(finding_row.contains("``mem\\|a\\`b.o:fn\\|pipe\\`tick\\nrow+0x0``"));
+        assert!(finding_row.contains("``mem\\|a`b.o:fn\\|pipe`tick row+0x0``"));
         // Unescaped column separator count must remain exactly 6 (5 columns)
         let unescaped_pipes = finding_row.replace("\\|", "").matches('|').count();
         assert_eq!(unescaped_pipes, 6);

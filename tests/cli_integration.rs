@@ -385,6 +385,7 @@ fn cli_json_reports_sections_and_truncation_and_sarif_encodes_uri_and_rules() {
     assert_eq!(sarif.status.code(), Some(1));
     let sarif_out = String::from_utf8_lossy(&sarif.stdout);
     assert!(sarif_out.contains("\"rules\": ["));
+    assert!(sarif_out.contains("\"invocations\": [{\"executionSuccessful\": true}]"));
     assert!(sarif_out.contains("\"id\": \"isa-audit/forbidden-fma3\""));
     assert!(sarif_out.contains("\"ruleIndex\": 0"));
     assert!(sarif_out.contains("multi%20fma.elf"));

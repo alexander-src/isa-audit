@@ -484,8 +484,22 @@ impl<'a> ElfBinary<'a> {
 
     /// Resolves a virtual address inside a specific executable section to its function symbol.
     pub fn resolve_symbol(&self, section_index: u32, vaddr: u64) -> Option<(&str, u64)> {
+        let (sym_idx, _) = self.resolve_symbol_cached(section_index, vaddr);
+        let sym = &self.symbols[sym_idx?];
+        Some((sym.name.as_str(), vaddr - sym.addr))
+    }
+
+    /// Resolves `vaddr` within `section_index` to `(symbol_idx_in_symbols, valid_end_vaddr)`.
+    /// The returned `Option<usize>` resolution is guaranteed identical for all addresses in
+    /// `vaddr..valid_end_vaddr`, enabling sequential single-entry caching without losing
+    /// overlapping-symbol fidelity.
+    pub(crate) fn resolve_symbol_cached(
+        &self,
+        section_index: u32,
+        vaddr: u64,
+    ) -> (Option<usize>, u64) {
         if self.symbols.is_empty() {
-            return None;
+            return (None, u64::MAX);
         }
         let sec_start = self
             .symbols
@@ -495,26 +509,31 @@ impl<'a> ElfBinary<'a> {
             .partition_point(|s| s.section_index <= section_index);
         let slice = &self.symbols[sec_start..sec_end];
         if slice.is_empty() {
-            return None;
+            return (None, u64::MAX);
         }
 
         let idx = slice.partition_point(|s| s.addr <= vaddr);
+        let next_addr = slice.get(idx).map(|s| s.addr).unwrap_or(u64::MAX);
         if idx == 0 {
-            return None;
+            return (None, next_addr);
         }
         // Walk backwards across co-located aliases if needed.
-        for sym in slice[..idx].iter().rev().take(8) {
+        for (rev_off, sym) in slice[..idx].iter().rev().take(8).enumerate() {
             let offset = vaddr - sym.addr;
             if sym.size > 0 && offset < sym.size {
-                return Some((sym.name.as_str(), offset));
+                let global_idx = sec_start + (idx - 1 - rev_off);
+                let valid_end = sym.addr.saturating_add(sym.size).min(next_addr);
+                return (Some(global_idx), valid_end);
             }
         }
         // Fallback: if symbol has st_size == 0 (assembly label), allow small proximity window.
         let nearest = &slice[idx - 1];
         if nearest.size == 0 && vaddr - nearest.addr < 0x1000 {
-            return Some((nearest.name.as_str(), vaddr - nearest.addr));
+            let global_idx = sec_start + (idx - 1);
+            let valid_end = nearest.addr.saturating_add(0x1000).min(next_addr);
+            return (Some(global_idx), valid_end);
         }
-        None
+        (None, next_addr)
     }
 }
 
