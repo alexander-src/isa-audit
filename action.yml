@@ -96,7 +96,7 @@ inputs:
     required: false
     default: 'true'
   format:
-    description: 'Primary console output format (text, json, sarif, markdown, github, html)'
+    description: 'Primary console output format (text, json, sarif, markdown, github, html, junit)'
     required: false
     default: 'github'
   sarif-file:
@@ -109,6 +109,10 @@ inputs:
     default: ''
   json-file:
     description: 'Optional output path to write an RFC 8259 JSON report'
+    required: false
+    default: ''
+  junit-file:
+    description: 'Optional output path to write a JUnit XML report'
     required: false
     default: ''
   write-summary:
@@ -140,6 +144,9 @@ outputs:
   json-file:
     description: 'Path to the generated JSON report (empty if not requested)'
     value: ${{ steps.audit.outputs.json-file }}
+  junit-file:
+    description: 'Path to the generated JUnit XML report (empty if not requested)'
+    value: ${{ steps.audit.outputs.junit-file }}
 
 runs:
   using: 'composite'
@@ -294,6 +301,7 @@ runs:
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_HTML_FILE: ${{ inputs.html-file }}
         INPUT_JSON_FILE: ${{ inputs.json-file }}
+        INPUT_JUNIT_FILE: ${{ inputs.junit-file }}
         INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
         INPUT_FAIL_ON_VIOLATION: ${{ inputs.fail-on-violation }}
       run: |
@@ -305,7 +313,7 @@ runs:
         esac
 
         case "$INPUT_FORMAT" in
-          text|json|sarif|markdown|md|github|html) ;;
+          text|json|sarif|markdown|md|github|html|junit) ;;
           *) echo "::error::Unsupported format '${INPUT_FORMAT}'" >&2; exit 2 ;;
         esac
 
@@ -424,6 +432,7 @@ runs:
         SARIF_OUT=""
         HTML_OUT=""
         JSON_OUT=""
+        JUNIT_OUT=""
 
         if [ "$EXIT_CODE" -ne 2 ]; then
           if [ -n "$INPUT_SARIF_FILE" ]; then
@@ -447,6 +456,13 @@ runs:
             set -e
             JSON_OUT="$INPUT_JSON_FILE"
           fi
+          if [ -n "$INPUT_JUNIT_FILE" ]; then
+            mkdir -p "$(dirname "$INPUT_JUNIT_FILE")"
+            set +e
+            "$ISA_AUDIT_BIN" "${BASE_ARGS[@]}" --format junit --out "$INPUT_JUNIT_FILE" "${POS_ARGS[@]}" >/dev/null
+            set -e
+            JUNIT_OUT="$INPUT_JUNIT_FILE"
+          fi
           if [ "$INPUT_WRITE_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             set +e
             "$ISA_AUDIT_BIN" "${BASE_ARGS[@]}" --format markdown "${POS_ARGS[@]}" >> "$GITHUB_STEP_SUMMARY"
@@ -467,6 +483,7 @@ runs:
           echo "sarif-file=${SARIF_OUT}"
           echo "html-file=${HTML_OUT}"
           echo "json-file=${JSON_OUT}"
+          echo "junit-file=${JUNIT_OUT}"
         } >> "$GITHUB_OUTPUT"
 
         if [ "$EXIT_CODE" -eq 2 ]; then

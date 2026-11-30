@@ -14,6 +14,7 @@ pub mod elf;
 pub mod explain;
 pub mod html;
 pub mod isa;
+pub mod junit;
 pub mod macho;
 pub mod manpage;
 pub mod pe;

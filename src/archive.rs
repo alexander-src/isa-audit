@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 pub const ARCHIVE_MAGIC: &[u8; 8] = b"!<arch>\n";
 pub const THIN_ARCHIVE_MAGIC: &[u8; 8] = b"!<thin>\n";
+/// Hard upper bound on archive member count to prevent unbounded allocation on crafted inputs.
+pub const MAX_ARCHIVE_MEMBERS: usize = 100_000;
 const MEMBER_HEADER_SIZE: usize = 60;
 const HEADER_END_MAGIC: &[u8; 2] = b"\x60\n";
 
@@ -46,6 +48,9 @@ pub enum ArchiveError {
     ThinMemberIo {
         name: String,
         message: String,
+    },
+    TooManyMembers {
+        limit: usize,
     },
 }
 
@@ -95,6 +100,9 @@ impl fmt::Display for ArchiveError {
             }
             Self::ThinMemberIo { name, message } => {
                 write!(f, "failed to read thin archive member '{name}': {message}")
+            }
+            Self::TooManyMembers { limit } => {
+                write!(f, "archive exceeds maximum supported member count ({limit})")
             }
         }
     }
@@ -420,8 +428,15 @@ impl ThinArchive {
         let mut members = Vec::new();
         let mut gnu_strtab: Option<&[u8]> = None;
         let mut pos = THIN_ARCHIVE_MAGIC.len();
+        let mut entry_count = 0usize;
 
         while pos < data.len() {
+            entry_count += 1;
+            if entry_count > MAX_ARCHIVE_MEMBERS {
+                return Err(ArchiveError::TooManyMembers {
+                    limit: MAX_ARCHIVE_MEMBERS,
+                });
+            }
             let header_off = pos;
             let (raw_name, member_size, header_end) = parse_member_header(data, header_off)?;
             let trimmed = raw_name.trim_end();
@@ -480,8 +495,15 @@ impl<'a> Archive<'a> {
         let mut members = Vec::new();
         let mut gnu_strtab: Option<&'a [u8]> = None;
         let mut pos = ARCHIVE_MAGIC.len();
+        let mut entry_count = 0usize;
 
         while pos < data.len() {
+            entry_count += 1;
+            if entry_count > MAX_ARCHIVE_MEMBERS {
+                return Err(ArchiveError::TooManyMembers {
+                    limit: MAX_ARCHIVE_MEMBERS,
+                });
+            }
             let header_off = pos;
             let (raw_name, member_size, header_end) = parse_member_header(data, header_off)?;
             let (payload, next_pos) =

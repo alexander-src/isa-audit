@@ -7,6 +7,9 @@ use crate::diff::{DiffReport, DirDiffEntry, DirDiffReport, SymbolFeatureAttribut
 use crate::isa::{infer_min_profile_for_arch, profile_rank, IsaFeature, TargetArch, TargetProfile};
 
 pub use crate::html::{render_batch_html, render_diff_html, render_dir_diff_html, render_html};
+pub use crate::junit::{
+    render_batch_junit, render_diff_junit, render_dir_diff_junit, render_junit,
+};
 
 /// Output report format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +20,7 @@ pub enum ReportFormat {
     Markdown,
     Github,
     Html,
+    Junit,
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {

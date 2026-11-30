@@ -125,7 +125,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(
         out,
-        "statically decodes every executable instruction in x86\\-64, AArch64, and RISC\\-V 64 ELF64 binaries (EM_X86_64, EM_AARCH64, EM_RISCV), little\\-endian 64\\-bit Mach\\-O binaries (MH_MAGIC_64), macOS Universal/Fat containers (FAT_MAGIC, FAT_MAGIC_64), Windows 64\\-bit PE32+ binaries (AMD64 0x8664 and ARM64 0xAA64 \\&.exe and \\&.dll), Unix \\fBar\\fR(1) static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
+        "statically decodes every executable instruction in x86\\-64, AArch64, and RISC\\-V 64 ELF64 binaries (EM_X86_64, EM_AARCH64, EM_RISCV), little\\-endian 64\\-bit Mach\\-O binaries (MH_MAGIC_64), macOS Universal/Fat containers (FAT_MAGIC, FAT_MAGIC_64), Windows 64\\-bit PE32+ binaries and COFF \\&.obj objects (AMD64 0x8664 and ARM64 0xAA64 \\&.exe, \\&.dll, \\&.obj), Unix \\fBar\\fR(1) and Windows \\&.lib static archives (GNU, BSD, and GNU thin \\fB!<thin>\\fR), and directory trees."
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
@@ -308,7 +308,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-f \", \" \\-\\-format \" \" \\fIFORMAT\\fR");
     let _ = writeln!(
         out,
-        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, and \\fBhtml\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
+        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, and \\fBjunit\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -459,6 +459,12 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Self\\-contained, zero\\-JavaScript, dark/light HTML report with inline CSS (\\fBprefers\\-color\\-scheme\\fR), summary cards, feature breakdown tables, per\\-symbol attribution, and diff highlights."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B junit");
+    let _ = writeln!(
+        out,
+        "Standards\\-compliant JUnit XML (\\fB<testsuites>\\fR/\\fB<testsuite>\\fR/\\fB<testcase>\\fR) with strict XML 1.0 escaping, archive member expansion (\\fIarchive(member)\\fR), and \\fB<failure>\\fR diagnostics for GitLab CI, Jenkins, Azure DevOps, and GitHub Test Reporter."
     );
 
     // CONFIGURATION FILE
@@ -748,6 +754,7 @@ mod tests {
             "markdown",
             "github",
             "html",
+            "junit",
             "json",
             "text",
             "PE32+",

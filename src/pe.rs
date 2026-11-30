@@ -759,6 +759,268 @@ pub fn parse_pe32plus(data: &[u8]) -> Result<ElfBinary<'_>, PeError> {
     })
 }
 
+/// Returns true if `data` looks like a standalone 64-bit Windows COFF `.obj` relocatable object
+/// (AMD64 `0x8664` or ARM64 `0xAA64`, zero optional header, valid section table bounds).
+///
+/// Rejects Windows import-library short descriptors (`0x0000 0xFFFF`), bigobj headers, and
+/// non-COFF archive metadata cleanly.
+pub fn is_coff64_object(data: &[u8]) -> bool {
+    if data.len() < COFF_HEADER_SIZE {
+        return false;
+    }
+    let machine = u16::from_le_bytes([data[0], data[1]]);
+    if machine_to_arch(machine).is_none() {
+        return false;
+    }
+    let num_sections = u16::from_le_bytes([data[2], data[3]]) as usize;
+    let size_of_opt = u16::from_le_bytes([data[16], data[17]]);
+    if num_sections == 0 || size_of_opt != 0 {
+        return false;
+    }
+    let Some(sec_bytes) = num_sections.checked_mul(SECTION_HEADER_SIZE) else {
+        return false;
+    };
+    let Some(sec_table_end) = COFF_HEADER_SIZE.checked_add(sec_bytes) else {
+        return false;
+    };
+    if sec_table_end > data.len() {
+        return false;
+    }
+    for i in 0..num_sections {
+        let sh = COFF_HEADER_SIZE + i * SECTION_HEADER_SIZE;
+        let raw_size =
+            u32::from_le_bytes([data[sh + 16], data[sh + 17], data[sh + 18], data[sh + 19]])
+                as usize;
+        let raw_off =
+            u32::from_le_bytes([data[sh + 20], data[sh + 21], data[sh + 22], data[sh + 23]])
+                as usize;
+        if raw_size > 0 && raw_off > 0 {
+            if raw_off < sec_table_end {
+                return false;
+            }
+            let Some(end) = raw_off.checked_add(raw_size) else {
+                return false;
+            };
+            if end > data.len() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Sniffs an open file whose initial bytes were already read into `header` to determine whether
+/// it is an auditable 64-bit Windows COFF `.obj` object file (AMD64 or ARM64) containing at least
+/// one valid executable section.
+pub(crate) fn sniff_coff64_object_file(file: &mut File, header: &[u8]) -> std::io::Result<bool> {
+    if header.len() < COFF_HEADER_SIZE {
+        return Ok(false);
+    }
+    let machine = u16::from_le_bytes([header[0], header[1]]);
+    if machine_to_arch(machine).is_none() {
+        return Ok(false);
+    }
+    let num_sections = u16::from_le_bytes([header[2], header[3]]) as usize;
+    let size_of_opt = u16::from_le_bytes([header[16], header[17]]);
+    if num_sections == 0 || size_of_opt != 0 {
+        return Ok(false);
+    }
+    let file_len = file.metadata()?.len();
+    let Some(sec_bytes) = num_sections.checked_mul(SECTION_HEADER_SIZE) else {
+        return Ok(false);
+    };
+    let Some(sec_table_end) = COFF_HEADER_SIZE.checked_add(sec_bytes) else {
+        return Ok(false);
+    };
+    if (sec_table_end as u64) > file_len || sec_bytes > 2 * 1024 * 1024 {
+        return Ok(false);
+    }
+    let mut table = vec![0u8; sec_bytes];
+    file.seek(SeekFrom::Start(COFF_HEADER_SIZE as u64))?;
+    if file.read_exact(&mut table).is_err() {
+        return Ok(false);
+    }
+    let mut has_exec = false;
+    for i in 0..num_sections {
+        let sh = i * SECTION_HEADER_SIZE;
+        let raw_size = u32::from_le_bytes([
+            table[sh + 16],
+            table[sh + 17],
+            table[sh + 18],
+            table[sh + 19],
+        ]) as u64;
+        let raw_off = u32::from_le_bytes([
+            table[sh + 20],
+            table[sh + 21],
+            table[sh + 22],
+            table[sh + 23],
+        ]) as u64;
+        let chars = u32::from_le_bytes([
+            table[sh + 36],
+            table[sh + 37],
+            table[sh + 38],
+            table[sh + 39],
+        ]);
+        if raw_size > 0 && raw_off > 0 {
+            if raw_off < sec_table_end as u64 {
+                return Ok(false);
+            }
+            let Some(end) = raw_off.checked_add(raw_size) else {
+                return Ok(false);
+            };
+            if end > file_len {
+                return Ok(false);
+            }
+            if (chars & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE)) != 0 {
+                has_exec = true;
+            }
+        }
+    }
+    Ok(has_exec)
+}
+
+/// Parses a 64-bit Windows COFF `.obj` relocatable object file (AMD64 or ARM64, standalone or
+/// extracted from an MSVC/LLVM `.lib` static archive) into the common `ElfBinary<'_>` view.
+pub fn parse_coff64_object(data: &[u8]) -> Result<ElfBinary<'_>, PeError> {
+    if data.len() < COFF_HEADER_SIZE {
+        return Err(PeError::TooSmall {
+            expected: COFF_HEADER_SIZE,
+            actual: data.len(),
+        });
+    }
+    let machine = read_u16_le(data, 0, "COFF Machine")?;
+    if machine == IMAGE_FILE_MACHINE_I386 {
+        return Err(PeError::Unsupported32Bit);
+    }
+    let arch = machine_to_arch(machine).ok_or(PeError::UnsupportedMachine(machine))?;
+    let num_sections = read_u16_le(data, 2, "COFF NumberOfSections")? as usize;
+    let ptr_symtab = read_u32_le(data, 8, "COFF PointerToSymbolTable")?;
+    let num_symbols = read_u32_le(data, 12, "COFF NumberOfSymbols")?;
+    let size_of_opt = read_u16_le(data, 16, "COFF SizeOfOptionalHeader")? as usize;
+    let characteristics = read_u16_le(data, 18, "COFF Characteristics")?;
+
+    if size_of_opt != 0 {
+        return Err(PeError::InvalidOptionalHeader(format!(
+            "COFF object expects SizeOfOptionalHeader == 0, got {size_of_opt}"
+        )));
+    }
+
+    let sec_table_bytes = num_sections
+        .checked_mul(SECTION_HEADER_SIZE)
+        .ok_or(PeError::OutOfBounds("COFF section header table"))?;
+    let sec_table_end = COFF_HEADER_SIZE
+        .checked_add(sec_table_bytes)
+        .ok_or(PeError::OutOfBounds("COFF section header table"))?;
+    if sec_table_end > data.len() {
+        return Err(PeError::OutOfBounds("COFF section header table"));
+    }
+
+    let coff_strtab = parse_coff_string_table(data, ptr_symtab, num_symbols);
+
+    let mut sections = Vec::with_capacity(num_sections);
+    let mut exec_sections = Vec::new();
+    let mut exec_section_lookup: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+    let mut exec_section_bounds: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
+
+    for i in 0..num_sections {
+        let sh_off = COFF_HEADER_SIZE + i * SECTION_HEADER_SIZE;
+        let name = decode_section_name(&data[sh_off..sh_off + 8], coff_strtab);
+        let virtual_size = read_u32_le(data, sh_off + 8, "COFF section VirtualSize")?;
+        let virtual_address = read_u32_le(data, sh_off + 12, "COFF section VirtualAddress")?;
+        let raw_size = read_u32_le(data, sh_off + 16, "COFF section SizeOfRawData")?;
+        let raw_offset = read_u32_le(data, sh_off + 20, "COFF section PointerToRawData")?;
+        let sec_chars = read_u32_le(data, sh_off + 36, "COFF section Characteristics")?;
+
+        let ordinal = (i + 1) as u32;
+        let info = PeSectionInfo {
+            ordinal,
+            name,
+            virtual_size,
+            virtual_address,
+            raw_size,
+            raw_offset,
+            characteristics: sec_chars,
+        };
+
+        if info.is_executable() {
+            let eff_size = info.effective_code_size();
+            if eff_size > 0 {
+                let start = info.raw_offset as usize;
+                let end = start
+                    .checked_add(eff_size as usize)
+                    .ok_or(PeError::OutOfBounds("COFF executable section raw data"))?;
+                let bytes = data
+                    .get(start..end)
+                    .ok_or(PeError::OutOfBounds("COFF executable section raw data"))?;
+                let vaddr = info.virtual_address as u64;
+                exec_section_lookup.insert(ordinal, (info.virtual_address, eff_size));
+                exec_section_bounds.insert(ordinal, (vaddr, vaddr.saturating_add(eff_size as u64)));
+                exec_sections.push(ExecSection {
+                    index: ordinal,
+                    name: info.name.clone(),
+                    vaddr,
+                    offset: info.raw_offset as u64,
+                    bytes,
+                });
+            }
+        }
+
+        sections.push(info);
+    }
+
+    let mut raw_syms_by_sec: BTreeMap<u32, Vec<(u64, String, u8)>> = BTreeMap::new();
+    parse_coff_symbols(
+        data,
+        &sections,
+        &exec_section_lookup,
+        0,
+        &CoffSymTab {
+            ptr_symtab,
+            num_symbols,
+            strtab: coff_strtab,
+        },
+        &mut raw_syms_by_sec,
+    );
+
+    let mut symbols: Vec<SymbolSpan> = Vec::new();
+    for (sec_ordinal, mut entries) in raw_syms_by_sec {
+        let Some(&(_, sec_end)) = exec_section_bounds.get(&sec_ordinal) else {
+            continue;
+        };
+        entries.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        entries.dedup_by(|b, a| a.0 == b.0);
+        for i in 0..entries.len() {
+            let (addr, ref name, _) = entries[i];
+            let next_addr = entries.get(i + 1).map(|e| e.0).unwrap_or(sec_end);
+            let clamped_end = next_addr.min(sec_end);
+            let size = clamped_end.saturating_sub(addr);
+            if size == 0 {
+                continue;
+            }
+            symbols.push(SymbolSpan {
+                name: name.clone(),
+                section_index: sec_ordinal,
+                addr,
+                size,
+                is_ifunc: false,
+            });
+        }
+    }
+    symbols.sort_by_key(|s| (s.section_index, s.addr, std::cmp::Reverse(s.size)));
+
+    Ok(ElfBinary {
+        arch,
+        elf_type: characteristics,
+        entry_point: 0,
+        exec_sections,
+        symbols,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

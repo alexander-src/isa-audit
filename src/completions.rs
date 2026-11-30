@@ -57,7 +57,7 @@ const SUBCOMMANDS: &[&str] = &[
     "help",
 ];
 
-const ALL_FORMATS: &str = "text json sarif markdown github html";
+const ALL_FORMATS: &str = "text json sarif markdown github html junit";
 const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
 const EXPLAIN_FORMATS: &str = "text json";
@@ -996,7 +996,9 @@ mod tests {
             "--list",
             "--help",
         ];
-        let required_formats = ["text", "json", "markdown", "sarif", "github", "html"];
+        let required_formats = [
+            "text", "json", "markdown", "sarif", "github", "html", "junit",
+        ];
 
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
             let script = render_completions(shell);
