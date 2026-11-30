@@ -1223,6 +1223,7 @@ pub fn render_profiles_text() -> String {
     for (heading, profiles) in [
         ("x86-64 profiles:", TargetProfile::X86_64_ALL),
         ("aarch64 profiles:", TargetProfile::AARCH64_ALL),
+        ("riscv64 profiles:", TargetProfile::RISCV64_ALL),
     ] {
         let _ = writeln!(out, "{heading}");
         for &profile in profiles {
@@ -1336,6 +1337,7 @@ pub fn render_profiles_markdown() -> String {
     for (heading, profiles) in [
         ("x86-64", TargetProfile::X86_64_ALL),
         ("aarch64", TargetProfile::AARCH64_ALL),
+        ("riscv64", TargetProfile::RISCV64_ALL),
     ] {
         let _ = writeln!(out, "\n#### {heading}\n");
         let _ = writeln!(out, "| Profile | Aliases | Description | Features |");

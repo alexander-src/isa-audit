@@ -904,14 +904,14 @@ fn build_ar_with_member(member_name: &str, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_riscv64_elf_stub() -> Vec<u8> {
+fn build_unsupported_ppc64_elf_stub() -> Vec<u8> {
     let mut buf = vec![0u8; 64];
     buf[0..4].copy_from_slice(b"\x7fELF");
     buf[4] = 2; // ELFCLASS64
     buf[5] = 1; // ELFDATA2LSB
     buf[6] = 1;
     buf[16..18].copy_from_slice(&2u16.to_le_bytes());
-    buf[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
+    buf[18..20].copy_from_slice(&21u16.to_le_bytes()); // EM_PPC64 (unsupported)
     buf
 }
 
@@ -933,13 +933,13 @@ fn cli_recursive_directory_scan_and_check_across_all_five_formats() {
     let top_elf = root.join("a_avx.elf");
     let top_ar = root.join("b_fma.a");
     let notes_txt = root.join("notes.txt");
-    let riscv_elf = root.join("riscv64.elf");
+    let ppc64_elf = root.join("ppc64.elf");
     let deep_elf = nested.join("c_base.elf");
 
     fs::write(&top_elf, &avx_elf).unwrap();
     fs::write(&top_ar, build_ar_with_member("fma.o", &fma_elf)).unwrap();
     fs::write(&notes_txt, b"not an elf binary\n").unwrap();
-    fs::write(&riscv_elf, build_riscv64_elf_stub()).unwrap();
+    fs::write(&ppc64_elf, build_unsupported_ppc64_elf_stub()).unwrap();
     fs::write(&deep_elf, &base_elf).unwrap();
 
     #[cfg(unix)]

@@ -645,7 +645,7 @@ fn cli_explain_covers_features_profiles_aliases_list_json_and_errors() {
     assert!(g3_out.contains("-mcpu=neoverse-v1"));
     assert!(g3_out.contains("-C target-cpu=neoverse-v1"));
 
-    // 3. --list in text and JSON --out covers every feature (61) and profile (15)
+    // 3. --list in text and JSON --out covers every feature (73) and profile (19)
     let list_txt = Command::new(bin)
         .args(["explain", "--list"])
         .output()

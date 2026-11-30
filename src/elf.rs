@@ -11,6 +11,7 @@ const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const EM_X86_64: u16 = 62;
 const EM_AARCH64: u16 = 183;
+const EM_RISCV: u16 = 243;
 
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
@@ -72,7 +73,7 @@ impl fmt::Display for ElfError {
             ElfError::UnsupportedMachine(m) => {
                 write!(
                     f,
-                    "unsupported ELF machine {m} (only x86-64 / EM_X86_64=62 and aarch64 / EM_AARCH64=183 supported)"
+                    "unsupported ELF machine {m} (only x86-64 / EM_X86_64=62, aarch64 / EM_AARCH64=183, and riscv64 / EM_RISCV=243 supported)"
                 )
             }
             ElfError::InvalidSectionTable(msg) => write!(f, "invalid ELF section table: {msg}"),
@@ -141,15 +142,18 @@ fn parse_symtab_into(
     symtab_shndx: Option<&[u8]>,
     symbols: &mut Vec<SymbolSpan>,
 ) {
-    let step = entsize as usize;
-    if step < ELF64_SYM_SIZE {
-        return;
-    }
+    let step = match usize::try_from(entsize) {
+        Ok(s) if s >= ELF64_SYM_SIZE => s,
+        _ => return,
+    };
     let approx = (sym_bytes.len() / step) / 2;
     symbols.reserve(approx.min(262_144));
     let mut pos = 0usize;
     let mut sym_idx = 0usize;
-    while pos + ELF64_SYM_SIZE <= sym_bytes.len() {
+    while let Some(end) = pos.checked_add(ELF64_SYM_SIZE) {
+        if end > sym_bytes.len() {
+            break;
+        }
         let st_info = sym_bytes[pos + 4];
         let st_type = st_info & 0x0F;
         // Fast reject non-function symbols before reading name/value/size.
@@ -264,6 +268,7 @@ pub(crate) fn try_load_selective_elf(
     let arch = match machine {
         EM_X86_64 => TargetArch::X86_64,
         EM_AARCH64 => TargetArch::AArch64,
+        EM_RISCV => TargetArch::RiscV64,
         _ => return None,
     };
     let entry_point = u64::from_le_bytes(ehdr[24..32].try_into().ok()?);
@@ -573,6 +578,7 @@ impl<'a> ElfBinary<'a> {
         let arch = match machine {
             EM_X86_64 => TargetArch::X86_64,
             EM_AARCH64 => TargetArch::AArch64,
+            EM_RISCV => TargetArch::RiscV64,
             other => return Err(ElfError::UnsupportedMachine(other)),
         };
 

@@ -59,7 +59,7 @@ const PROFILE_FORMATS: &str = "text json markdown";
 const BENCH_FORMATS: &str = "text json";
 const EXPLAIN_FORMATS: &str = "text json";
 const SHELL_NAMES: &str = "bash zsh fish";
-const ARCH_NAMES: &str = "x86-64 aarch64";
+const ARCH_NAMES: &str = "x86-64 aarch64 riscv64";
 
 fn profile_ids_joined() -> String {
     TargetProfile::ALL
@@ -71,7 +71,7 @@ fn profile_ids_joined() -> String {
 
 fn feature_ids_joined() -> String {
     let mut ids: Vec<&str> = IsaFeature::ALL.iter().map(|f| f.id()).collect();
-    ids.extend(["avx512", "avx512-v4", "bmi"]);
+    ids.extend(["avx512", "avx512-v4", "bmi", "rv-b", "rv-zkn"]);
     ids.join(" ")
 }
 
@@ -285,7 +285,7 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "    subcommands=(");
     let _ = writeln!(
         out,
-        "        'scan:Scan ELF64 binaries, archives, or directories for x86-64/AArch64 ISA extensions'"
+        "        'scan:Scan ELF64/Mach-O/PE32+ binaries, archives, or directories for x86-64/AArch64/RISC-V 64 ISA extensions'"
     );
     let _ = writeln!(
         out,

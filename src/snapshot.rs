@@ -824,6 +824,11 @@ mod tests {
                 "neoverse-v1",
                 BTreeMap::from([(IsaFeature::ArmSve, 3)]),
             ),
+            TargetArch::RiscV64 => (
+                BTreeMap::from([(IsaFeature::RiscvBase, 12), (IsaFeature::RiscvV, 3)]),
+                "rva23u64",
+                BTreeMap::from([(IsaFeature::RiscvV, 3)]),
+            ),
         };
         let by_symbol = if with_symbols {
             Some(vec![SymbolSummary {

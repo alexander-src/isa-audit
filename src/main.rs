@@ -115,23 +115,23 @@ fn help_text(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Root => {
             "\
-isa-audit: x86-64/AArch64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+, and Unix .a ISA auditor and CI gate
+isa-audit: x86-64/AArch64/RISC-V 64 ELF64, Mach-O 64-bit, Universal/Fat, PE32+, and Unix .a ISA auditor and CI gate
 
 USAGE:
-  isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64]
+  isa-audit scan        <path>...          [-r] [-q] [-c FILE] [--arch x86-64|aarch64|riscv64]
                                            [--exclude GLOB]... [--format text|json|sarif|markdown|github|html]
                                            [--out FILE] [--section NAME] [--by-symbol] [--top N]
-  isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64]
+  isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64|riscv64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--fail-fast] [-q]
                                            [--format text|json|sarif|markdown|github|html] [--out FILE]
                                            [--section NAME] [--by-symbol] [--max-findings N] [--top N]
-  isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64] [--exclude GLOB]...
+  isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
                                            [--format text|json|sarif|markdown|github|html] [--out FILE]
                                            [--section NAME] [--fail-on-regression]
-  isa-audit bench       <binary|archive.a> [--iterations N] [--arch x86-64|aarch64]
+  isa-audit bench       <binary|archive.a> [--iterations N] [--arch x86-64|aarch64|riscv64]
                                            [--format text|json] [--section NAME] [--out FILE]
   isa-audit profiles    [--format text|json|markdown] [--out FILE]
   isa-audit explain     <FEAT|PROFILE>|--list [--format text|json] [--out FILE]
@@ -157,6 +157,12 @@ PROFILES (aarch64):
   neoverse-v1     armv8.4-a + BF16, I8MM, SVE
   neoverse-v2     neoverse-v1 + BTI, SVE2
 
+PROFILES (riscv64):
+  rv64gc          Baseline RV64GC (IMAFDC)
+  rva20u64        RISC-V RVA20U64 (RV64GC application profile)
+  rva22u64        RVA20U64 + Zba, Zbb, Zbs, Zfh/Zfhmin
+  rva23u64        RVA22U64 + V (RVV 1.0), Zicond, Zcb
+
 Run 'isa-audit <subcommand> --help' for subcommand details.
 All value-taking long flags accept both '--flag VALUE' and '--flag=VALUE'.
 Use '--' to end option parsing before paths starting with '-'.
@@ -174,7 +180,7 @@ USAGE:
 
 OPTIONS:
   -c, --config <FILE>                             Load policy/walk defaults from TOML config file
-      --arch <x86-64|aarch64>                     Select one architecture slice (Universal/Fat Mach-O) or enforce arch
+      --arch <x86-64|aarch64|riscv64>             Select one architecture slice (Universal/Fat Mach-O) or enforce arch
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
   -q, --quiet                                     Suppress stdout when exit code is 0
@@ -195,8 +201,8 @@ USAGE:
 
 OPTIONS:
   -c, --config <FILE>                             Load policy/walk defaults from TOML config file
-  -t, --target <PROFILE>                          Enforce built-in profile (see 'isa-audit profiles')
-      --arch <x86-64|aarch64>                     Select one architecture slice (Universal/Fat Mach-O) or enforce arch
+  -t, --target <PROFILE>                          Enforce built-in profile (alias: --profile; see 'isa-audit profiles')
+      --arch <x86-64|aarch64|riscv64>             Select one architecture slice (Universal/Fat Mach-O) or enforce arch
       --allow <FEAT,...>                          Permit specific ISA features on top of --target
       --forbid <FEAT,...>                         Forbid specific ISA features (overrides --allow)
       --allow-symbol <GLOB[=FEAT,...]>            Allow all or listed features inside matching symbols (repeatable)
@@ -228,7 +234,7 @@ USAGE:
 
 OPTIONS:
   -r, --recursive                                      Recursively diff directories (or batch JSON vs directory)
-      --arch <x86-64|aarch64>                          Select one architecture slice when diffing Universal/Fat binaries
+      --arch <x86-64|aarch64|riscv64>                  Select one architecture slice when diffing Universal/Fat binaries
       --exclude <GLOB>                                 Exclude matching directory entries (repeatable; *, ?, **)
       --ignore <FEAT,...>                              Exclude expected added ISA features from regression failure (repeatable)
       --by-symbol                                      Attribute newly added and removed ISA features to symbols
@@ -247,7 +253,7 @@ USAGE:
 
 OPTIONS:
   -n, --iterations <N>                     Number of decode passes to time (default: 50)
-      --arch <x86-64|aarch64>              Select one architecture slice in Universal/Fat binaries
+      --arch <x86-64|aarch64|riscv64>      Select one architecture slice in Universal/Fat binaries
   -f, --format <text|json>                 Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -s, --section <NAME>                     Benchmark only executable section NAME (errors if unmatched)
@@ -272,7 +278,7 @@ USAGE:
   isa-audit explain --list [OPTIONS]
 
 OPTIONS:
-  -l, --list                               List all documented x86-64 and AArch64 features and profiles
+  -l, --list                               List all documented x86-64, AArch64, and RISC-V 64 features and profiles
   -f, --format <text|json>                 Output format (default: text)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
@@ -479,7 +485,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             "--section" | "-s" => {
                 cli_section = Some(take_value(rest, &mut i, "--section", inline)?);
             }
-            "--target" | "-t" => {
+            "--target" | "-t" | "--profile" => {
                 let v = take_value(rest, &mut i, "--target", inline)?;
                 let profile = TargetProfile::from_str(&v)?;
                 if let Some(prev_arch) = cli_target_arch {
@@ -1775,6 +1781,18 @@ mod tests {
         ]))
         .is_err());
         assert!(parse_args(&sv(&["check", "--target=x86-64-v3", "--arch=arm64", "a"])).is_err());
+        assert!(parse_args(&sv(&["check", "--target=rva22u64", "--arch=x86-64", "a"])).is_err());
+        assert!(matches!(
+            parse_args(&sv(&["check", "--profile=rva23u64", "--arch=rv64", "a"])).unwrap(),
+            Command::Check(AuditArgs {
+                opts: AuditOptions {
+                    expected_arch: Some(TargetArch::RiscV64),
+                    arch_filter: Some(TargetArch::RiscV64),
+                    ..
+                },
+                ..
+            })
+        ));
 
         let bench = parse_args(&sv(&[
             "bench",

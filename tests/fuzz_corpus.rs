@@ -5,6 +5,7 @@ use isa_audit::archive::{Archive, ThinArchive, ARCHIVE_MAGIC, THIN_ARCHIVE_MAGIC
 use isa_audit::config::PolicyConfig;
 use isa_audit::decoder::decode_one;
 use isa_audit::decoder_aarch64::decode_one_aarch64;
+use isa_audit::decoder_riscv64::decode_one_riscv64;
 use isa_audit::elf::ElfBinary;
 use isa_audit::isa::{IsaFeature, TargetArch};
 use isa_audit::macho::{
@@ -1173,5 +1174,156 @@ fn fuzz_pe32plus_parser_2400_mutated_inputs() {
     assert!(
         pe_ok > 0 && pe_err > 0,
         "PE32+ fuzz must hit both Ok and Err (ok={pe_ok}, err={pe_err})"
+    );
+}
+
+#[test]
+fn fuzz_riscv64_decoder_60k_random_structured_and_tails() {
+    let mut rng = Xorshift64::new(0x5256_3634_F00D_0007);
+
+    // Empty and 1-byte tails always return invalid=true without panicking
+    let eof = decode_one_riscv64(&[]);
+    assert_eq!(eof.len, 0);
+    assert!(eof.invalid);
+    assert_eq!(eof.feature, IsaFeature::RiscvBase);
+
+    for b in 0..=255u8 {
+        let d = decode_one_riscv64(&[b]);
+        assert_eq!(d.len, 1);
+        assert!(d.invalid);
+        assert_eq!(d.feature, IsaFeature::RiscvBase);
+    }
+
+    // 12 RISC-V extension major opcodes + 48/64/80-bit markers
+    const RV32_EXT_OPS: &[u8] = &[
+        0x07, 0x13, 0x1B, 0x27, 0x33, 0x3B, 0x43, 0x47, 0x4B, 0x4F, 0x53, 0x57,
+    ];
+    // Representative 32-bit extension templates for mutation
+    const RV32_SEEDS: &[u32] = &[
+        0x2031_20B3, // Zba sh1add
+        0x0831_00BB, // Zba add.uw
+        0x4031_70B3, // Zbb andn
+        0x6B81_5093, // Zbb rev8
+        0x0A31_10B3, // Zbc clmul
+        0x2851_1093, // Zbs bseti
+        0x0001_1087, // Zfh flh
+        0x0431_70D3, // Zfh fadd.h
+        0x4021_00D3, // Zfh fcvt.s.h
+        0x0D01_70D7, // V vsetvli
+        0x0201_6087, // V vle32.v
+        0x3A31_00B3, // Zknd aes64ds
+        0x3231_00B3, // Zkne aes64es
+        0x1001_1093, // Zknh sha256sum0
+        0x0E31_50B3, // Zicond czero.eqz
+    ];
+    // Representative 16-bit Zcb templates
+    const RV16_SEEDS: &[u16] = &[0x8080, 0x8480, 0x84C0, 0x8880, 0x8C80, 0x9C45, 0x9C61];
+
+    let mut seen_extensions = BTreeSet::new();
+    let mut buf = [0u8; 10];
+
+    // 60,000 slices across 4 strata:
+    //   0..20_000: pure uniform random bytes (len 1..=10)
+    //   20_000..35_000: biased toward the 12 RV32 extension opcodes
+    //   35_000..50_000: mutated known 32-bit extension seeds
+    //   50_000..60_000: 16-bit compressed / Zcb + 48/64/80-bit boundary encodings
+    for case in 0..60_000usize {
+        let len = 1 + rng.next_usize(10);
+        let slice = &mut buf[..len];
+        rng.fill_bytes(slice);
+
+        if (20_000..35_000).contains(&case) {
+            let op = RV32_EXT_OPS[rng.next_usize(RV32_EXT_OPS.len())];
+            slice[0] = (slice[0] & 0x80) | op;
+        } else if (35_000..50_000).contains(&case) && len >= 4 {
+            let base = RV32_SEEDS[rng.next_usize(RV32_SEEDS.len())];
+            let mutated = match rng.next_u8() % 3 {
+                0 => base ^ (rng.next_u32() & 0x000F_F800),
+                1 => base ^ (1u32 << (rng.next_u8() % 32)),
+                _ => base,
+            };
+            slice[0..4].copy_from_slice(&mutated.to_le_bytes());
+        } else if case >= 50_000 && len >= 2 {
+            match case % 5 {
+                0 | 1 => {
+                    let seed = RV16_SEEDS[rng.next_usize(RV16_SEEDS.len())];
+                    let hw = seed ^ (rng.next_u32() as u16 & 0x039C);
+                    slice[0..2].copy_from_slice(&hw.to_le_bytes());
+                }
+                2 => slice[0] = (slice[0] & 0xC0) | 0x1F, // 48-bit
+                3 => slice[0] = (slice[0] & 0x80) | 0x3F, // 64-bit
+                _ => slice[0] |= 0x7F,                    // >=80-bit reserved
+            }
+        }
+
+        let decoded = decode_one_riscv64(slice);
+        assert!(
+            decoded.len >= 1 && (decoded.len as usize) <= slice.len(),
+            "riscv64 case {case}: invalid len {} for slice len {}",
+            decoded.len,
+            slice.len()
+        );
+        assert!(
+            decoded.len <= 8,
+            "riscv64 case {case}: len {} exceeded 8 bytes",
+            decoded.len
+        );
+        assert_eq!(
+            decoded.feature.arch(),
+            TargetArch::RiscV64,
+            "riscv64 case {case}: decoded non-RISC-V feature {:?}",
+            decoded.feature
+        );
+        if !decoded.feature.is_baseline() {
+            seen_extensions.insert(decoded.feature);
+        }
+    }
+
+    assert_eq!(
+        seen_extensions.len(),
+        11,
+        "expected structured RISC-V 64 fuzz corpus to hit all 11 non-baseline extensions, hit {:?}",
+        seen_extensions
+    );
+}
+
+#[test]
+fn fuzz_riscv64_elf64_parser_2400_mutated_inputs() {
+    let mut rng = Xorshift64::new(0x454C_4652_5636_3400);
+    // Mixed 16-bit Zcb + 32-bit Zba/Zbb/V/Zicond/Zfh/Zknd/Zkne/Zknh stream
+    let rv_code: &[u8] = &[
+        0x11, 0x04, // c.addi
+        0xb3, 0x40, 0x31, 0x20, // sh2add (Zba)
+        0x93, 0x50, 0x81, 0x6b, // rev8 (Zbb)
+        0xd7, 0x70, 0x01, 0x0d, // vsetvli (V)
+        0xb3, 0x50, 0x31, 0x0e, // czero.eqz (Zicond)
+        0x45, 0x9c, // c.mul (Zcb)
+        0x82, 0x80, // ret
+    ];
+    let rv_seed = build_seed_elf64(243, rv_code);
+
+    let opts = AuditOptions {
+        by_symbol: true,
+        ..AuditOptions::default()
+    };
+
+    let mut elf_ok = 0usize;
+    let mut elf_err = 0usize;
+    for case in 0..2_400usize {
+        let mutated = if case == 0 {
+            rv_seed.clone()
+        } else {
+            mutate_bytes(&rv_seed, &mut rng)
+        };
+        match ElfBinary::parse(&mutated) {
+            Ok(_) => elf_ok += 1,
+            Err(_) => elf_err += 1,
+        }
+        let _ = audit_input_multi("fuzz_rv64.elf", &mutated, &opts);
+    }
+
+    assert!(
+        elf_ok > 0 && elf_err > 0,
+        "RISC-V 64 ELF fuzz must hit both Ok and Err (ok={elf_ok}, err={elf_err})"
     );
 }

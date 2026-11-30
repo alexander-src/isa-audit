@@ -78,7 +78,7 @@ pub struct DirDiffEntry {
     pub diff: DiffReport,
 }
 
-/// Result of comparing two directories of x86-64/AArch64 ELF64 binaries and `.a` archives.
+/// Result of comparing two directories of x86-64/AArch64/RISC-V 64 binaries and `.a` archives.
 #[derive(Debug, Clone)]
 pub struct DirDiffReport {
     pub before_dir: String,
@@ -618,7 +618,7 @@ pub fn diff_report_slices(
     })
 }
 
-/// Discovers and diffs matching x86-64/AArch64 ELF64, 64-bit Mach-O, Universal/Fat binaries,
+/// Discovers and diffs matching x86-64/AArch64/RISC-V 64 ELF64, 64-bit Mach-O, Universal/Fat binaries,
 /// and `.a` archives across two directories.
 pub fn diff_directories(
     before_dir: &Path,
