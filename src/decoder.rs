@@ -472,6 +472,11 @@ fn classify_vex(
                 return (IsaFeature::AvxVnni, name);
             }
 
+            // GFNI: VEX.66.0F38.W0 CF (vgf2p8mulb, 128-bit and 256-bit)
+            if pp == 1 && !w && opcode == 0xCF {
+                return (IsaFeature::Gfni, "vgf2p8mulb");
+            }
+
             // AVX2-specific VEX.66.0F38 instructions (both 128-bit and 256-bit)
             if pp == 1 {
                 match opcode {
@@ -532,6 +537,13 @@ fn classify_vex(
                 } else {
                     (IsaFeature::Pclmulqdq, "vpclmulqdq-128")
                 };
+            }
+            if pp == 1 && w {
+                match opcode {
+                    0xCE => return (IsaFeature::Gfni, "vgf2p8affineqb"),
+                    0xCF => return (IsaFeature::Gfni, "vgf2p8affineinvqb"),
+                    _ => {}
+                }
             }
             if pp == 1 {
                 match opcode {
@@ -602,24 +614,7 @@ fn is_evex_scalar_avx512f(map: u8, w: bool, pp: u8, ll: u8, opcode: u8) -> bool 
                         | 0xBF
                 )
         }
-        3 => {
-            (pp == 1 && matches!(opcode, 0x0A | 0x0B | 0x27 | 0x55))
-                || (ll == 0 && pp == 2 && opcode == 0xC2)
-        }
-        5 => {
-            (pp == 2
-                && matches!(
-                    opcode,
-                    0x10 | 0x11
-                        | 0x2A
-                        | 0x51
-                        | 0x58..=0x5A
-                        | 0x5C..=0x5F
-                        | 0x7B
-                        | 0xC2
-                ))
-                || (pp == 3 && opcode == 0x5A)
-        }
+        3 => pp == 1 && matches!(opcode, 0x0A | 0x0B | 0x27 | 0x55),
         _ => false,
     }
 }
@@ -722,11 +717,84 @@ fn classify_evex(p0: u8, p1: u8, p2: u8, opcode: u8, modrm: u8) -> (IsaFeature, 
     let mod_bits = modrm >> 6;
     let reg_field = (modrm >> 3) & 0x07;
 
+    // AVX-512FP16: all EVEX map 5 and map 6 encodings, plus map 3 FP16 compare/class/round ops.
+    if map == 5 || map == 6 {
+        return (IsaFeature::Avx512Fp16, "avx512fp16");
+    }
+    if map == 3
+        && !w
+        && ((pp == 0
+            && matches!(
+                opcode,
+                0x08 | 0x0A | 0x26 | 0x27 | 0x56 | 0x57 | 0x66 | 0x67 | 0xC2
+            ))
+            || (pp == 2 && opcode == 0xC2))
+    {
+        return (IsaFeature::Avx512Fp16, "avx512fp16");
+    }
+
     if map == 2 && pp == 1 && matches!(opcode, 0xDC..=0xDF) {
         return (IsaFeature::Vaes, "vaes-evex");
     }
     if map == 3 && pp == 1 && opcode == 0x44 {
         return (IsaFeature::Vpclmulqdq, "vpclmulqdq-evex");
+    }
+
+    // GFNI (EVEX): vgf2p8mulb (map 2), vgf2p8affineqb / vgf2p8affineinvqb (map 3)
+    if map == 2 && pp == 1 && !w && opcode == 0xCF {
+        return (IsaFeature::Gfni, "vgf2p8mulb");
+    }
+    if map == 3 && pp == 1 && w {
+        match opcode {
+            0xCE => return (IsaFeature::Gfni, "vgf2p8affineqb"),
+            0xCF => return (IsaFeature::Gfni, "vgf2p8affineinvqb"),
+            _ => {}
+        }
+    }
+
+    // Post-v4 AVX-512 extensions on EVEX map 2 (checked before Avx512Vl/Avx512F fallback)
+    if map == 2 {
+        if !w {
+            match (pp, opcode) {
+                (1, 0x50) => return (IsaFeature::Avx512Vnni, "vpdpbusd"),
+                (1, 0x51) => return (IsaFeature::Avx512Vnni, "vpdpbusds"),
+                (1, 0x52) => return (IsaFeature::Avx512Vnni, "vpdpwssd"),
+                (1, 0x53) => return (IsaFeature::Avx512Vnni, "vpdpwssds"),
+                (2, 0x52) => return (IsaFeature::Avx512Bf16, "vdpbf16ps"),
+                (2, 0x72) => return (IsaFeature::Avx512Bf16, "vcvtneps2bf16"),
+                (3, 0x72) => return (IsaFeature::Avx512Bf16, "vcvtne2ps2bf16"),
+                (1, 0x75) => return (IsaFeature::Avx512Vbmi, "vpermi2b"),
+                (1, 0x7D) => return (IsaFeature::Avx512Vbmi, "vpermt2b"),
+                (1, 0x8D) => return (IsaFeature::Avx512Vbmi, "vpermb"),
+                (1, 0x8F) => return (IsaFeature::Avx512Bitalg, "vpshufbitqmb"),
+                _ => {}
+            }
+        } else if pp == 1 {
+            match opcode {
+                0x83 => return (IsaFeature::Avx512Vbmi, "vpmultishiftqb"),
+                0xB4 => return (IsaFeature::Avx512Ifma, "vpmadd52luq"),
+                0xB5 => return (IsaFeature::Avx512Ifma, "vpmadd52huq"),
+                _ => {}
+            }
+        }
+
+        if pp == 1 {
+            match opcode {
+                0x54 => {
+                    return (
+                        IsaFeature::Avx512Bitalg,
+                        if w { "vpopcntw" } else { "vpopcntb" },
+                    );
+                }
+                0x55 => {
+                    return (
+                        IsaFeature::Avx512Vpopcntdq,
+                        if w { "vpopcntq" } else { "vpopcntd" },
+                    );
+                }
+                _ => {}
+            }
+        }
     }
 
     if map == 3 && pp == 1 && matches!(opcode, 0x51 | 0x57 | 0x67) {
@@ -909,6 +977,7 @@ fn decode_0f38(bytes: &[u8], pos: usize, pref: LegacyPrefixes) -> DecodedInsn {
         0xCB if !pref.has_66 && pref.last_rep == 0 => (IsaFeature::Sha, "sha256rnds2"),
         0xCC if !pref.has_66 && pref.last_rep == 0 => (IsaFeature::Sha, "sha256msg1"),
         0xCD if !pref.has_66 && pref.last_rep == 0 => (IsaFeature::Sha, "sha256msg2"),
+        0xCF if pref.has_66 && !pref.has_f2 && !pref.has_f3 => (IsaFeature::Gfni, "gf2p8mulb"),
         _ => (IsaFeature::Baseline, "x86-0f38"),
     };
 
@@ -931,6 +1000,10 @@ fn decode_0f3a(bytes: &[u8], pos: usize, pref: LegacyPrefixes) -> DecodedInsn {
         0x44 if pref.has_66 => (IsaFeature::Pclmulqdq, "pclmulqdq"),
         0x60..=0x63 if pref.has_66 => (IsaFeature::Sse42, "pcmpstr"),
         0xCC if !pref.has_66 && pref.last_rep == 0 => (IsaFeature::Sha, "sha1rnds4"),
+        0xCE if pref.has_66 && !pref.has_f2 && !pref.has_f3 => (IsaFeature::Gfni, "gf2p8affineqb"),
+        0xCF if pref.has_66 && !pref.has_f2 && !pref.has_f3 => {
+            (IsaFeature::Gfni, "gf2p8affineinvqb")
+        }
         0xDF if pref.has_66 => (IsaFeature::Aes, "aeskeygenassist"),
         _ => (IsaFeature::Baseline, "x86-0f3a"),
     };

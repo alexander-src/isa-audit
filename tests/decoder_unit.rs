@@ -597,21 +597,21 @@ fn decodes_evex_scalar_fp_bw_and_map5_imm8() {
             &[0x62, 0xf1, 0xfe, 0x48, 0x6f, 0x0e],
             IsaFeature::Avx512F,
         ),
-        // FP16 compare (map 3 0xC2) and EVEX map 5 0xC2 both consume imm8
+        // FP16 compare (map 3 0xC2) and EVEX map 5 0xC2 both consume imm8 and classify as Avx512Fp16
         (
             "vcmpph zmm (map3)",
             &[0x62, 0xf3, 0x74, 0x48, 0xc2, 0xca, 0x00],
-            IsaFeature::Avx512F,
+            IsaFeature::Avx512Fp16,
         ),
         (
             "vcmpsh xmm (map3)",
             &[0x62, 0xf3, 0x76, 0x08, 0xc2, 0xca, 0x00],
-            IsaFeature::Avx512F,
+            IsaFeature::Avx512Fp16,
         ),
         (
             "evex map5 0xC2",
             &[0x62, 0xf5, 0x74, 0x48, 0xc2, 0xca, 0x00],
-            IsaFeature::Avx512F,
+            IsaFeature::Avx512Fp16,
         ),
     ];
 
@@ -889,6 +889,459 @@ fn decodes_rdrand_rdseed_rdpid_and_avx_vnni() {
         assert!(
             v4_forbidden.contains(&feat),
             "{feat} should be outside x86-64-v4"
+        );
+    }
+}
+
+#[test]
+fn decodes_gfni_and_post_v4_avx512_extensions() {
+    let cases: &[(&str, &[u8], IsaFeature, &str)] = &[
+        // GFNI: legacy SSE encodings
+        (
+            "gf2p8mulb xmm",
+            &[0x66, 0x0f, 0x38, 0xcf, 0xc1],
+            IsaFeature::Gfni,
+            "gf2p8mulb",
+        ),
+        (
+            "gf2p8affineqb xmm",
+            &[0x66, 0x0f, 0x3a, 0xce, 0xc1, 0x01],
+            IsaFeature::Gfni,
+            "gf2p8affineqb",
+        ),
+        (
+            "gf2p8affineinvqb xmm",
+            &[0x66, 0x0f, 0x3a, 0xcf, 0xc1, 0x01],
+            IsaFeature::Gfni,
+            "gf2p8affineinvqb",
+        ),
+        // GFNI negative control: missing 66 prefix must not classify as GFNI
+        (
+            "no-66 0f 38 cf",
+            &[0x0f, 0x38, 0xcf, 0xc1],
+            IsaFeature::Baseline,
+            "x86-0f38",
+        ),
+        // GFNI: VEX 128-bit and 256-bit
+        (
+            "vgf2p8mulb xmm (VEX)",
+            &[0xc4, 0xe2, 0x71, 0xcf, 0xc2],
+            IsaFeature::Gfni,
+            "vgf2p8mulb",
+        ),
+        (
+            "vgf2p8mulb ymm (VEX)",
+            &[0xc4, 0xe2, 0x75, 0xcf, 0xc2],
+            IsaFeature::Gfni,
+            "vgf2p8mulb",
+        ),
+        (
+            "vgf2p8affineqb xmm (VEX)",
+            &[0xc4, 0xe3, 0xf1, 0xce, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineqb",
+        ),
+        (
+            "vgf2p8affineqb ymm (VEX)",
+            &[0xc4, 0xe3, 0xf5, 0xce, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineqb",
+        ),
+        (
+            "vgf2p8affineinvqb xmm (VEX)",
+            &[0xc4, 0xe3, 0xf1, 0xcf, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineinvqb",
+        ),
+        (
+            "vgf2p8affineinvqb ymm (VEX)",
+            &[0xc4, 0xe3, 0xf5, 0xcf, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineinvqb",
+        ),
+        // GFNI: EVEX 128-bit and 512-bit
+        (
+            "vgf2p8mulb xmm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x08, 0xcf, 0xc2],
+            IsaFeature::Gfni,
+            "vgf2p8mulb",
+        ),
+        (
+            "vgf2p8mulb zmm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x48, 0xcf, 0xc2],
+            IsaFeature::Gfni,
+            "vgf2p8mulb",
+        ),
+        (
+            "vgf2p8affineqb xmm (EVEX)",
+            &[0x62, 0xf3, 0xf5, 0x08, 0xce, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineqb",
+        ),
+        (
+            "vgf2p8affineqb zmm (EVEX)",
+            &[0x62, 0xf3, 0xf5, 0x48, 0xce, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineqb",
+        ),
+        (
+            "vgf2p8affineinvqb xmm (EVEX)",
+            &[0x62, 0xf3, 0xf5, 0x08, 0xcf, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineinvqb",
+        ),
+        (
+            "vgf2p8affineinvqb zmm (EVEX)",
+            &[0x62, 0xf3, 0xf5, 0x48, 0xcf, 0xc2, 0x01],
+            IsaFeature::Gfni,
+            "vgf2p8affineinvqb",
+        ),
+        // AVX-512VNNI: 128-bit, 256-bit, and 512-bit EVEX
+        (
+            "vpdpbusd xmm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x08, 0x50, 0xc2],
+            IsaFeature::Avx512Vnni,
+            "vpdpbusd",
+        ),
+        (
+            "vpdpbusd ymm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x28, 0x50, 0xc2],
+            IsaFeature::Avx512Vnni,
+            "vpdpbusd",
+        ),
+        (
+            "vpdpbusd zmm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x48, 0x50, 0xc2],
+            IsaFeature::Avx512Vnni,
+            "vpdpbusd",
+        ),
+        (
+            "vpdpbusds zmm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x48, 0x51, 0xc2],
+            IsaFeature::Avx512Vnni,
+            "vpdpbusds",
+        ),
+        (
+            "vpdpwssd zmm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x48, 0x52, 0xc2],
+            IsaFeature::Avx512Vnni,
+            "vpdpwssd",
+        ),
+        (
+            "vpdpwssds zmm (EVEX)",
+            &[0x62, 0xf2, 0x75, 0x48, 0x53, 0xc2],
+            IsaFeature::Avx512Vnni,
+            "vpdpwssds",
+        ),
+        // AVX-512VBMI: byte permutes (W=0) and vpmultishiftqb (W=1)
+        (
+            "vpermb xmm",
+            &[0x62, 0xf2, 0x75, 0x08, 0x8d, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpermb",
+        ),
+        (
+            "vpermb zmm",
+            &[0x62, 0xf2, 0x75, 0x48, 0x8d, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpermb",
+        ),
+        (
+            "vpermi2b xmm",
+            &[0x62, 0xf2, 0x75, 0x08, 0x75, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpermi2b",
+        ),
+        (
+            "vpermi2b zmm",
+            &[0x62, 0xf2, 0x75, 0x48, 0x75, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpermi2b",
+        ),
+        (
+            "vpermt2b xmm",
+            &[0x62, 0xf2, 0x75, 0x08, 0x7d, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpermt2b",
+        ),
+        (
+            "vpermt2b zmm",
+            &[0x62, 0xf2, 0x75, 0x48, 0x7d, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpermt2b",
+        ),
+        (
+            "vpmultishiftqb xmm",
+            &[0x62, 0xf2, 0xf5, 0x08, 0x83, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpmultishiftqb",
+        ),
+        (
+            "vpmultishiftqb zmm",
+            &[0x62, 0xf2, 0xf5, 0x48, 0x83, 0xc2],
+            IsaFeature::Avx512Vbmi,
+            "vpmultishiftqb",
+        ),
+        // Contrast: W=1 word permutes remain AVX-512BW (not VBMI)
+        (
+            "vpermw zmm (BW contrast)",
+            &[0x62, 0xf2, 0xf5, 0x48, 0x8d, 0xc2],
+            IsaFeature::Avx512Bw,
+            "avx512bw",
+        ),
+        (
+            "vpermi2w zmm (BW contrast)",
+            &[0x62, 0xf2, 0xf5, 0x48, 0x75, 0xc2],
+            IsaFeature::Avx512Bw,
+            "avx512bw",
+        ),
+        (
+            "vpermt2w zmm (BW contrast)",
+            &[0x62, 0xf2, 0xf5, 0x48, 0x7d, 0xc2],
+            IsaFeature::Avx512Bw,
+            "avx512bw",
+        ),
+        // AVX-512BITALG
+        (
+            "vpopcntb xmm",
+            &[0x62, 0xf2, 0x7d, 0x08, 0x54, 0xc1],
+            IsaFeature::Avx512Bitalg,
+            "vpopcntb",
+        ),
+        (
+            "vpopcntb zmm",
+            &[0x62, 0xf2, 0x7d, 0x48, 0x54, 0xc1],
+            IsaFeature::Avx512Bitalg,
+            "vpopcntb",
+        ),
+        (
+            "vpopcntw xmm",
+            &[0x62, 0xf2, 0xfd, 0x08, 0x54, 0xc1],
+            IsaFeature::Avx512Bitalg,
+            "vpopcntw",
+        ),
+        (
+            "vpopcntw zmm",
+            &[0x62, 0xf2, 0xfd, 0x48, 0x54, 0xc1],
+            IsaFeature::Avx512Bitalg,
+            "vpopcntw",
+        ),
+        (
+            "vpshufbitqmb xmm",
+            &[0x62, 0xf2, 0x75, 0x08, 0x8f, 0xca],
+            IsaFeature::Avx512Bitalg,
+            "vpshufbitqmb",
+        ),
+        (
+            "vpshufbitqmb zmm",
+            &[0x62, 0xf2, 0x75, 0x48, 0x8f, 0xca],
+            IsaFeature::Avx512Bitalg,
+            "vpshufbitqmb",
+        ),
+        // AVX-512VPOPCNTDQ
+        (
+            "vpopcntd xmm",
+            &[0x62, 0xf2, 0x7d, 0x08, 0x55, 0xc1],
+            IsaFeature::Avx512Vpopcntdq,
+            "vpopcntd",
+        ),
+        (
+            "vpopcntd zmm",
+            &[0x62, 0xf2, 0x7d, 0x48, 0x55, 0xc1],
+            IsaFeature::Avx512Vpopcntdq,
+            "vpopcntd",
+        ),
+        (
+            "vpopcntq xmm",
+            &[0x62, 0xf2, 0xfd, 0x08, 0x55, 0xc1],
+            IsaFeature::Avx512Vpopcntdq,
+            "vpopcntq",
+        ),
+        (
+            "vpopcntq zmm",
+            &[0x62, 0xf2, 0xfd, 0x48, 0x55, 0xc1],
+            IsaFeature::Avx512Vpopcntdq,
+            "vpopcntq",
+        ),
+        // AVX-512IFMA
+        (
+            "vpmadd52luq xmm",
+            &[0x62, 0xf2, 0xf5, 0x08, 0xb4, 0xc2],
+            IsaFeature::Avx512Ifma,
+            "vpmadd52luq",
+        ),
+        (
+            "vpmadd52luq zmm",
+            &[0x62, 0xf2, 0xf5, 0x48, 0xb4, 0xc2],
+            IsaFeature::Avx512Ifma,
+            "vpmadd52luq",
+        ),
+        (
+            "vpmadd52huq xmm",
+            &[0x62, 0xf2, 0xf5, 0x08, 0xb5, 0xc2],
+            IsaFeature::Avx512Ifma,
+            "vpmadd52huq",
+        ),
+        (
+            "vpmadd52huq zmm",
+            &[0x62, 0xf2, 0xf5, 0x48, 0xb5, 0xc2],
+            IsaFeature::Avx512Ifma,
+            "vpmadd52huq",
+        ),
+        // AVX-512BF16
+        (
+            "vdpbf16ps xmm",
+            &[0x62, 0xf2, 0x76, 0x08, 0x52, 0xc2],
+            IsaFeature::Avx512Bf16,
+            "vdpbf16ps",
+        ),
+        (
+            "vdpbf16ps zmm",
+            &[0x62, 0xf2, 0x76, 0x48, 0x52, 0xc2],
+            IsaFeature::Avx512Bf16,
+            "vdpbf16ps",
+        ),
+        (
+            "vcvtneps2bf16 xmm",
+            &[0x62, 0xf2, 0x7e, 0x08, 0x72, 0xc1],
+            IsaFeature::Avx512Bf16,
+            "vcvtneps2bf16",
+        ),
+        (
+            "vcvtneps2bf16 ymm",
+            &[0x62, 0xf2, 0x7e, 0x28, 0x72, 0xc1],
+            IsaFeature::Avx512Bf16,
+            "vcvtneps2bf16",
+        ),
+        (
+            "vcvtneps2bf16 zmm",
+            &[0x62, 0xf2, 0x7e, 0x48, 0x72, 0xc1],
+            IsaFeature::Avx512Bf16,
+            "vcvtneps2bf16",
+        ),
+        (
+            "vcvtne2ps2bf16 xmm",
+            &[0x62, 0xf2, 0x77, 0x08, 0x72, 0xc2],
+            IsaFeature::Avx512Bf16,
+            "vcvtne2ps2bf16",
+        ),
+        (
+            "vcvtne2ps2bf16 zmm",
+            &[0x62, 0xf2, 0x77, 0x48, 0x72, 0xc2],
+            IsaFeature::Avx512Bf16,
+            "vcvtne2ps2bf16",
+        ),
+        // AVX-512FP16: EVEX map 5, map 6, and map 3 FP16 encodings
+        (
+            "vaddph xmm (map5)",
+            &[0x62, 0xf5, 0x74, 0x08, 0x58, 0xc2],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vaddph zmm (map5)",
+            &[0x62, 0xf5, 0x74, 0x48, 0x58, 0xc2],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vaddsh xmm (map5)",
+            &[0x62, 0xf5, 0x76, 0x08, 0x58, 0xc2],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vmovsh mem (map5)",
+            &[0x62, 0xf5, 0x7e, 0x08, 0x11, 0x0f],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vmovw gpr (map5)",
+            &[0x62, 0xf5, 0x7d, 0x08, 0x6e, 0xc0],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vcvtps2phx zmm (map5)",
+            &[0x62, 0xf5, 0x7d, 0x48, 0x1d, 0xc1],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfmadd213ph zmm (map6)",
+            &[0x62, 0xf6, 0x75, 0x48, 0xa8, 0xc2],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfmadd213sh xmm (map6)",
+            &[0x62, 0xf6, 0x75, 0x08, 0xa9, 0xc2],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfmulcph zmm (map6)",
+            &[0x62, 0xf6, 0x76, 0x48, 0xd6, 0xc2],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfcmulcph zmm (map6)",
+            &[0x62, 0xf6, 0x77, 0x48, 0xd6, 0xc2],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vcvtph2psx zmm (map6)",
+            &[0x62, 0xf6, 0x7d, 0x48, 0x13, 0xc1],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfpclassph zmm (map3)",
+            &[0x62, 0xf3, 0x7c, 0x48, 0x66, 0xc9, 0x01],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vfpclasssh xmm (map3)",
+            &[0x62, 0xf3, 0x7c, 0x08, 0x67, 0xc9, 0x01],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vgetmantph zmm (map3)",
+            &[0x62, 0xf3, 0x7c, 0x48, 0x26, 0xc1, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vrndscaleph zmm (map3)",
+            &[0x62, 0xf3, 0x7c, 0x48, 0x08, 0xc1, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+        (
+            "vreduceph zmm (map3)",
+            &[0x62, 0xf3, 0x7c, 0x48, 0x56, 0xc1, 0x00],
+            IsaFeature::Avx512Fp16,
+            "avx512fp16",
+        ),
+    ];
+
+    for (name, raw, expected_feature, expected_mnemonic) in cases {
+        let mut buf = raw.to_vec();
+        buf.push(0xc3);
+        let d = decode_one(&buf);
+        assert!(!d.invalid, "{name} decoded as invalid");
+        assert_eq!(d.len as usize, raw.len(), "{name} wrong length");
+        assert_eq!(d.feature, *expected_feature, "{name} wrong feature");
+        assert_eq!(d.mnemonic, *expected_mnemonic, "{name} wrong mnemonic");
+        let next = decode_one(&buf[d.len as usize..]);
+        assert!(
+            !next.invalid && next.len == 1,
+            "{name} misaligned next insn"
         );
     }
 }

@@ -232,7 +232,10 @@ fn profile_rank(profile: &str) -> u8 {
         "avx-no-fma" => 2,
         "x86-64-v3" => 3,
         "x86-64-v4" => 4,
-        _ => 5,
+        "icelake" => 5,
+        "zen4" => 6,
+        "sapphirerapids" => 7,
+        _ => 8,
     }
 }
 
