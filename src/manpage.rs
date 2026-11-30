@@ -95,7 +95,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B bench");
     let _ = writeln!(
         out,
-        "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] \\fIBINARY\\fR|\\fIARCHIVE.a\\fR"
+        "[\\fIOPTIONS\\fR] [\\fB\\-\\-\\fR] [\\fIBINARY\\fR|\\fIARCHIVE.a\\fR]"
     );
     let _ = writeln!(out, ".br");
     let _ = writeln!(out, ".B isa\\-audit");
@@ -184,7 +184,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B bench");
     let _ = writeln!(
         out,
-        "Benchmark single\\-threaded decoding throughput (MiB/s and million instructions per second) over an ELF64 binary or \\&.a archive."
+        "Benchmark decoding throughput (MiB/s, million instructions per second, and ns/insn) over an ELF64/Mach\\-O/PE32+ binary or \\&.a archive, or run deterministic synthetic multi\\-architecture benchmarks with \\fB\\-\\-arch x86\\-64|aarch64|riscv64|all\\fR when no path is given."
     );
 
     let _ = writeln!(out, ".TP");
@@ -266,10 +266,10 @@ pub fn render_manpage() -> String {
     );
 
     let _ = writeln!(out, ".TP");
-    let _ = writeln!(out, ".BI \\-\\-arch \" x86\\-64|aarch64|riscv64\"");
+    let _ = writeln!(out, ".BI \\-\\-arch \" x86\\-64|aarch64|riscv64[|all]\"");
     let _ = writeln!(
         out,
-        "Select a single architecture slice when auditing, diffing, or benchmarking a Mach\\-O Universal/Fat binary, or assert the architecture of a single\\-arch binary (aliases: \\fBx86_64\\fR, \\fBamd64\\fR, \\fBarm64\\fR, \\fBrv64\\fR, \\fBriscv\\fR)."
+        "Select a single architecture slice when auditing, diffing, or benchmarking a Mach\\-O Universal/Fat binary, assert the architecture of a single\\-arch binary, or benchmark deterministic synthetic code streams in \\fBbench\\fR (\\fBall\\fR runs all 3 decoders in \\fBbench\\fR; aliases: \\fBx86_64\\fR, \\fBamd64\\fR, \\fBarm64\\fR, \\fBrv64\\fR, \\fBriscv\\fR)."
     );
 
     let _ = writeln!(out, ".TP");
@@ -379,6 +379,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Group non\\-baseline ISA features by function symbol in \\fBscan\\fR and \\fBcheck\\fR (single\\-file and batch), or attribute added and removed features to ELF symbols in \\fBdiff\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-top\\-symbols \" N\"");
+    let _ = writeln!(
+        out,
+        "Keep only the top \\fIN\\fR symbols ranked descending by non\\-baseline instruction count with deterministic tie\\-breaking by symbol name (implies \\fB\\-\\-by\\-symbol\\fR; must be >= 1). Emits a \\fB... and K more symbols\\fR summary in \\fBtext\\fR, \\fBmarkdown\\fR, and \\fBhtml\\fR and \\fBtruncated_symbols\\fR metadata in \\fBjson\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -732,6 +739,32 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Audit a large library and keep only the top 10 highest\\-count non\\-baseline symbols:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit scan ./build/liblarge.so \\-\\-by\\-symbol \\-\\-top\\-symbols 10"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Benchmark all three built\\-in decoders (x86\\-64, AArch64, and RISC\\-V 64) on deterministic synthetic code streams:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit bench \\-\\-arch all \\-\\-iterations 20 \\-\\-format json"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -818,6 +851,7 @@ mod tests {
             "\\-\\-ignore\\-ifunc",
             "\\-\\-ignore",
             "\\-\\-by\\-symbol",
+            "\\-\\-top\\-symbols",
             "\\-\\-show\\-offsets",
             "\\-\\-show\\-bytes",
             "\\-\\-max\\-samples",

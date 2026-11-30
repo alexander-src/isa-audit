@@ -16,7 +16,7 @@ Grab a prebuilt binary (with bundled `isa-audit.1` manpage) from [Releases](http
 
 ```bash
 # Inspect ISA extensions in an x86-64, AArch64, or RISC-V 64 binary, .a archive, or directory tree
-isa-audit scan /path/to/binary --by-symbol
+isa-audit scan /path/to/binary --by-symbol --top-symbols 15
 isa-audit scan /path/to/binary --show-offsets --show-bytes --max-samples 5
 isa-audit scan -r ./build/ --exclude "*.debug" --format json
 
@@ -51,10 +51,11 @@ isa-audit scan -r ./dist/ --format json --out dist-baseline.json
 isa-audit diff dist-baseline.json ./dist/ -r --fail-on-regression
 
 # Emit self-contained HTML reports, JUnit XML (GitLab CI/Jenkins/Azure DevOps), SARIF, or JSON benchmarks
-isa-audit scan ./build/app --by-symbol --format html --out isa-report.html
+isa-audit scan ./build/app --by-symbol --top-symbols 20 --format html --out isa-report.html
 isa-audit check ./build/libvendor.a --target x86-64-v3 --format junit --out isa-junit.xml
 isa-audit check ./build/app --forbid fma3,avx2,avx512 --format sarif --out isa.sarif
 isa-audit bench ./build/app --iterations 50 --section .text --format json
+isa-audit bench --arch all --iterations 20 --format json
 
 # Inspect built-in profiles, look up CPU generations and compiler flags, or emit completions/manpage
 isa-audit profiles --format markdown
