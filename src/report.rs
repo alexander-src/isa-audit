@@ -21,6 +21,7 @@ pub enum ReportFormat {
     Github,
     Html,
     Junit,
+    Csv,
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {

@@ -513,6 +513,89 @@ pub fn render_matrix_json(report: &MatrixReport) -> String {
     out
 }
 
+/// Escapes a single CSV field strictly per RFC 4180.
+///
+/// Fields containing `,`, `"`, `\n`, or `\r` are enclosed in double quotes with internal
+/// double quotes doubled (`""`).
+pub fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            if ch == '"' {
+                out.push_str("\"\"");
+            } else {
+                out.push(ch);
+            }
+        }
+        out.push('"');
+        out
+    } else {
+        s.to_string()
+    }
+}
+
+/// Renders the compatibility matrix as strict RFC 4180 CSV (`path,arch,minimum_profile,...`).
+///
+/// Each profile column holds `PASS`, `FAIL:<feat>(<count>);...`, or `N/A` when a profile
+/// belongs to another architecture during a mixed-architecture sweep.
+pub fn render_matrix_csv(report: &MatrixReport) -> String {
+    let mut columns: Vec<String> = Vec::new();
+    let mut seen_cols: BTreeSet<String> = BTreeSet::new();
+    for entry in &report.entries {
+        for cell in &entry.cells {
+            if seen_cols.insert(cell.profile_id.clone()) {
+                columns.push(cell.profile_id.clone());
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(512 + report.entries.len() * 128);
+    out.push_str("path,arch,minimum_profile,instructions,suppressed_instructions");
+    for col in &columns {
+        out.push(',');
+        out.push_str(&csv_escape(col));
+    }
+    out.push('\n');
+
+    for entry in &report.entries {
+        let cell_map: BTreeMap<&str, &MatrixCell> = entry
+            .cells
+            .iter()
+            .map(|c| (c.profile_id.as_str(), c))
+            .collect();
+        let _ = write!(
+            out,
+            "{},{},{},{},{}",
+            csv_escape(&entry.path),
+            csv_escape(entry.arch.as_str()),
+            csv_escape(entry.minimum_profile_str()),
+            entry.total_instructions,
+            entry.suppressed_instructions
+        );
+        for col in &columns {
+            out.push(',');
+            match cell_map.get(col.as_str()) {
+                Some(cell) if cell.compatible => out.push_str("PASS"),
+                Some(cell) => {
+                    let blockers = cell
+                        .blocking_features
+                        .iter()
+                        .map(|(f, c)| format!("{}({c})", f.id()))
+                        .collect::<Vec<_>>()
+                        .join(";");
+                    let value = format!("FAIL:{blockers}");
+                    out.push_str(&csv_escape(&value));
+                }
+                None => out.push_str("N/A"),
+            }
+        }
+        out.push('\n');
+    }
+
+    out
+}
+
 /// Renders the compatibility matrix as GitHub-flavored Markdown.
 pub fn render_matrix_markdown(report: &MatrixReport) -> String {
     let mut out = String::new();

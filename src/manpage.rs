@@ -110,6 +110,13 @@ pub fn render_manpage() -> String {
     );
     let _ = writeln!(out, ".br");
     let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B init");
+    let _ = writeln!(
+        out,
+        "[\\fB\\-f\\fR|\\fB\\-\\-force\\fR] [\\fB\\-\\-stdout\\fR] [\\fIPATH\\fR]"
+    );
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(out, ".B completions");
     let _ = writeln!(
         out,
@@ -163,7 +170,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B matrix");
     let _ = writeln!(
         out,
-        "Decode each binary, archive, or directory tree once and evaluate compatibility against every built\\-in profile for its architecture (plus custom \\fB[profiles.<name>]\\fR definitions from \\fB\\-c\\fR, or a subset via \\fB\\-p\\fR/\\fB\\-\\-profiles\\fR). Reports minimum built\\-in profile and per\\-profile PASS/FAIL blocking features in \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, or \\fBhtml\\fR (with \\fB\\-\\-theme auto|dark|light\\fR)."
+        "Decode each binary, archive, or directory tree once and evaluate compatibility against every built\\-in profile for its architecture (plus custom \\fB[profiles.<name>]\\fR definitions from \\fB\\-c\\fR, or a subset via \\fB\\-p\\fR/\\fB\\-\\-profiles\\fR). Reports minimum built\\-in profile and per\\-profile PASS/FAIL blocking features in \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR (with \\fB\\-\\-theme auto|dark|light\\fR), or RFC 4180 \\fBcsv\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -192,6 +199,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Display a concise systems reference for any tracked x86\\-64, AArch64, or RISC\\-V 64 ISA feature, built\\-in target profile, or custom \\fB[profiles.<name>]\\fR profile (with \\fB\\-c\\fR/\\fB\\-\\-config\\fR). Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B init");
+    let _ = writeln!(
+        out,
+        "Write a commented starter \\fBisa\\-audit.toml\\fR policy file (default: \\fB\\&./isa\\-audit.toml\\fR) showcasing \\fBtarget\\fR, \\fBignore_ifunc\\fR, \\fBexclude\\fR, \\fB[profiles.<name>]\\fR, and \\fB[allow_symbols]\\fR. Refuses to overwrite existing files unless \\fB\\-f\\fR/\\fB\\-\\-force\\fR is passed, or prints to stdout with \\fB\\-\\-stdout\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -336,7 +350,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-f \", \" \\-\\-format \" \" \\fIFORMAT\\fR");
     let _ = writeln!(
         out,
-        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, and \\fBjunit\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
+        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, and \\fBjunit\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR, and \\fBcsv\\fR for \\fBmatrix\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -493,6 +507,12 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Standards\\-compliant JUnit XML (\\fB<testsuites>\\fR/\\fB<testsuite>\\fR/\\fB<testcase>\\fR) with strict XML 1.0 escaping, archive member expansion (\\fIarchive(member)\\fR), and \\fB<failure>\\fR diagnostics for GitLab CI, Jenkins, Azure DevOps, and GitHub Test Reporter."
+    );
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B csv");
+    let _ = writeln!(
+        out,
+        "Strict RFC 4180 CSV compatibility table (\\fBmatrix\\fR only) with \\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells for CI ingestion and spreadsheets."
     );
 
     // CONFIGURATION FILE
@@ -698,6 +718,20 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Generate a starter \\fBisa\\-audit.toml\\fR policy file and export a multi\\-binary compatibility matrix as RFC 4180 CSV:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(out, "isa\\-audit init");
+    let _ = writeln!(
+        out,
+        "isa\\-audit matrix \\-r ./dist/ \\-c isa\\-audit.toml \\-\\-format csv \\-\\-out matrix.csv"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -749,6 +783,7 @@ mod tests {
             ".B bench",
             ".B profiles",
             ".B explain",
+            ".B init",
             ".B completions",
             ".B man",
             ".B help",
@@ -799,6 +834,7 @@ mod tests {
             "github",
             "html",
             "junit",
+            "csv",
             "json",
             "text",
             "PE32+",

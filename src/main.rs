@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -14,7 +15,7 @@ use isa_audit::analyzer::{
 };
 use isa_audit::archive::{is_thin_archive, OwnedArchive};
 use isa_audit::completions::{render_completions, Shell};
-use isa_audit::config::{CustomProfile, PolicyConfig};
+use isa_audit::config::{render_starter_config, CustomProfile, PolicyConfig};
 use isa_audit::diff::{
     diff_batch_reports, diff_directories, diff_report_slices, diff_reports_with_options,
     diff_snapshot_and_directory, is_single_binary_fat_slices, validate_diff_arches, DiffOptions,
@@ -28,8 +29,9 @@ use isa_audit::explain::{
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
 use isa_audit::matrix::{
-    evaluate_matrix, render_matrix_html, render_matrix_json, render_matrix_markdown,
-    render_matrix_text, resolve_matrix_profiles, HtmlTheme, MatrixProfileSpec,
+    evaluate_matrix, render_matrix_csv, render_matrix_html, render_matrix_json,
+    render_matrix_markdown, render_matrix_text, resolve_matrix_profiles, HtmlTheme,
+    MatrixProfileSpec,
 };
 use isa_audit::report::{
     render_batch_github, render_batch_html, render_batch_json, render_batch_junit,
@@ -55,6 +57,7 @@ enum HelpTopic {
     Bench,
     Profiles,
     Explain,
+    Init,
     Completions,
     Man,
 }
@@ -123,6 +126,11 @@ enum Command {
         format: ReportFormat,
         out: Option<PathBuf>,
     },
+    Init {
+        path: PathBuf,
+        force: bool,
+        stdout: bool,
+    },
     Completions {
         shell: Shell,
         out: Option<PathBuf>,
@@ -153,7 +161,7 @@ USAGE:
   isa-audit matrix      <path>...          [-c FILE] [-p|--profiles P1,P2,...] [--arch x86-64|aarch64|riscv64]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
                                            [-r] [--exclude GLOB]... [--section NAME]
-                                           [--format text|json|markdown|html] [--theme auto|dark|light] [--out FILE]
+                                           [--format text|json|markdown|html|csv] [--theme auto|dark|light] [--out FILE]
   isa-audit diff        <before> <after>   [-r] [--arch x86-64|aarch64|riscv64] [--exclude GLOB]...
                                            [--ignore FEAT,...]... [--by-symbol] [-q]
                                            [--format text|json|sarif|markdown|github|html|junit] [--out FILE]
@@ -162,6 +170,7 @@ USAGE:
                                            [--format text|json] [--section NAME] [--out FILE]
   isa-audit profiles    [-c FILE] [--format text|json|markdown] [--out FILE]
   isa-audit explain     <FEAT|PROFILE>|--list [-c FILE] [--format text|json] [--out FILE]
+  isa-audit init        [PATH] [--force] [--stdout]
   isa-audit completions <bash|zsh|fish|powershell> [--out FILE]
   isa-audit man         [--out FILE]
 
@@ -273,9 +282,9 @@ OPTIONS:
       --ignore-ifunc                      Exempt STT_GNU_IFUNC symbols from blocking profile compatibility
   -r, --recursive                         Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                    Exclude matching directory entries (repeatable; *, ?, **)
-  -s, --section <NAME>                    Audit only executable section NAME (errors if unmatched)
-  -f, --format <text|json|markdown|html>  Output format (default: text)
-      --theme <auto|dark|light>           Color theme for --format html (default: auto)
+  -s, --section <NAME>                        Audit only executable section NAME (errors if unmatched)
+  -f, --format <text|json|markdown|html|csv>  Output format (default: text)
+      --theme <auto|dark|light>               Color theme for --format html (default: auto)
   -o, --out <FILE>                        Write output to FILE instead of stdout
   -h, --help                              Show this help message
 "
@@ -342,6 +351,19 @@ OPTIONS:
   -h, --help                               Show this help message
 "
         }
+        HelpTopic::Init => {
+            "\
+USAGE:
+  isa-audit init [OPTIONS] [--] [PATH]
+
+  Write a commented starter isa-audit.toml configuration file (default: ./isa-audit.toml).
+
+OPTIONS:
+  -f, --force                              Overwrite an existing file at PATH
+      --stdout                             Print starter config to stdout without writing a file
+  -h, --help                               Show this help message
+"
+        }
         HelpTopic::Completions => {
             "\
 USAGE:
@@ -374,6 +396,7 @@ fn parse_help_topic(sub: &str) -> Option<HelpTopic> {
         "bench" => Some(HelpTopic::Bench),
         "profiles" => Some(HelpTopic::Profiles),
         "explain" => Some(HelpTopic::Explain),
+        "init" => Some(HelpTopic::Init),
         "completions" => Some(HelpTopic::Completions),
         "man" => Some(HelpTopic::Man),
         _ => None,
@@ -389,8 +412,9 @@ fn parse_format(val: &str) -> Result<ReportFormat, String> {
         "github" => Ok(ReportFormat::Github),
         "html" => Ok(ReportFormat::Html),
         "junit" => Ok(ReportFormat::Junit),
+        "csv" => Ok(ReportFormat::Csv),
         other => Err(format!(
-            "unsupported --format '{other}' (expected text, json, sarif, markdown, github, html, or junit)"
+            "unsupported --format '{other}' (expected text, json, sarif, markdown, github, html, junit, or csv)"
         )),
     }
 }
@@ -465,6 +489,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         "bench" => parse_bench(&args[1..]),
         "profiles" => parse_profiles(&args[1..]),
         "explain" => parse_explain(&args[1..]),
+        "init" => parse_init(&args[1..]),
         "completions" => parse_completions(&args[1..]),
         "man" => parse_man(&args[1..]),
         other => Err(format!(
@@ -540,7 +565,13 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             }
             "--format" | "-f" => {
                 let v = take_value(rest, &mut i, "--format", inline)?;
-                format = parse_format(&v)?;
+                let parsed = parse_format(&v)?;
+                if parsed == ReportFormat::Csv {
+                    return Err(format!(
+                        "unsupported {cmd} --format 'csv' (csv output is supported by 'matrix')"
+                    ));
+                }
+                format = parsed;
             }
             "--out" | "-o" => {
                 out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
@@ -859,9 +890,10 @@ fn parse_matrix(rest: &[String]) -> Result<Command, String> {
                     ReportFormat::Json => ReportFormat::Json,
                     ReportFormat::Markdown => ReportFormat::Markdown,
                     ReportFormat::Html => ReportFormat::Html,
+                    ReportFormat::Csv => ReportFormat::Csv,
                     _ => {
                         return Err(format!(
-                            "unsupported matrix --format '{v}' (expected text, json, markdown, or html)"
+                            "unsupported matrix --format '{v}' (expected text, json, markdown, html, or csv)"
                         ));
                     }
                 };
@@ -994,7 +1026,14 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
             }
             "--format" | "-f" => {
                 let v = take_value(rest, &mut i, "--format", inline)?;
-                format = parse_format(&v)?;
+                let parsed = parse_format(&v)?;
+                if parsed == ReportFormat::Csv {
+                    return Err(
+                        "unsupported diff --format 'csv' (csv output is supported by 'matrix')"
+                            .to_string(),
+                    );
+                }
+                format = parsed;
             }
             "--out" | "-o" => {
                 out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
@@ -1248,6 +1287,61 @@ fn parse_explain(rest: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_init(rest: &[String]) -> Result<Command, String> {
+    let mut path: Option<PathBuf> = None;
+    let mut force = false;
+    let mut stdout = false;
+    let mut end_of_opts = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !end_of_opts && raw_arg == "--" {
+            end_of_opts = true;
+            i += 1;
+            continue;
+        }
+        if end_of_opts || !raw_arg.starts_with('-') {
+            if path.is_some() {
+                return Err(format!("unexpected positional argument '{raw_arg}'"));
+            }
+            path = Some(PathBuf::from(raw_arg));
+            i += 1;
+            continue;
+        }
+
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Init));
+            }
+            "-f" | "--force" => {
+                reject_inline_value(flag, inline)?;
+                force = true;
+            }
+            "--stdout" => {
+                reject_inline_value(flag, inline)?;
+                stdout = true;
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    if stdout && path.is_some() {
+        return Err("cannot combine --stdout with a file path in 'init'".to_string());
+    }
+
+    Ok(Command::Init {
+        path: path.unwrap_or_else(|| PathBuf::from("isa-audit.toml")),
+        force,
+        stdout,
+    })
+}
+
 fn parse_completions(rest: &[String]) -> Result<Command, String> {
     let mut shell: Option<Shell> = None;
     let mut out: Option<PathBuf> = None;
@@ -1329,6 +1423,7 @@ fn render_single_audit(format: ReportFormat, report: &AuditReport, top_n: usize)
         ReportFormat::Github => render_github(report),
         ReportFormat::Html => render_html(report, top_n),
         ReportFormat::Junit => render_junit(report),
+        ReportFormat::Csv => unreachable!(),
     }
 }
 
@@ -1346,6 +1441,7 @@ fn render_batch_audit(
         ReportFormat::Github => render_batch_github(reports),
         ReportFormat::Html => render_batch_html(reports, skipped_non_elf, top_n),
         ReportFormat::Junit => render_batch_junit(reports),
+        ReportFormat::Csv => unreachable!(),
     }
 }
 
@@ -1358,6 +1454,7 @@ fn render_single_diff(format: ReportFormat, diff: &DiffReport) -> String {
         ReportFormat::Github => render_diff_github(diff),
         ReportFormat::Html => render_diff_html(diff),
         ReportFormat::Junit => render_diff_junit(diff),
+        ReportFormat::Csv => unreachable!(),
     }
 }
 
@@ -1370,6 +1467,7 @@ fn render_multi_diff(format: ReportFormat, diff: &DirDiffReport) -> String {
         ReportFormat::Github => render_dir_diff_github(diff),
         ReportFormat::Html => render_dir_diff_html(diff),
         ReportFormat::Junit => render_dir_diff_junit(diff),
+        ReportFormat::Csv => unreachable!(),
     }
 }
 
@@ -1553,6 +1651,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 ReportFormat::Json => render_matrix_json(&report),
                 ReportFormat::Markdown => render_matrix_markdown(&report),
                 ReportFormat::Html => render_matrix_html(&report, theme),
+                ReportFormat::Csv => render_matrix_csv(&report),
                 _ => unreachable!(),
             };
             write_output(out.as_deref(), &rendered)?;
@@ -1860,6 +1959,50 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 }
             };
             write_output(out.as_deref(), &rendered)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Init {
+            path,
+            force,
+            stdout,
+        } => {
+            let content = render_starter_config();
+            if stdout {
+                print!("{content}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!(
+                            "failed to create parent directory '{}': {e}",
+                            parent.display()
+                        )
+                    })?;
+                }
+            }
+            if force {
+                fs::write(&path, content)
+                    .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+            } else {
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            format!(
+                                "refusing to overwrite existing '{}' (pass --force to overwrite or --stdout to preview)",
+                                path.display()
+                            )
+                        } else {
+                            format!("failed to create '{}': {e}", path.display())
+                        }
+                    })?;
+                file.write_all(content.as_bytes())
+                    .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+            }
+            println!("wrote {}", path.display());
             Ok(ExitCode::SUCCESS)
         }
         Command::Completions { shell, out } => {
