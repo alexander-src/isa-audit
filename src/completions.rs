@@ -209,7 +209,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude --member --exclude-member -q --quiet -f --format -o --out -s --section --forbid --target -t --profile --allow-symbol --ignore-ifunc --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --top --max-findings -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config --arch -r --recursive --exclude --member --exclude-member -q --quiet --summary -f --format -o --out -s --section --forbid --target -t --profile --allow-symbol --ignore-ifunc --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --top --max-findings -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -222,7 +222,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --member --exclude-member --fail-fast -q --quiet -f --format -o --out -s --section --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --member --exclude-member --fail-fast -q --quiet --summary -f --format -o --out -s --section --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -459,6 +459,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "                        '--summary[Render fleet-wide counts, profile histogram, and feature frequency]' \\"
+    );
+    let _ = writeln!(
+        out,
         "                        '--show-offsets[Record sample vaddr, file offset, section, and symbol per extension]' \\"
     );
     let _ = writeln!(
@@ -538,6 +542,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                        '--top-symbols[Keep only top N symbols ranked by instruction count]:count:' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--summary[Render fleet-wide counts, profile histogram, and feature frequency]' \\"
     );
     let _ = writeln!(
         out,
@@ -923,6 +931,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l summary -d 'Render fleet-wide counts, profile histogram, and feature frequency'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from scan check' -l show-offsets -d 'Record sample vaddr, file offset, section, and symbol per extension'"
     );
     let _ = writeln!(
@@ -1119,11 +1131,11 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            switch ($subcmd) {{");
     let _ = writeln!(
         out,
-        "                'scan' {{ $candidates = @('-c', '--config', '--arch', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--forbid', '-t', '--target', '--profile', '--allow-symbol', '--ignore-ifunc', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--top', '--max-findings', '-h', '--help') }}"
+        "                'scan' {{ $candidates = @('-c', '--config', '--arch', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '-q', '--quiet', '--summary', '-f', '--format', '-o', '--out', '-s', '--section', '--forbid', '-t', '--target', '--profile', '--allow-symbol', '--ignore-ifunc', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--top', '--max-findings', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
-        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '--fail-fast', '-q', '--quiet', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
+        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '--fail-fast', '-q', '--quiet', '--summary', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
@@ -1226,6 +1238,7 @@ mod tests {
             "--show-offsets",
             "--show-bytes",
             "--by-symbol",
+            "--summary",
             "--recursive",
             "--quiet",
             "--fail-on-regression",

@@ -389,6 +389,13 @@ pub fn render_manpage() -> String {
     );
 
     let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B \\-\\-summary");
+    let _ = writeln!(
+        out,
+        "Aggregate single\\-file or recursive \\fBscan\\fR and \\fBcheck\\fR sweeps into a fleet summary showing binary pass/fail counts, instruction totals, breakdowns by architecture and container, a minimum\\-profile histogram, and non\\-baseline feature frequency (respecting \\fB\\-\\-top\\fR). Supported with \\fB\\-\\-format text\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, or \\fBcsv\\fR; preserves exit code 1 on policy failures in \\fBcheck\\fR."
+    );
+
+    let _ = writeln!(out, ".TP");
     let _ = writeln!(out, ".B \\-\\-by\\-symbol");
     let _ = writeln!(
         out,
@@ -796,6 +803,23 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Summarize an entire directory tree with architecture/container counts, a minimum\\-profile histogram, and the top 10 non\\-baseline features:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit scan \\-r ./dist/ \\-\\-summary \\-\\-top 10"
+    );
+    let _ = writeln!(
+        out,
+        "isa\\-audit check \\-r ./dist/ \\-\\-target x86\\-64\\-v3 \\-\\-summary \\-\\-format json"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -882,6 +906,7 @@ mod tests {
             "\\-\\-ignore\\-ifunc",
             "\\-\\-ignore",
             "\\-\\-by\\-symbol",
+            "\\-\\-summary",
             "\\-\\-top\\-symbols",
             "\\-\\-show\\-offsets",
             "\\-\\-show\\-bytes",
