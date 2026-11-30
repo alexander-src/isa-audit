@@ -533,7 +533,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B csv");
     let _ = writeln!(
         out,
-        "Strict RFC 4180 CSV output for \\fBscan\\fR, \\fBcheck\\fR (\\fBpath,arch,container,profile,status,min_profile,total_insns,non_baseline_insns,features,violation_count\\fR), and \\fBmatrix\\fR (\\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells) for DuckDB, pandas, CI ingestion, and spreadsheets."
+        "Strict RFC 4180 CSV output for \\fBscan\\fR, \\fBcheck\\fR (columns: \\fBpath\\fR, \\fBarch\\fR, \\fBcontainer\\fR, \\fBprofile\\fR, \\fBstatus\\fR, \\fBmin_profile\\fR, \\fBtotal_insns\\fR, \\fBnon_baseline_insns\\fR, \\fBfeatures\\fR, and \\fBviolation_count\\fR), and \\fBmatrix\\fR (\\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells) for DuckDB, pandas, CI ingestion, and spreadsheets."
     );
 
     // CONFIGURATION FILE
