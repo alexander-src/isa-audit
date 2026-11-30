@@ -438,8 +438,11 @@ fn cli_html_format_across_scan_check_diff_and_batch_with_xss_escaping() {
     fs::create_dir_all(&dir_a).unwrap();
     fs::create_dir_all(&dir_b).unwrap();
 
-    let xss_sym = "kern_<script>alert('xss')</script>";
-    let hostile_name = "app_&<1>.elf";
+    let xss_sym = "kern_<script>alert(\"x&'y\")</script>";
+    let xss_sym_escaped = "kern_&lt;script&gt;alert(&quot;x&amp;&#39;y&quot;)&lt;/script&gt;";
+    // NTFS forbids `<`, `>`, `"`, `|`, `?`, `*`, `:` in filenames; `&` and `'` are portable.
+    let hostile_name = "app_&'1.elf";
+    let hostile_name_escaped = "app_&amp;&#39;1.elf";
     let bin_v1 = dir_a.join(hostile_name);
     let bin_v2 = dir_b.join(hostile_name);
 
@@ -476,8 +479,8 @@ fn cli_html_format_across_scan_check_diff_and_batch_with_xss_escaping() {
         !sh.contains("<script>"),
         "raw script tag leaked in scan HTML"
     );
-    assert!(sh.contains("app_&amp;&lt;1&gt;.elf"));
-    assert!(sh.contains("kern_&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"));
+    assert!(sh.contains(hostile_name_escaped));
+    assert!(sh.contains(xss_sym_escaped));
     assert!(sh.contains("x86-64-v3"));
 
     // 2. check --target avx-no-fma --format html --out <file> (exit 1)
@@ -525,7 +528,7 @@ fn cli_html_format_across_scan_check_diff_and_batch_with_xss_escaping() {
     assert!(dh.contains("REGRESSED"));
     assert!(dh.contains("+ FMA3"));
     assert!(dh.contains("Added ISA Features by Symbol"));
-    assert!(dh.contains("kern_&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"));
+    assert!(dh.contains(xss_sym_escaped));
 
     // 4. batch scan -r --format html and directory diff -r --format html
     let batch_html = Command::new(bin)
@@ -542,6 +545,7 @@ fn cli_html_format_across_scan_check_diff_and_batch_with_xss_escaping() {
     assert_eq!(batch_html.status.code(), Some(0));
     let bh = String::from_utf8_lossy(&batch_html.stdout);
     assert!(bh.contains("isa-audit Batch Report"));
+    assert!(bh.contains(hostile_name_escaped));
     assert!(!bh.contains("<script>"));
 
     let dir_diff_html = Command::new(bin)
@@ -560,8 +564,41 @@ fn cli_html_format_across_scan_check_diff_and_batch_with_xss_escaping() {
     assert_eq!(dir_diff_html.status.code(), Some(1));
     let ddh = String::from_utf8_lossy(&dir_diff_html.stdout);
     assert!(ddh.contains("isa-audit Directory Diff"));
-    assert!(ddh.contains("app_&amp;&lt;1&gt;.elf"));
+    assert!(ddh.contains(hostile_name_escaped));
     assert!(!ddh.contains("<script>"));
+
+    // 5. JSON snapshot with `<script>` in its recorded `"path"` field is safely escaped in HTML diff
+    let xss_snap = root.join("xss_path_baseline.json");
+    fs::write(
+        &xss_snap,
+        r#"{
+  "tool": "isa-audit",
+  "version": "0.6.0",
+  "path": "build/<script>alert(\"x&'y\")</script>.elf",
+  "arch": "x86-64",
+  "total_instructions": 2,
+  "features": {"baseline": 1, "avx": 1}
+}"#,
+    )
+    .unwrap();
+    let snap_diff_html = Command::new(bin)
+        .args([
+            "diff",
+            xss_snap.to_str().unwrap(),
+            bin_v2.to_str().unwrap(),
+            "--format",
+            "html",
+            "--fail-on-regression",
+        ])
+        .output()
+        .expect("diff xss json snapshot html");
+    assert_eq!(snap_diff_html.status.code(), Some(1));
+    let sdh = String::from_utf8_lossy(&snap_diff_html.stdout);
+    assert!(
+        !sdh.contains("<script>"),
+        "raw script tag leaked from JSON snapshot path"
+    );
+    assert!(sdh.contains("build/&lt;script&gt;alert(&quot;x&amp;&#39;y&quot;)&lt;/script&gt;.elf"));
 
     let _ = fs::remove_dir_all(&root);
 }
