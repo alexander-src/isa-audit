@@ -74,9 +74,9 @@ Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, archi
 Use the composite action (`action.yml`) in CI to verify release checksums against `SHA256SUMS.txt`, enforce target profiles, and emit GitHub annotations, step summaries, SARIF, HTML, JUnit XML, or JSON reports:
 
 ```yaml
-- uses: alexander-src/isa-audit@v0.9.0
+- uses: alexander-src/isa-audit@v0.10.0
   with:
-    version: v0.9.0
+    version: v0.10.0
     paths: ./target/release/my-app
     target: x86-64-v3
     by-symbol: 'true'

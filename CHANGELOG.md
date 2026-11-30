@@ -2,6 +2,18 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.10.0] - 2026-11-30
+
+### Starter policy generator, RFC 4180 CSV matrix, and adversarial fuzzing
+- Added `isa-audit init [PATH]` (`--force`, `--stdout`) writing a commented starter `isa-audit.toml` via atomic `create_new` file creation (refusing to overwrite existing files unless `--force` is passed) showcasing `target`, `ignore_ifunc`, `exclude`, `[profiles.<name>]`, and `[allow_symbols]` (#33).
+- Added strict RFC 4180 CSV output (`isa-audit matrix --format csv`, `render_matrix_csv`) quoting fields containing commas, double quotes, CR, or LF and emitting `PASS`, `FAIL:<features>`, and `N/A` cells for CI pipelines and spreadsheets; wired `init` and `csv` into `bash`/`zsh`/`fish`/`powershell` completions and `isa-audit man` (#33).
+- Added 1,600 deterministic adversarial fuzz cases (`tests/fuzz_decoders.rs`) exercising RISC-V 64 decoding/ELF64 parsing (600 cases), COFF64 objects and `.a`/`.lib` static archive envelopes (600 cases), and hostile matrix CSV/JSON/HTML escaping (400 cases) (#33).
+
+### Multi-architecture synthetic benchmarks and `--top-symbols <N>` ranking
+- Added multi-architecture synthetic benchmarking (`isa-audit bench --arch x86-64|aarch64|riscv64|all`, `src/bench.rs`) over deterministic 512 KiB mixed baseline and extension ELF64 code streams (x86-64, AArch64, and mixed 16-bit RVC/32-bit RV64 RISC-V), reporting `MiB/s`, `insns_per_sec`, `m_insns_per_sec`, and `ns_per_insn` in `text` and RFC 8259 `json` alongside real-binary/archive benchmarks (#34).
+- Added `--top-symbols <N>` on `scan` and `check` (implies `--by-symbol`, rejects `0` with exit code 2) to rank non-baseline symbols descending by instruction count with deterministic alphabetical tie-breaking by symbol name, emitting `... and K more symbols` in `text`/`markdown`/`html` and `"truncated_symbols": K` in single and batch `json` (round-tripped in `src/snapshot.rs`) (#34).
+- Wired `bench --arch ...|all` and `--top-symbols <N>` into CLI help, all 4 shell completions (`bash`, `zsh`, `fish`, `powershell`), `isa-audit man`, `README.md`, and unit/CLI integration tests (`tests/bench_and_top_symbols.rs`) (#34).
+
 ## [0.9.0] - 2026-11-30
 
 ### Single-pass multi-profile compatibility matrix (`isa-audit matrix`)
