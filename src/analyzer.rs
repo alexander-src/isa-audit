@@ -176,6 +176,10 @@ pub struct AuditOptions {
     pub exclude_members: Vec<String>,
     /// Optional target profile label recorded for structured policy reports (e.g. `--target x86-64-v3`).
     pub target_profile: Option<String>,
+    /// Binary-level ISA features exempted via `--baseline` when the matched baseline report lacks per-symbol data.
+    pub baseline_allow_features: BTreeSet<IsaFeature>,
+    /// Per-symbol ISA features exempted via `--baseline` (`(archive_member, symbol_name)` -> baseline features).
+    pub baseline_allow_symbols: BTreeMap<(Option<String>, String), BTreeSet<IsaFeature>>,
 }
 
 impl AuditOptions {
@@ -208,6 +212,8 @@ impl Default for AuditOptions {
             include_members: Vec::new(),
             exclude_members: Vec::new(),
             target_profile: None,
+            baseline_allow_features: BTreeSet::new(),
+            baseline_allow_symbols: BTreeMap::new(),
         }
     }
 }
@@ -1007,35 +1013,71 @@ fn build_forbidden_mask(forbidden: &BTreeSet<IsaFeature>) -> u128 {
     mask
 }
 
-fn compile_allow_rules(rules: &[SymbolAllowRule]) -> Vec<(&str, u128)> {
-    rules
-        .iter()
-        .map(|rule| {
-            let mask = match &rule.features {
-                None => u128::MAX,
-                Some(feats) => build_forbidden_mask(feats),
-            };
-            (rule.pattern.as_str(), mask)
-        })
-        .collect()
+struct CompiledSuppressions<'a> {
+    rules: Vec<(&'a str, u128)>,
+    baseline_global: u128,
+    baseline_symbols: BTreeMap<&'a str, u128>,
+}
+
+impl<'a> CompiledSuppressions<'a> {
+    fn compile(member: Option<&str>, opts: &'a AuditOptions) -> Self {
+        let rules = opts
+            .allow_symbols
+            .iter()
+            .map(|rule| {
+                let mask = match &rule.features {
+                    None => u128::MAX,
+                    Some(feats) => build_forbidden_mask(feats),
+                };
+                (rule.pattern.as_str(), mask)
+            })
+            .collect();
+        let baseline_global = build_forbidden_mask(&opts.baseline_allow_features);
+        let mut baseline_symbols = BTreeMap::new();
+        for ((entry_member, sym_name), feats) in &opts.baseline_allow_symbols {
+            if entry_member.as_deref() == member {
+                let mask = build_forbidden_mask(feats);
+                if mask != 0 {
+                    *baseline_symbols.entry(sym_name.as_str()).or_insert(0) |= mask;
+                }
+            }
+        }
+        Self {
+            rules,
+            baseline_global,
+            baseline_symbols,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        !self.rules.is_empty() || self.baseline_global != 0 || !self.baseline_symbols.is_empty()
+    }
 }
 
 fn compute_symbol_suppression_mask(
     elf: &ElfBinary<'_>,
     sym_idx: Option<usize>,
     ignore_ifunc: bool,
-    compiled_rules: &[(&str, u128)],
+    compiled: &CompiledSuppressions<'_>,
 ) -> u128 {
+    let mut mask = compiled.baseline_global;
     let idx = match sym_idx {
         Some(i) => i,
-        None => return 0,
+        None => {
+            if let Some(&bmask) = compiled.baseline_symbols.get("<unknown>") {
+                mask |= bmask;
+            }
+            return mask;
+        }
     };
     let sym = &elf.symbols[idx];
     if ignore_ifunc && sym.is_ifunc {
         return u128::MAX;
     }
-    let mut mask = 0u128;
-    for &(pattern, rule_mask) in compiled_rules {
+    if let Some(&bmask) = compiled.baseline_symbols.get(sym.name.as_str()) {
+        mask |= bmask;
+    }
+    for &(pattern, rule_mask) in &compiled.rules {
         if glob_match(pattern, &sym.name) {
             mask |= rule_mask;
             if mask == u128::MAX {
@@ -1053,8 +1095,8 @@ fn scan_elf_into(
     acc: &mut ScanAccumulator,
 ) {
     let forbidden_mask = build_forbidden_mask(&opts.forbidden);
-    let compiled_rules = compile_allow_rules(&opts.allow_symbols);
-    let has_suppression = opts.ignore_ifunc || !compiled_rules.is_empty();
+    let compiled = CompiledSuppressions::compile(member, opts);
+    let has_suppression = opts.ignore_ifunc || compiled.is_active();
     for sec in &elf.exec_sections {
         if let Some(ref filter) = opts.section_filter {
             if sec.name != *filter {
@@ -1067,7 +1109,7 @@ fn scan_elf_into(
             sec,
             opts,
             forbidden_mask,
-            &compiled_rules,
+            &compiled,
             has_suppression,
             acc,
         );
@@ -1103,7 +1145,7 @@ fn scan_boundary_slice(
     sym_hi: usize,
     opts: &AuditOptions,
     forbidden_mask: u128,
-    compiled_rules: &[(&str, u128)],
+    compiled_rules: &CompiledSuppressions<'_>,
     has_suppression: bool,
     track_suppressed: bool,
     finding_budget: usize,
@@ -1144,7 +1186,7 @@ fn scan_boundary_slice(
         sym_lo: usize,
         sym_hi: usize,
         opts: &AuditOptions,
-        compiled_rules: &[(&str, u128)],
+        compiled_rules: &CompiledSuppressions<'_>,
         has_suppression: bool,
         finding_budget: usize,
         sample_budgets: &[usize; IsaFeature::COUNT],
@@ -1735,7 +1777,7 @@ fn scan_section(
     sec: &ExecSection<'_>,
     opts: &AuditOptions,
     forbidden_mask: u128,
-    compiled_rules: &[(&str, u128)],
+    compiled_rules: &CompiledSuppressions<'_>,
     has_suppression: bool,
     acc: &mut ScanAccumulator,
 ) -> SectionSummary {
@@ -2357,6 +2399,7 @@ mod tests {
         all_bounds.dedup();
 
         let zero_budgets = [0usize; IsaFeature::COUNT];
+        let empty_suppressions = CompiledSuppressions::compile(None, &opts);
         let seq = scan_boundary_slice(
             None,
             &elf,
@@ -2366,7 +2409,7 @@ mod tests {
             elf.symbols.len(),
             &opts,
             forbidden_mask,
-            &[],
+            &empty_suppressions,
             false,
             false,
             opts.max_findings,
@@ -2391,7 +2434,7 @@ mod tests {
                 elf.symbols.len(),
                 &opts,
                 forbidden_mask,
-                &[],
+                &empty_suppressions,
                 false,
                 false,
                 opts.max_findings,
