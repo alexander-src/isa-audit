@@ -54,7 +54,7 @@ use isa_audit::report::{
     render_text, BenchReport, FleetSummary, ReportFormat,
 };
 use isa_audit::snapshot::{
-    is_json_snapshot_path, load_json_snapshot, parse_json_snapshot, JsonSnapshot,
+    is_json_snapshot_path, load_json_snapshot, parse_json_snapshot, BaselineIndex, JsonSnapshot,
 };
 use isa_audit::walk::{discover_targets, DiscoverOptions};
 
@@ -87,6 +87,7 @@ struct AuditArgs {
     fail_fast: bool,
     quiet: bool,
     summary: bool,
+    baseline: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +181,7 @@ USAGE:
   isa-audit check       <path>...          [-c FILE] [--target PROFILE] [--arch x86-64|aarch64|riscv64]
                                            [--allow FEAT,...] [--forbid FEAT,...]
                                            [--allow-symbol GLOB[=FEAT,...]]... [--ignore-ifunc]
+                                           [--baseline SNAPSHOT.json]
                                            [-r] [--exclude GLOB]... [--member GLOB]... [--exclude-member GLOB]...
                                            [--fail-fast] [-q] [--summary]
                                            [--format text|json|sarif|markdown|github|html|junit|csv]
@@ -282,6 +284,7 @@ OPTIONS:
       --forbid <FEAT,...>                         Forbid specific ISA features (overrides --allow)
       --allow-symbol <GLOB[=FEAT,...]>            Allow all or listed features inside matching symbols (repeatable)
       --ignore-ifunc                              Suppress violations inside STT_GNU_IFUNC symbols
+      --baseline <FILE>                           Suppress pre-existing violations present in a JSON scan/check snapshot
   -r, --recursive                                 Recursively scan directories (does not follow symlinks)
       --exclude <GLOB>                            Exclude matching directory entries (repeatable; *, ?, **)
       --member <GLOB>                             Include only matching static archive members (repeatable; *, ?, **)
@@ -577,6 +580,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut cli_forbid: BTreeSet<IsaFeature> = BTreeSet::new();
     let mut cli_allow_symbols: Vec<SymbolAllowRule> = Vec::new();
     let mut cli_ignore_ifunc = false;
+    let mut cli_baseline: Option<PathBuf> = None;
     let mut cli_excludes: Vec<String> = Vec::new();
     let mut cli_include_members: Vec<String> = Vec::new();
     let mut cli_exclude_members: Vec<String> = Vec::new();
@@ -672,6 +676,16 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
             "--ignore-ifunc" => {
                 reject_inline_value(flag, inline)?;
                 cli_ignore_ifunc = true;
+            }
+            "--baseline" => {
+                if cmd != "check" {
+                    return Err("--baseline is only supported with 'check'".to_string());
+                }
+                let v = take_value(rest, &mut i, "--baseline", inline)?;
+                if v.trim().is_empty() {
+                    return Err("invalid --baseline: path cannot be empty".to_string());
+                }
+                cli_baseline = Some(PathBuf::from(v));
             }
             "--exclude" => {
                 let v = take_value(rest, &mut i, "--exclude", inline)?;
@@ -869,6 +883,14 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         }
     }
 
+    let cfg_baseline = if cmd == "check" {
+        config_path
+            .as_deref()
+            .and_then(|cp| cfg.resolve_baseline_path(cp))
+    } else {
+        None
+    };
+
     // Policy precedence:
     // 1. Target profile (CLI --target overrides config target).
     // 2. Config allow removes exceptions; config forbid adds forbidden features.
@@ -911,6 +933,12 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         cfg.custom_target.clone()
     };
 
+    let baseline = if cmd == "check" {
+        cli_baseline.or(cfg_baseline)
+    } else {
+        None
+    };
+
     let opts = AuditOptions {
         section_filter,
         forbidden,
@@ -927,6 +955,8 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         include_members: cli_include_members,
         exclude_members: cli_exclude_members,
         target_profile,
+        baseline_allow_features: BTreeSet::new(),
+        baseline_allow_symbols: std::collections::BTreeMap::new(),
     };
 
     let audit_args = AuditArgs {
@@ -941,6 +971,7 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         fail_fast,
         quiet,
         summary,
+        baseline,
     };
 
     if cmd == "check" {
@@ -1793,6 +1824,10 @@ fn render_fleet_summary(
 
 fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     let out = args.out.as_deref();
+    let baseline_index = match (is_check, args.baseline.as_deref()) {
+        (true, Some(path)) => Some(BaselineIndex::load(path)?),
+        _ => None,
+    };
     let any_input_is_dir = args
         .paths
         .iter()
@@ -1815,7 +1850,11 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
     });
 
     if !is_batch {
-        let reports = audit_path_multi(&args.paths[0], &args.opts)?;
+        let eff_opts = match &baseline_index {
+            Some(idx) => idx.apply_to_options(&args.paths[0], true, &args.opts),
+            None => args.opts.clone(),
+        };
+        let reports = audit_path_multi(&args.paths[0], &eff_opts)?;
         if args.summary {
             let exit_fail = is_check && reports.iter().any(|r| !r.passed());
             if out.is_some() || !args.quiet || exit_fail {
@@ -1887,7 +1926,11 @@ fn exec_audit(is_check: bool, args: &AuditArgs) -> Result<ExitCode, String> {
 
     let mut reports = Vec::with_capacity(discovered.files.len());
     'batch: for file in &discovered.files {
-        let file_reports = audit_path_multi(file, &args.opts)?;
+        let eff_opts = match &baseline_index {
+            Some(idx) => idx.apply_to_options(file, false, &args.opts),
+            None => args.opts.clone(),
+        };
+        let file_reports = audit_path_multi(file, &eff_opts)?;
         for report in file_reports {
             let failed = is_check && !report.passed();
             reports.push(report);
@@ -2576,6 +2619,8 @@ mod tests {
                     include_members: Vec::new(),
                     exclude_members: Vec::new(),
                     target_profile: None,
+                    baseline_allow_features: BTreeSet::new(),
+                    baseline_allow_symbols: std::collections::BTreeMap::new(),
                 },
                 format: ReportFormat::Github,
                 out: Some(PathBuf::from("report.txt")),
@@ -2586,6 +2631,7 @@ mod tests {
                 fail_fast: false,
                 quiet: true,
                 summary: false,
+                baseline: None,
             })
         );
 
@@ -2719,6 +2765,8 @@ mod tests {
                     include_members: Vec::new(),
                     exclude_members: Vec::new(),
                     target_profile: Some("x86-64-v2".to_string()),
+                    baseline_allow_features: BTreeSet::new(),
+                    baseline_allow_symbols: std::collections::BTreeMap::new(),
                 },
                 format: ReportFormat::Sarif,
                 out: None,
@@ -2729,6 +2777,7 @@ mod tests {
                 fail_fast: true,
                 quiet: false,
                 summary: false,
+                baseline: None,
             })
         );
 

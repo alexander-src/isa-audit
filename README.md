@@ -47,8 +47,9 @@ isa-audit diff ./build/before.elf ./build/after.elf --by-symbol --fail-on-regres
 isa-audit diff -r ./release-old/ ./release-new/ --ignore avx2 --format markdown --out diff.md
 isa-audit diff ./build/before.elf ./build/after.elf --format sarif --out diff.sarif --fail-on-regression
 
-# Save a JSON ISA baseline in CI and diff later builds or directories without archiving old binaries
+# Save a JSON ISA baseline in CI and diff later builds or ratchet legacy check debt without archiving old binaries
 isa-audit scan ./build/app --by-symbol --format json --out baseline.json
+isa-audit check ./build/app --target x86-64-v3 --baseline baseline.json
 isa-audit diff baseline.json ./build/app --by-symbol --format html --out diff.html --fail-on-regression
 isa-audit scan -r ./dist/ --format json --out dist-baseline.json
 isa-audit diff dist-baseline.json ./dist/ -r --fail-on-regression

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::analyzer::{AuditReport, SectionSummary, SymbolSummary};
+use crate::analyzer::{AuditOptions, AuditReport, SectionSummary, SymbolSummary};
 use crate::isa::{infer_min_profile_for_arch, IsaFeature, TargetArch};
 
 const MAX_JSON_DEPTH: usize = 64;
@@ -822,6 +822,127 @@ impl<'a> JsonParser<'a> {
     }
 }
 
+/// Indexed baseline snapshot used by `isa-audit check --baseline <FILE>` to suppress
+/// pre-existing ISA violations while failing CI on any newly introduced violations.
+#[derive(Debug, Clone)]
+pub struct BaselineIndex {
+    is_single: bool,
+    reports: Vec<AuditReport>,
+    by_path: BTreeMap<String, usize>,
+    by_basename: BTreeMap<String, Option<usize>>,
+}
+
+fn normalize_baseline_path(raw: &str) -> String {
+    let mut s = raw.replace('\\', "/");
+    while let Some(stripped) = s.strip_prefix("./") {
+        s = stripped.to_string();
+    }
+    s
+}
+
+fn baseline_path_basename(raw: &str) -> String {
+    let norm = normalize_baseline_path(raw);
+    norm.rsplit('/').next().unwrap_or(&norm).to_string()
+}
+
+impl BaselineIndex {
+    /// Builds a lookup index from a parsed `JsonSnapshot`.
+    pub fn from_snapshot(snapshot: JsonSnapshot) -> Self {
+        let is_single = !snapshot.is_batch();
+        let reports = match snapshot {
+            JsonSnapshot::Single(r) => vec![*r],
+            JsonSnapshot::Batch { reports } => reports,
+        };
+        let mut by_path = BTreeMap::new();
+        let mut by_basename: BTreeMap<String, Option<usize>> = BTreeMap::new();
+        for (idx, rep) in reports.iter().enumerate() {
+            let norm = normalize_baseline_path(&rep.path);
+            by_path.entry(norm).or_insert(idx);
+            let base = baseline_path_basename(&rep.path);
+            by_basename
+                .entry(base)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(idx));
+        }
+        Self {
+            is_single,
+            reports,
+            by_path,
+            by_basename,
+        }
+    }
+
+    /// Loads and indexes an `isa-audit` JSON snapshot file from disk.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let snap = load_json_snapshot(path)?;
+        Ok(Self::from_snapshot(snap))
+    }
+
+    /// Resolves the baseline report corresponding to `candidate_path`.
+    ///
+    /// Single-binary snapshots match a single-binary candidate directly; otherwise
+    /// matching checks normalized path first and falls back to an unambiguous basename.
+    pub fn lookup(&self, candidate_path: &Path, is_single_candidate: bool) -> Option<&AuditReport> {
+        if self.is_single && is_single_candidate {
+            return self.reports.first();
+        }
+        let raw = candidate_path.to_string_lossy();
+        let norm = normalize_baseline_path(&raw);
+        if let Some(&idx) = self.by_path.get(&norm) {
+            return self.reports.get(idx);
+        }
+        let base = baseline_path_basename(&raw);
+        if let Some(Some(idx)) = self.by_basename.get(&base) {
+            return self.reports.get(*idx);
+        }
+        None
+    }
+
+    /// Returns a cloned `AuditOptions` populated with baseline exemptions for `candidate_path`.
+    ///
+    /// - If the matched baseline report includes `by_symbol` attribution (non-empty), exemptions
+    ///   are scoped strictly to each baseline `(member, symbol)` and its baseline-observed features,
+    ///   so any new function introducing a forbidden extension still fails CI.
+    /// - If the matched baseline report has no `by_symbol` table (e.g. a plain `scan --format json`
+    ///   baseline or stripped binary with empty `by_symbol`), non-baseline extensions recorded in
+    ///   baseline `feature_counts` are exempted at the binary level.
+    /// - If `candidate_path` is not present in the baseline (a newly added binary), no baseline
+    ///   exemptions are added.
+    pub fn apply_to_options(
+        &self,
+        candidate_path: &Path,
+        is_single_candidate: bool,
+        base_opts: &AuditOptions,
+    ) -> AuditOptions {
+        let mut opts = base_opts.clone();
+        let Some(base_rep) = self.lookup(candidate_path, is_single_candidate) else {
+            return opts;
+        };
+        if let Some(ref syms) = base_rep.by_symbol {
+            if !syms.is_empty() {
+                for sym in syms {
+                    let entry = opts
+                        .baseline_allow_symbols
+                        .entry((sym.member.clone(), sym.symbol.clone()))
+                        .or_default();
+                    for (&feat, &count) in &sym.feature_counts {
+                        if count > 0 && !feat.is_baseline() {
+                            entry.insert(feat);
+                        }
+                    }
+                }
+                return opts;
+            }
+        }
+        for (&feat, &count) in &base_rep.feature_counts {
+            if count > 0 && !feat.is_baseline() {
+                opts.baseline_allow_features.insert(feat);
+            }
+        }
+        opts
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -977,5 +1098,54 @@ mod tests {
             r#"{"tool":"isa-audit","path":"\uD800","arch":"x86-64","features":{}}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn baseline_index_matches_single_and_batch_and_scopes_exemptions() {
+        let single = BaselineIndex::from_snapshot(JsonSnapshot::Single(Box::new(sample_report(
+            "./old/app.elf",
+            TargetArch::X86_64,
+            true,
+        ))));
+        let base_opts = AuditOptions::default();
+
+        // Single-to-single matches regardless of directory path and populates symbol-level exemptions only.
+        let opts = single.apply_to_options(Path::new("./new/renamed.elf"), true, &base_opts);
+        assert!(opts.baseline_allow_features.is_empty());
+        assert_eq!(
+            opts.baseline_allow_symbols
+                .get(&(Some("kern.o".to_string()), "hot_loop".to_string())),
+            Some(&BTreeSet::from([IsaFeature::Avx2, IsaFeature::Fma3]))
+        );
+
+        // Snapshot without by_symbol falls back to binary-level feature exemptions.
+        let no_sym = BaselineIndex::from_snapshot(JsonSnapshot::Single(Box::new(sample_report(
+            "./old/stripped.elf",
+            TargetArch::X86_64,
+            false,
+        ))));
+        let opts_bin = no_sym.apply_to_options(Path::new("./new/stripped.elf"), true, &base_opts);
+        assert!(opts_bin.baseline_allow_symbols.is_empty());
+        assert_eq!(
+            opts_bin.baseline_allow_features,
+            BTreeSet::from([IsaFeature::Avx2, IsaFeature::Fma3])
+        );
+
+        // Batch index matches by normalized path first, then unambiguous basename, and refuses ambiguous basenames or new files.
+        let batch = BaselineIndex::from_snapshot(JsonSnapshot::Batch {
+            reports: vec![
+                sample_report("./dist/bin/unique.elf", TargetArch::X86_64, false),
+                sample_report("./dist/a/dup.so", TargetArch::X86_64, false),
+                sample_report("./dist/b/dup.so", TargetArch::AArch64, false),
+            ],
+        });
+        assert!(batch
+            .lookup(Path::new("other/dir/unique.elf"), false)
+            .is_some());
+        assert!(batch.lookup(Path::new("./dist/a/dup.so"), false).is_some());
+        assert!(batch.lookup(Path::new("./dist/c/dup.so"), false).is_none());
+        let new_opts = batch.apply_to_options(Path::new("./dist/brand_new.elf"), false, &base_opts);
+        assert!(new_opts.baseline_allow_features.is_empty());
+        assert!(new_opts.baseline_allow_symbols.is_empty());
     }
 }

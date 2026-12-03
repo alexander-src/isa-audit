@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use crate::isa::{IsaFeature, TargetArch, TargetProfile};
 
-const MAN_DATE: &str = "2026-11-30";
+const MAN_DATE: &str = "2026-12-03";
 
 fn escape_roff(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -315,6 +315,13 @@ pub fn render_manpage() -> String {
     );
 
     let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".BI \\-\\-baseline \" FILE\"");
+    let _ = writeln!(
+        out,
+        "Suppress pre\\-existing violations recorded in a saved \\fBscan \\-\\-format json\\fR snapshot (single or batch; \\fBcheck\\fR only). Snapshots created with \\fB\\-\\-by\\-symbol\\fR scope exemptions strictly to each baseline symbol and its observed extensions so any new function introducing a forbidden extension fails CI; snapshots without \\fB\\-\\-by\\-symbol\\fR suppress baseline\\-observed extensions at the binary level. Newly added binaries not present in the baseline receive no exemptions."
+    );
+
+    let _ = writeln!(out, ".TP");
     let _ = writeln!(out, ".BI \\-\\-ignore \" FEAT,...\"");
     let _ = writeln!(
         out,
@@ -575,7 +582,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".SH CONFIGURATION FILE");
     let _ = writeln!(
         out,
-        "Pass \\fB\\-c isa\\-audit.toml\\fR (or \\fB\\-\\-config\\fR) to \\fBscan\\fR, \\fBcheck\\fR, \\fBprofiles\\fR, or \\fBexplain\\fR to load repository\\-wide ISA policy defaults and custom named fleet profiles. Supported top\\-level keys are \\fBtarget\\fR (built\\-in or custom profile name), \\fBallow\\fR, \\fBforbid\\fR, \\fBsection\\fR, \\fBmax_findings\\fR, \\fBexclude\\fR, and \\fBignore_ifunc\\fR, plus optional \\fB[allow_symbols]\\fR and \\fB[profiles.<name>]\\fR tables."
+        "Pass \\fB\\-c isa\\-audit.toml\\fR (or \\fB\\-\\-config\\fR) to \\fBscan\\fR, \\fBcheck\\fR, \\fBprofiles\\fR, or \\fBexplain\\fR to load repository\\-wide ISA policy defaults and custom named fleet profiles. Supported top\\-level keys are \\fBtarget\\fR (built\\-in or custom profile name), \\fBallow\\fR, \\fBforbid\\fR, \\fBsection\\fR, \\fBmax_findings\\fR, \\fBexclude\\fR, \\fBignore_ifunc\\fR, and \\fBbaseline\\fR (resolved relative to the config directory for \\fBcheck\\fR), plus optional \\fB[allow_symbols]\\fR and \\fB[profiles.<name>]\\fR tables."
     );
     let _ = writeln!(out, ".PP");
     let _ = writeln!(
@@ -865,6 +872,23 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".EE");
     let _ = writeln!(out, ".RE");
     let _ = writeln!(out, ".PP");
+    let _ = writeln!(
+        out,
+        "Ratchet an existing build against x86\\-64\\-v3 by suppressing pre\\-existing per\\-symbol violations from a saved JSON baseline while failing CI on any newly introduced violations:"
+    );
+    let _ = writeln!(out, ".RS");
+    let _ = writeln!(out, ".EX");
+    let _ = writeln!(
+        out,
+        "isa\\-audit scan \\-r ./dist/ \\-\\-by\\-symbol \\-\\-format json \\-\\-out baseline.json"
+    );
+    let _ = writeln!(
+        out,
+        "isa\\-audit check \\-r ./dist/ \\-\\-target x86\\-64\\-v3 \\-\\-baseline baseline.json"
+    );
+    let _ = writeln!(out, ".EE");
+    let _ = writeln!(out, ".RE");
+    let _ = writeln!(out, ".PP");
     let _ = writeln!(out, "Generate and save the manual page to disk:");
     let _ = writeln!(out, ".RS");
     let _ = writeln!(out, ".EX");
@@ -950,6 +974,7 @@ mod tests {
             "\\-\\-arch",
             "\\-\\-allow\\-symbol",
             "\\-\\-ignore\\-ifunc",
+            "\\-\\-baseline",
             "\\-\\-ignore",
             "\\-\\-by\\-symbol",
             "\\-\\-summary",

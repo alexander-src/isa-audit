@@ -211,7 +211,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            esac");
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
-    let _ = writeln!(out, "        -o|--out|-c|--config)");
+    let _ = writeln!(out, "        -o|--out|-c|--config|--baseline)");
     let _ = writeln!(out, "            COMPREPLY=( $(compgen -f -- \"$cur\") )");
     let _ = writeln!(out, "            return 0");
     let _ = writeln!(out, "            ;;");
@@ -241,7 +241,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "            if [[ \"$cur\" == -* ]]; then");
     let _ = writeln!(
         out,
-        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc -r --recursive --exclude --member --exclude-member --fail-fast -q --quiet --summary -f --format -o --out -s --section --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
+        "                COMPREPLY=( $(compgen -W \"-c --config -t --target --profile --arch --allow --forbid --allow-symbol --ignore-ifunc --baseline -r --recursive --exclude --member --exclude-member --fail-fast -q --quiet --summary -f --format -o --out -s --section --by-symbol --top-symbols --show-offsets --show-bytes --max-samples --max-findings --top -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            else");
     let _ = writeln!(
@@ -546,6 +546,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                        '--ignore-ifunc[Suppress violations inside STT_GNU_IFUNC symbols]' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '--baseline=[Suppress pre-existing violations from a JSON snapshot]:file:_files' \\"
     );
     let _ = writeln!(out, "                        '(-r --recursive)'{{-r,--recursive}}'[Recursively scan directories]' \\");
     let _ = writeln!(
@@ -960,6 +964,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from check' -l baseline -r -F -d 'Suppress pre-existing violations from a JSON snapshot'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from check' -l fail-fast -d 'Stop batch check after first failing target'"
     );
     let _ = writeln!(
@@ -1239,7 +1247,7 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '--fail-fast', '-q', '--quiet', '--summary', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
+        "                'check' {{ $candidates = @('-c', '--config', '-t', '--target', '--profile', '--arch', '--allow', '--forbid', '--allow-symbol', '--ignore-ifunc', '--baseline', '-r', '--recursive', '--exclude', '--member', '--exclude-member', '--fail-fast', '-q', '--quiet', '--summary', '-f', '--format', '-o', '--out', '-s', '--section', '--by-symbol', '--top-symbols', '--show-offsets', '--show-bytes', '--max-samples', '--max-findings', '--top', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,
@@ -1331,6 +1339,7 @@ mod tests {
             "--forbid",
             "--allow-symbol",
             "--ignore-ifunc",
+            "--baseline",
             "--ignore",
             "--exclude",
             "--member",
