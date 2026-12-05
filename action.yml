@@ -8,7 +8,7 @@ branding:
 
 inputs:
   version:
-    description: 'Release version tag to install (e.g. v0.12.0 or latest)'
+    description: 'Release version tag to install (e.g. v0.13.0 or latest)'
     required: false
     default: 'latest'
   command:

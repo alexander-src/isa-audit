@@ -2,6 +2,12 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.13.0] - 2026-12-05
+
+### Baseline violation suppression on `isa-audit check`
+- Added `isa-audit check --baseline <FILE>` (and config-file `baseline` support) so a JSON file of previous `scan` or `check` results can be supplied as a baseline for violations and only fail on new violations, wired through CLI help text, shell completions, the man page, and integration tests (#41).
+- Switched macOS CI and release builds to `macos-15-intel` runners (#41).
+
 ## [0.12.0] - 2026-11-30
 
 ### Offline JSON baseline drift comparison (`isa-audit baseline-diff`)
