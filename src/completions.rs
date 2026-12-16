@@ -52,6 +52,7 @@ const SUBCOMMANDS: &[&str] = &[
     "diff",
     "baseline-diff",
     "bench",
+    "host",
     "profiles",
     "explain",
     "init",
@@ -74,11 +75,9 @@ const ARCH_NAMES: &str = "x86-64 aarch64 riscv64";
 const BENCH_ARCH_NAMES: &str = "x86-64 aarch64 riscv64 all";
 
 fn profile_ids_joined() -> String {
-    TargetProfile::ALL
-        .iter()
-        .map(|p| p.id())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut ids: Vec<&str> = TargetProfile::ALL.iter().map(|p| p.id()).collect();
+    ids.extend(["host", "native"]);
+    ids.join(" ")
 }
 
 fn feature_ids_joined() -> String {
@@ -186,7 +185,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                profiles) COMPREPLY=( $(compgen -W \"$profile_formats\" -- \"$cur\") ) ;;"
+        "                host|profiles) COMPREPLY=( $(compgen -W \"$profile_formats\" -- \"$cur\") ) ;;"
     );
     let _ = writeln!(
         out,
@@ -302,6 +301,12 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "            fi");
     let _ = writeln!(out, "            ;;");
+    let _ = writeln!(out, "        host)");
+    let _ = writeln!(
+        out,
+        "            COMPREPLY=( $(compgen -W \"-f --format -o --out -h --help\" -- \"$cur\") )"
+    );
+    let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        profiles)");
     let _ = writeln!(
         out,
@@ -399,6 +404,10 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "        'bench:Benchmark decoding throughput on a binary or archive'"
+    );
+    let _ = writeln!(
+        out,
+        "        'host:Detect running host CPU ISA extensions and highest profile'"
     );
     let _ = writeln!(
         out,
@@ -754,6 +763,18 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "                        '1:binary:_files'");
     let _ = writeln!(out, "                    ;;");
+    let _ = writeln!(out, "                host)");
+    let _ = writeln!(out, "                    _arguments \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({PROFILE_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
+    );
+    let _ = writeln!(
+        out,
+        "                        '(-h --help)'{{-h,--help}}'[Show help]'"
+    );
+    let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                profiles)");
     let _ = writeln!(out, "                    _arguments \\");
     let _ = writeln!(
@@ -882,6 +903,10 @@ fn render_fish(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "complete -c isa-audit -f -n '__fish_use_subcommand' -a bench -d 'Benchmark decoding throughput'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -f -n '__fish_use_subcommand' -a host -d 'Detect running host CPU ISA extensions'"
     );
     let _ = writeln!(
         out,
@@ -1064,6 +1089,14 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from host' -s f -l format -xa '{PROFILE_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from host' -s o -l out -r -F -d 'Write output to file'"
+    );
+    let _ = writeln!(
+        out,
         "complete -c isa-audit -n '__fish_seen_subcommand_from profiles' -s f -l format -xa '{PROFILE_FORMATS}' -d 'Output format'"
     );
     let _ = writeln!(
@@ -1215,6 +1248,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
+        "                'host' {{ $candidates = $profileFormats }}"
+    );
+    let _ = writeln!(
+        out,
         "                'profiles' {{ $candidates = $profileFormats }}"
     );
     let _ = writeln!(
@@ -1264,6 +1301,10 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let _ = writeln!(
         out,
         "                'bench' {{ $candidates = @('-n', '--iterations', '--arch', '-f', '--format', '-o', '--out', '-s', '--section', '-h', '--help') }}"
+    );
+    let _ = writeln!(
+        out,
+        "                'host' {{ $candidates = @('-f', '--format', '-o', '--out', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,

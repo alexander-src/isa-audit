@@ -14,6 +14,7 @@ pub mod decoder_riscv64;
 pub mod diff;
 pub mod elf;
 pub mod explain;
+pub mod host;
 pub mod html;
 pub mod isa;
 pub mod junit;

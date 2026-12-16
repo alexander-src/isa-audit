@@ -70,6 +70,8 @@ pub struct PolicyConfig {
     pub target: Option<TargetProfile>,
     /// Optional custom target profile name declared in `[profiles.<name>]`.
     pub custom_target: Option<String>,
+    /// When `true`, `target = "host"` (or `"native"`) resolves dynamically to the running CPU.
+    pub host_target: bool,
     /// Globally allowed feature exceptions (`allow = ["aes", "pclmulqdq"]`).
     pub allow: BTreeSet<IsaFeature>,
     /// Explicitly forbidden features (`forbid = ["avx512f"]`).
@@ -111,9 +113,9 @@ impl PolicyConfig {
         self.profiles.get(&norm)
     }
 
-    /// Returns true if either a built-in `target` or a custom `target` profile is configured.
+    /// Returns true if a built-in, custom, or `host` target profile is configured.
     pub fn has_target(&self) -> bool {
-        self.target.is_some() || self.custom_target.is_some()
+        self.target.is_some() || self.custom_target.is_some() || self.host_target
     }
 
     /// Resolves `baseline` relative to the directory containing `config_path` when it is relative.
@@ -391,7 +393,9 @@ impl<'a> TomlParser<'a> {
         cfg.profiles = resolve_custom_profiles(&raw_profiles)?;
 
         if let Some((target_line, target_name)) = raw_target {
-            if let Ok(builtin) = TargetProfile::from_str(&target_name) {
+            if crate::host::is_host_target_name(&target_name) {
+                cfg.host_target = true;
+            } else if let Ok(builtin) = TargetProfile::from_str(&target_name) {
                 cfg.target = Some(builtin);
             } else {
                 let norm = target_name.trim().to_ascii_lowercase();

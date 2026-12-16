@@ -23,7 +23,9 @@ isa-audit scan -r ./dist/ --format csv --out audit.csv
 isa-audit scan -r ./dist/ --summary --top 10
 isa-audit check ./build/libvendor.a --target x86-64-v3 --member "core_*.o" --exclude-member "*_avx512.o"
 
-# Fail CI if any instruction exceeds an x86-64, AArch64, or RISC-V 64 target profile
+# Fail CI if any instruction exceeds an x86-64, AArch64, or RISC-V 64 target profile (or the local CPU)
+isa-audit host --format json
+isa-audit check ./build/app --target host
 isa-audit check ./build/app --target avx-no-fma
 isa-audit check ./build/app --target x86-64-v2 --allow aes,pclmulqdq
 isa-audit check -r ./dist/arm64/ --target graviton3 --fail-fast --format github
@@ -80,9 +82,9 @@ Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, archi
 Use the composite action (`action.yml`) in CI to verify release checksums against `SHA256SUMS.txt`, enforce target profiles, and emit GitHub annotations, step summaries, SARIF, HTML, JUnit XML, or JSON reports:
 
 ```yaml
-- uses: alexander-src/isa-audit@v0.13.0
+- uses: alexander-src/isa-audit@v0.14.0
   with:
-    version: v0.13.0
+    version: v0.14.0
     paths: ./target/release/my-app
     target: x86-64-v3
     by-symbol: 'true'

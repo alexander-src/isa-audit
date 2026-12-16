@@ -33,6 +33,10 @@ use isa_audit::explain::{
     render_explain_list_json_with_custom, render_explain_list_text_with_custom,
     render_explain_text, resolve_explain_target,
 };
+use isa_audit::host::{
+    detect_host, is_host_target_name, render_host_json, render_host_markdown, render_host_text,
+    HOST_TARGET_ID,
+};
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
 use isa_audit::matrix::{
@@ -67,6 +71,7 @@ enum HelpTopic {
     Diff,
     BaselineDiff,
     Bench,
+    Host,
     Profiles,
     Explain,
     Init,
@@ -140,6 +145,10 @@ enum Command {
         format: ReportFormat,
         out: Option<PathBuf>,
     },
+    Host {
+        format: ReportFormat,
+        out: Option<PathBuf>,
+    },
     Profiles {
         config: Option<PathBuf>,
         format: ReportFormat,
@@ -202,6 +211,7 @@ USAGE:
                                            [-q] [--format text|json|markdown|csv] [--out FILE]
   isa-audit bench       [<binary|archive>] [--arch x86-64|aarch64|riscv64|all] [--iterations N]
                                            [--format text|json] [--section NAME] [--out FILE]
+  isa-audit host        [--format text|json|markdown] [--out FILE]
   isa-audit profiles    [-c FILE] [--format text|json|markdown] [--out FILE]
   isa-audit explain     <FEAT|PROFILE>|--list [-c FILE] [--format text|json] [--out FILE]
   isa-audit init        [PATH] [--force] [--stdout]
@@ -278,7 +288,7 @@ USAGE:
 
 OPTIONS:
   -c, --config <FILE>                             Load policy/walk defaults from TOML config file
-  -t, --target <PROFILE>                          Enforce built-in profile (alias: --profile; see 'isa-audit profiles')
+  -t, --target <PROFILE>                          Enforce built-in, custom, or 'host'/'native' profile (alias: --profile)
       --arch <x86-64|aarch64|riscv64>             Select one architecture slice (Universal/Fat Mach-O) or enforce arch
       --allow <FEAT,...>                          Permit specific ISA features on top of --target
       --forbid <FEAT,...>                         Forbid specific ISA features (overrides --allow)
@@ -394,6 +404,21 @@ OPTIONS:
   -h, --help                                   Show this help message
 "
         }
+        HelpTopic::Host => {
+            "\
+USAGE:
+  isa-audit host [OPTIONS]
+
+Detect the running CPU architecture, supported ISA extensions, and highest
+matching built-in target profile. Use 'isa-audit check --target host <path>'
+(or 'native') to audit binaries directly against this CPU.
+
+OPTIONS:
+  -f, --format <text|json|markdown>        Output format (default: text)
+  -o, --out <FILE>                         Write output to FILE instead of stdout
+  -h, --help                               Show this help message
+"
+        }
         HelpTopic::Profiles => {
             "\
 USAGE:
@@ -464,6 +489,7 @@ fn parse_help_topic(sub: &str) -> Option<HelpTopic> {
         "diff" => Some(HelpTopic::Diff),
         "baseline-diff" => Some(HelpTopic::BaselineDiff),
         "bench" => Some(HelpTopic::Bench),
+        "host" => Some(HelpTopic::Host),
         "profiles" => Some(HelpTopic::Profiles),
         "explain" => Some(HelpTopic::Explain),
         "init" => Some(HelpTopic::Init),
@@ -558,6 +584,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         "diff" => parse_diff(&args[1..]),
         "baseline-diff" => parse_baseline_diff(&args[1..]),
         "bench" => parse_bench(&args[1..]),
+        "host" => parse_host(&args[1..]),
         "profiles" => parse_profiles(&args[1..]),
         "explain" => parse_explain(&args[1..]),
         "init" => parse_init(&args[1..]),
@@ -803,23 +830,37 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     let mut cli_target_arch: Option<TargetArch> = None;
     let mut cli_target_forbidden: BTreeSet<IsaFeature> = BTreeSet::new();
     let mut cli_target_labels: Vec<String> = Vec::new();
+    let mut cached_host: Option<isa_audit::host::HostCapabilities> = None;
     for raw_target in &cli_targets {
-        let (target_label, target_arch, target_forbid) =
-            if let Ok(profile) = TargetProfile::from_str(raw_target) {
-                (
-                    profile.id().to_string(),
-                    profile.arch(),
-                    profile.forbidden_features(),
-                )
-            } else if let Some(custom) = cfg.get_custom_profile(raw_target) {
-                (
-                    custom.name.clone(),
-                    custom.arch,
-                    custom.forbidden_features(),
-                )
-            } else {
-                return Err(TargetProfile::from_str(raw_target).unwrap_err());
+        let (target_label, target_arch, target_forbid) = if is_host_target_name(raw_target) {
+            let host = match cached_host {
+                Some(ref h) => h.clone(),
+                None => {
+                    let detected = detect_host()?;
+                    cached_host = Some(detected.clone());
+                    detected
+                }
             };
+            (
+                HOST_TARGET_ID.to_string(),
+                host.arch,
+                host.forbidden_features(),
+            )
+        } else if let Ok(profile) = TargetProfile::from_str(raw_target) {
+            (
+                profile.id().to_string(),
+                profile.arch(),
+                profile.forbidden_features(),
+            )
+        } else if let Some(custom) = cfg.get_custom_profile(raw_target) {
+            (
+                custom.name.clone(),
+                custom.arch,
+                custom.forbidden_features(),
+            )
+        } else {
+            return Err(TargetProfile::from_str(raw_target).unwrap_err());
+        };
         if let Some(prev_arch) = cli_target_arch {
             if prev_arch != target_arch {
                 return Err(format!(
@@ -833,12 +874,25 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
         cli_target_forbidden.extend(target_forbid);
     }
 
-    let cfg_target_arch = cfg.target.map(TargetProfile::arch).or_else(|| {
-        cfg.custom_target
-            .as_deref()
-            .and_then(|name| cfg.get_custom_profile(name))
-            .map(|p| p.arch)
-    });
+    let cfg_host = if cli_target_arch.is_none() && cfg.host_target {
+        Some(match cached_host {
+            Some(ref h) => h.clone(),
+            None => detect_host()?,
+        })
+    } else {
+        None
+    };
+
+    let cfg_target_arch = if let Some(ref host) = cfg_host {
+        Some(host.arch)
+    } else {
+        cfg.target.map(TargetProfile::arch).or_else(|| {
+            cfg.custom_target
+                .as_deref()
+                .and_then(|name| cfg.get_custom_profile(name))
+                .map(|p| p.arch)
+        })
+    };
 
     let has_cli_target = cli_target_arch.is_some();
     let has_effective_target = has_cli_target || cfg.has_target();
@@ -897,6 +951,8 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
     // 3. CLI --allow removes exceptions; CLI --forbid always takes highest precedence.
     let mut forbidden = if has_cli_target {
         cli_target_forbidden
+    } else if let Some(ref host) = cfg_host {
+        host.forbidden_features()
     } else if let Some(profile) = cfg.target {
         profile.forbidden_features()
     } else if let Some(custom_name) = cfg.custom_target.as_deref() {
@@ -927,6 +983,8 @@ fn parse_scan_or_check(cmd: &str, rest: &[String]) -> Result<Command, String> {
 
     let target_profile = if !cli_target_labels.is_empty() {
         Some(cli_target_labels.join(";"))
+    } else if cfg_host.is_some() {
+        Some(HOST_TARGET_ID.to_string())
     } else if let Some(profile) = cfg.target {
         Some(profile.id().to_string())
     } else {
@@ -1453,6 +1511,46 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
         format,
         out,
     })
+}
+
+fn parse_host(rest: &[String]) -> Result<Command, String> {
+    let mut format = ReportFormat::Text;
+    let mut out: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let raw_arg = rest[i].as_str();
+        if !raw_arg.starts_with('-') {
+            return Err(format!("unexpected positional argument '{raw_arg}'"));
+        }
+        let (flag, inline) = split_flag(raw_arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_inline_value(flag, inline)?;
+                return Ok(Command::Help(HelpTopic::Host));
+            }
+            "--format" | "-f" => {
+                let v = take_value(rest, &mut i, "--format", inline)?;
+                format = match parse_format(&v)? {
+                    ReportFormat::Text => ReportFormat::Text,
+                    ReportFormat::Json => ReportFormat::Json,
+                    ReportFormat::Markdown => ReportFormat::Markdown,
+                    _ => {
+                        return Err("host supports --format text, json, or markdown".to_string());
+                    }
+                };
+            }
+            "--out" | "-o" => {
+                out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
+            }
+            _ => {
+                return Err(format!("unknown flag '{raw_arg}'"));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Host { format, out })
 }
 
 fn parse_profiles(rest: &[String]) -> Result<Command, String> {
@@ -2387,6 +2485,17 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             let rendered = match format {
                 ReportFormat::Text => render_bench_text(&bench),
                 ReportFormat::Json => render_bench_json(&bench),
+                _ => unreachable!(),
+            };
+            write_output(out.as_deref(), &rendered)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Host { format, out } => {
+            let host = detect_host()?;
+            let rendered = match format {
+                ReportFormat::Text => render_host_text(&host),
+                ReportFormat::Json => render_host_json(&host),
+                ReportFormat::Markdown => render_host_markdown(&host),
                 _ => unreachable!(),
             };
             write_output(out.as_deref(), &rendered)?;

@@ -106,6 +106,10 @@ pub fn render_manpage() -> String {
     );
     let _ = writeln!(out, ".br");
     let _ = writeln!(out, ".B isa\\-audit");
+    let _ = writeln!(out, ".B host");
+    let _ = writeln!(out, "[\\fIOPTIONS\\fR]");
+    let _ = writeln!(out, ".br");
+    let _ = writeln!(out, ".B isa\\-audit");
     let _ = writeln!(out, ".B profiles");
     let _ = writeln!(out, "[\\fIOPTIONS\\fR]");
     let _ = writeln!(out, ".br");
@@ -199,6 +203,13 @@ pub fn render_manpage() -> String {
     let _ = writeln!(
         out,
         "Benchmark decoding throughput (MiB/s, million instructions per second, and ns/insn) over an ELF64/Mach\\-O/PE32+ binary or \\&.a archive, or run deterministic synthetic multi\\-architecture benchmarks with \\fB\\-\\-arch x86\\-64|aarch64|riscv64|all\\fR when no path is given."
+    );
+
+    let _ = writeln!(out, ".TP");
+    let _ = writeln!(out, ".B host");
+    let _ = writeln!(
+        out,
+        "Detect the running CPU architecture, supported ISA extensions, and highest matching built\\-in profile (text, json, or markdown). Pass \\fB\\-\\-target host\\fR (or \\fBnative\\fR) to \\fBcheck\\fR, or set \\fBtarget = \"host\"\\fR in \\fBisa\\-audit.toml\\fR, to audit binaries directly against the local machine."
     );
 
     let _ = writeln!(out, ".TP");

@@ -40,6 +40,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           ./target/release/isa-audit scan ./target/release/isa-audit --format json > /dev/null
+          ./target/release/isa-audit host --format json > /dev/null
+          ./target/release/isa-audit check ./target/release/isa-audit --target host > /dev/null
           ./target/release/isa-audit bench ./target/release/isa-audit --iterations 2 --format json > /dev/null
           ./target/release/isa-audit man > /dev/null
 

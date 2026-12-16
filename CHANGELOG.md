@@ -2,6 +2,13 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.14.0] - 2026-12-16
+
+### Native host CPU detection (`isa-audit host` and `--target host`)
+- Added `isa-audit host` (`src/host.rs`) to detect the running machine's CPU architecture (`x86-64`, `aarch64`, or `riscv64`), supported ISA extensions, and highest matching built-in profile in `text`, `json`, or `markdown` format (with `-o`/`--out`), using zero dependencies and `#![forbid(unsafe_code)]`.
+- Added `--target host` (alias `native`) on `isa-audit check` and `target = "host"` in `isa-audit.toml` so binaries can be gated directly against the local CPU; on Linux, `/proc/cpuinfo` feature flags are intersected across all cores (covering newer x86-64 extensions on older Rust compilers down to MSRV 1.75 via `build.rs` version detection, plus RISC-V 64 ISA strings), and any unprobed extensions are reported explicitly and treated as forbidden.
+- Wired `host` and `native` into CLI help, all 4 shell completions (`bash`, `zsh`, `fish`, `powershell`), `isa-audit man`, the Linux CI smoke test, `README.md`, and integration tests (`tests/host_detection.rs`).
+
 ## [0.13.0] - 2026-12-05
 
 ### Baseline violation suppression on `isa-audit check`
