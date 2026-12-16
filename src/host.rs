@@ -132,6 +132,7 @@ pub fn detect_host() -> Result<HostCapabilities, String> {
     let mut supported = BTreeSet::new();
     let mut probed = BTreeSet::new();
     let mut sources: Vec<&'static str> = Vec::new();
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut model_name: Option<String> = None;
 
     if probe_std_features(arch, &mut supported, &mut probed) {
