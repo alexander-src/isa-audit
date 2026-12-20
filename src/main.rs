@@ -35,7 +35,7 @@ use isa_audit::explain::{
 };
 use isa_audit::host::{
     detect_host, is_host_target_name, render_host_json, render_host_markdown, render_host_text,
-    HOST_TARGET_ID,
+    render_host_toml, DEFAULT_HOST_PROFILE_NAME, HOST_TARGET_ID,
 };
 use isa_audit::isa::{parse_feature_list, IsaFeature, TargetArch, TargetProfile};
 use isa_audit::manpage::render_manpage;
@@ -95,6 +95,14 @@ struct AuditArgs {
     baseline: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostFormat {
+    Text,
+    Json,
+    Markdown,
+    Toml,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Command {
     Help(HelpTopic),
@@ -146,7 +154,8 @@ enum Command {
         out: Option<PathBuf>,
     },
     Host {
-        format: ReportFormat,
+        format: HostFormat,
+        profile_name: Option<String>,
         out: Option<PathBuf>,
     },
     Profiles {
@@ -411,10 +420,12 @@ USAGE:
 
 Detect the running CPU architecture, supported ISA extensions, and highest
 matching built-in target profile. Use 'isa-audit check --target host <path>'
-(or 'native') to audit binaries directly against this CPU.
+(or 'native') to audit binaries directly against this CPU, or export a frozen
+policy config with '--format toml'.
 
 OPTIONS:
-  -f, --format <text|json|markdown>        Output format (default: text)
+  -f, --format <text|json|markdown|toml>   Output format (default: text)
+  --profile-name <NAME>                    Custom profile name for --format toml (default: host-snapshot)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
 "
@@ -1514,7 +1525,8 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
 }
 
 fn parse_host(rest: &[String]) -> Result<Command, String> {
-    let mut format = ReportFormat::Text;
+    let mut format = HostFormat::Text;
+    let mut profile_name: Option<String> = None;
     let mut out: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -1531,14 +1543,21 @@ fn parse_host(rest: &[String]) -> Result<Command, String> {
             }
             "--format" | "-f" => {
                 let v = take_value(rest, &mut i, "--format", inline)?;
-                format = match parse_format(&v)? {
-                    ReportFormat::Text => ReportFormat::Text,
-                    ReportFormat::Json => ReportFormat::Json,
-                    ReportFormat::Markdown => ReportFormat::Markdown,
+                format = match v.trim().to_ascii_lowercase().as_str() {
+                    "text" | "txt" => HostFormat::Text,
+                    "json" => HostFormat::Json,
+                    "markdown" | "md" => HostFormat::Markdown,
+                    "toml" => HostFormat::Toml,
                     _ => {
-                        return Err("host supports --format text, json, or markdown".to_string());
+                        return Err(
+                            "host supports --format text, json, markdown, or toml".to_string()
+                        );
                     }
                 };
+            }
+            "--profile-name" => {
+                let v = take_value(rest, &mut i, "--profile-name", inline)?;
+                profile_name = Some(v);
             }
             "--out" | "-o" => {
                 out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
@@ -1550,7 +1569,15 @@ fn parse_host(rest: &[String]) -> Result<Command, String> {
         i += 1;
     }
 
-    Ok(Command::Host { format, out })
+    if profile_name.is_some() && format != HostFormat::Toml {
+        return Err("--profile-name requires --format toml".to_string());
+    }
+
+    Ok(Command::Host {
+        format,
+        profile_name,
+        out,
+    })
 }
 
 fn parse_profiles(rest: &[String]) -> Result<Command, String> {
@@ -2490,13 +2517,20 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Host { format, out } => {
+        Command::Host {
+            format,
+            profile_name,
+            out,
+        } => {
             let host = detect_host()?;
             let rendered = match format {
-                ReportFormat::Text => render_host_text(&host),
-                ReportFormat::Json => render_host_json(&host),
-                ReportFormat::Markdown => render_host_markdown(&host),
-                _ => unreachable!(),
+                HostFormat::Text => render_host_text(&host),
+                HostFormat::Json => render_host_json(&host),
+                HostFormat::Markdown => render_host_markdown(&host),
+                HostFormat::Toml => {
+                    let name = profile_name.as_deref().unwrap_or(DEFAULT_HOST_PROFILE_NAME);
+                    render_host_toml(&host, name)?
+                }
             };
             write_output(out.as_deref(), &rendered)?;
             Ok(ExitCode::SUCCESS)

@@ -209,7 +209,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B host");
     let _ = writeln!(
         out,
-        "Detect the running CPU architecture, supported ISA extensions, and highest matching built\\-in profile (text, json, or markdown). Pass \\fB\\-\\-target host\\fR (or \\fBnative\\fR) to \\fBcheck\\fR, or set \\fBtarget = \"host\"\\fR in \\fBisa\\-audit.toml\\fR, to audit binaries directly against the local machine."
+        "Detect the running CPU architecture, supported ISA extensions, and highest matching built\\-in profile (text, json, markdown, or toml with optional \\fB\\-\\-profile\\-name\\fR \\fINAME\\fR to export a frozen \\fBisa\\-audit.toml\\fR fleet profile). Pass \\fB\\-\\-target host\\fR (or \\fBnative\\fR) to \\fBcheck\\fR, or set \\fBtarget = \"host\"\\fR in \\fBisa\\-audit.toml\\fR, to audit binaries directly against the local machine."
     );
 
     let _ = writeln!(out, ".TP");

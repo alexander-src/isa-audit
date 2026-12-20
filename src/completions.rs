@@ -66,6 +66,7 @@ const DIFF_FORMATS: &str = "text json sarif markdown github html junit";
 const BASELINE_DIFF_FORMATS: &str = "text json markdown csv";
 const MATRIX_FORMATS: &str = "text json markdown html csv";
 const PROFILE_FORMATS: &str = "text json markdown";
+const HOST_FORMATS: &str = "text json markdown toml";
 const BENCH_FORMATS: &str = "text json";
 const EXPLAIN_FORMATS: &str = "text json";
 const THEME_NAMES: &str = "auto dark light";
@@ -119,6 +120,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "    local matrix_formats=\"{MATRIX_FORMATS}\"");
     let _ = writeln!(out, "    local profile_formats=\"{PROFILE_FORMATS}\"");
+    let _ = writeln!(out, "    local host_formats=\"{HOST_FORMATS}\"");
     let _ = writeln!(out, "    local bench_formats=\"{BENCH_FORMATS}\"");
     let _ = writeln!(out, "    local explain_formats=\"{EXPLAIN_FORMATS}\"");
     let _ = writeln!(out, "    local themes=\"{THEME_NAMES}\"");
@@ -185,7 +187,11 @@ fn render_bash(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                host|profiles) COMPREPLY=( $(compgen -W \"$profile_formats\" -- \"$cur\") ) ;;"
+        "                host) COMPREPLY=( $(compgen -W \"$host_formats\" -- \"$cur\") ) ;;"
+    );
+    let _ = writeln!(
+        out,
+        "                profiles) COMPREPLY=( $(compgen -W \"$profile_formats\" -- \"$cur\") ) ;;"
     );
     let _ = writeln!(
         out,
@@ -304,7 +310,7 @@ fn render_bash(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "        host)");
     let _ = writeln!(
         out,
-        "            COMPREPLY=( $(compgen -W \"-f --format -o --out -h --help\" -- \"$cur\") )"
+        "            COMPREPLY=( $(compgen -W \"-f --format --profile-name -o --out -h --help\" -- \"$cur\") )"
     );
     let _ = writeln!(out, "            ;;");
     let _ = writeln!(out, "        profiles)");
@@ -765,7 +771,11 @@ fn render_zsh(profiles: &str, features: &str) -> String {
     let _ = writeln!(out, "                    ;;");
     let _ = writeln!(out, "                host)");
     let _ = writeln!(out, "                    _arguments \\");
-    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({PROFILE_FORMATS})' \\");
+    let _ = writeln!(out, "                        '(-f --format)'{{-f,--format}}'[Output format]:format:({HOST_FORMATS})' \\");
+    let _ = writeln!(
+        out,
+        "                        '--profile-name[Custom profile name for --format toml]:name:' \\"
+    );
     let _ = writeln!(
         out,
         "                        '(-o --out)'{{-o,--out}}'[Write output to file]:file:_files' \\"
@@ -1089,7 +1099,11 @@ fn render_fish(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "complete -c isa-audit -n '__fish_seen_subcommand_from host' -s f -l format -xa '{PROFILE_FORMATS}' -d 'Output format'"
+        "complete -c isa-audit -n '__fish_seen_subcommand_from host' -s f -l format -xa '{HOST_FORMATS}' -d 'Output format'"
+    );
+    let _ = writeln!(
+        out,
+        "complete -c isa-audit -n '__fish_seen_subcommand_from host' -l profile-name -r -d 'Custom profile name for --format toml'"
     );
     let _ = writeln!(
         out,
@@ -1155,6 +1169,7 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     let baseline_diff_formats_arr = ps_string_array(BASELINE_DIFF_FORMATS);
     let matrix_formats_arr = ps_string_array(MATRIX_FORMATS);
     let profile_formats_arr = ps_string_array(PROFILE_FORMATS);
+    let host_formats_arr = ps_string_array(HOST_FORMATS);
     let bench_formats_arr = ps_string_array(BENCH_FORMATS);
     let explain_formats_arr = ps_string_array(EXPLAIN_FORMATS);
     let themes_arr = ps_string_array(THEME_NAMES);
@@ -1188,6 +1203,7 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(out, "    $matrixFormats = @({matrix_formats_arr})");
     let _ = writeln!(out, "    $profileFormats = @({profile_formats_arr})");
+    let _ = writeln!(out, "    $hostFormats = @({host_formats_arr})");
     let _ = writeln!(out, "    $benchFormats = @({bench_formats_arr})");
     let _ = writeln!(out, "    $explainFormats = @({explain_formats_arr})");
     let _ = writeln!(out, "    $themes = @({themes_arr})");
@@ -1248,7 +1264,7 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                'host' {{ $candidates = $profileFormats }}"
+        "                'host' {{ $candidates = $hostFormats }}"
     );
     let _ = writeln!(
         out,
@@ -1304,7 +1320,7 @@ fn render_powershell(profiles: &str, features: &str) -> String {
     );
     let _ = writeln!(
         out,
-        "                'host' {{ $candidates = @('-f', '--format', '-o', '--out', '-h', '--help') }}"
+        "                'host' {{ $candidates = @('-f', '--format', '--profile-name', '-o', '--out', '-h', '--help') }}"
     );
     let _ = writeln!(
         out,

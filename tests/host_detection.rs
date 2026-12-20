@@ -7,7 +7,7 @@ use isa_audit::config::PolicyConfig;
 use isa_audit::host::{
     detect_host, highest_matching_profile, is_host_target_name, parse_linux_cpuinfo_aarch64,
     parse_linux_cpuinfo_riscv64, parse_linux_cpuinfo_x86, render_host_json, render_host_markdown,
-    render_host_text, HostCapabilities,
+    render_host_text, render_host_toml, HostCapabilities, DEFAULT_HOST_PROFILE_NAME,
 };
 use isa_audit::isa::{IsaFeature, TargetArch, TargetProfile};
 
@@ -311,4 +311,132 @@ fn host_capabilities_parsers_and_unprobed_reporting() {
     assert!(parse_linux_cpuinfo_x86("no flags here").is_none());
     assert!(parse_linux_cpuinfo_aarch64("no features here").is_none());
     assert!(parse_linux_cpuinfo_riscv64("no isa here").is_none());
+}
+
+#[test]
+fn render_host_toml_round_trips_exact_feature_sets_and_rejects_bad_profile_names() {
+    // 1. x86-64 with extra features above v1 + quotes/newlines in CPU model.
+    let mut supported = BTreeSet::new();
+    supported.insert(IsaFeature::Sse3);
+    supported.insert(IsaFeature::Aes);
+    let probed = supported.clone();
+    let caps = HostCapabilities::from_sets(
+        TargetArch::X86_64,
+        "linux",
+        Some("Custom \"Box\"\nModel".to_string()),
+        "synthetic",
+        supported,
+        probed,
+    );
+
+    let toml = render_host_toml(&caps, DEFAULT_HOST_PROFILE_NAME).unwrap();
+    let parsed = PolicyConfig::parse(&toml).unwrap();
+    assert_eq!(parsed.custom_target.as_deref(), Some("host-snapshot"));
+    let prof = parsed.get_custom_profile("host-snapshot").unwrap();
+    assert_eq!(prof.arch, TargetArch::X86_64);
+    assert_eq!(prof.allowed_features, caps.supported);
+    assert_eq!(prof.forbidden_features(), caps.forbidden_features());
+
+    // 2. AArch64 baseline-only (empty extra_features -> no allow line needed).
+    let arm_caps = HostCapabilities::from_sets(
+        TargetArch::AArch64,
+        "linux",
+        None,
+        "synthetic",
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    let arm_toml = render_host_toml(&arm_caps, "arm_fleet_01").unwrap();
+    assert!(!arm_toml.contains("allow ="));
+    let arm_parsed = PolicyConfig::parse(&arm_toml).unwrap();
+    let arm_prof = arm_parsed.get_custom_profile("arm_fleet_01").unwrap();
+    assert_eq!(arm_prof.allowed_features, arm_caps.supported);
+    assert_eq!(arm_prof.forbidden_features(), arm_caps.forbidden_features());
+
+    // 3. Invalid and reserved profile names are rejected cleanly.
+    for bad in [
+        "",
+        "  ",
+        "-leading",
+        "has space",
+        "host",
+        "NATIVE",
+        "x86-64-v3",
+        "graviton3",
+    ] {
+        assert!(
+            render_host_toml(&caps, bad).is_err(),
+            "expected error for profile name {bad:?}"
+        );
+    }
+
+    // 4. Live CLI round-trip: `host --format toml --profile-name my-box -o ...` -> `profiles -c` & `check -c`.
+    let dir = temp_dir("toml_cli");
+    let cfg_path = dir.join("captured.toml");
+    let out = Command::new(ISA_AUDIT)
+        .args([
+            "host",
+            "--format",
+            "toml",
+            "--profile-name",
+            "my-box",
+            "-o",
+            cfg_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cfg_text = fs::read_to_string(&cfg_path).unwrap();
+    let live_parsed = PolicyConfig::parse(&cfg_text).unwrap();
+    let live_host = detect_host().unwrap();
+    let live_prof = live_parsed.get_custom_profile("my-box").unwrap();
+    assert_eq!(live_prof.allowed_features, live_host.supported);
+    assert_eq!(
+        live_prof.forbidden_features(),
+        live_host.forbidden_features()
+    );
+
+    let prof_cli = Command::new(ISA_AUDIT)
+        .args(["profiles", "-c", cfg_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(prof_cli.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&prof_cli.stdout).contains("my-box"));
+
+    let (e_machine, nop_bytes): (u16, &[u8]) = match live_host.arch {
+        TargetArch::X86_64 => (62, &[0x90, 0xc3]),
+        TargetArch::AArch64 => (183, &[0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6]),
+        TargetArch::RiscV64 => (243, &[0x13, 0x00, 0x00, 0x00, 0x67, 0x80, 0x00, 0x00]),
+    };
+    let bin_path = dir.join("baseline_elf");
+    fs::write(&bin_path, build_minimal_elf64(e_machine, nop_bytes)).unwrap();
+    let check_cli = Command::new(ISA_AUDIT)
+        .args([
+            "check",
+            "-c",
+            cfg_path.to_str().unwrap(),
+            bin_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        check_cli.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&check_cli.stderr)
+    );
+
+    // 5. --profile-name without --format toml fails with exit code 2.
+    let bad_flag = Command::new(ISA_AUDIT)
+        .args(["host", "--profile-name", "my-box"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_flag.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
 }

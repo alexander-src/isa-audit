@@ -7,12 +7,16 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::str::FromStr;
 
 use crate::isa::{IsaFeature, TargetArch, TargetProfile};
 use crate::report::json_escape;
 
 /// Canonical target name accepted by `--target host` and `target = "host"`.
 pub const HOST_TARGET_ID: &str = "host";
+
+/// Default custom profile name emitted by `isa-audit host --format toml`.
+pub const DEFAULT_HOST_PROFILE_NAME: &str = "host-snapshot";
 
 /// Returns `true` when `raw` refers to the dynamic running-host target (`"host"` or `"native"`).
 pub fn is_host_target_name(raw: &str) -> bool {
@@ -677,6 +681,103 @@ pub fn render_host_markdown(host: &HostCapabilities) -> String {
         );
     }
     out
+}
+
+/// Renders [`HostCapabilities`] as a ready-to-use `isa-audit.toml` policy file defining
+/// `[profiles.<profile_name>]` extending `host.highest_profile` with any extra supported
+/// features, so CI on another machine can audit binaries against this captured host CPU.
+pub fn render_host_toml(host: &HostCapabilities, profile_name: &str) -> Result<String, String> {
+    let norm = validate_host_profile_name(profile_name)?;
+    let mut out = String::new();
+    let _ = writeln!(out, "# Captured by `isa-audit host --format toml`");
+    let _ = writeln!(
+        out,
+        "# Architecture: {} ({}), source: {}",
+        host.arch.as_str(),
+        sanitize_toml_comment(&host.os),
+        sanitize_toml_comment(&host.source)
+    );
+    if let Some(ref model) = host.model_name {
+        let _ = writeln!(out, "# CPU model: {}", sanitize_toml_comment(model));
+    }
+    if !host.unprobed.is_empty() {
+        let unprobed_ids: Vec<&str> = host.unprobed.iter().map(|f| f.id()).collect();
+        let _ = writeln!(
+            out,
+            "# Unprobed features (excluded / treated as forbidden): {}",
+            unprobed_ids.join(", ")
+        );
+    }
+    let _ = writeln!(out, "target = {}", toml_basic_string(&norm));
+    let _ = writeln!(out);
+    let _ = writeln!(out, "[profiles.{norm}]");
+    let _ = writeln!(
+        out,
+        "extends = {}",
+        toml_basic_string(host.highest_profile.id())
+    );
+    let extra = host.extra_features();
+    if !extra.is_empty() {
+        let items: Vec<String> = extra.iter().map(|f| toml_basic_string(f.id())).collect();
+        let _ = writeln!(out, "allow = [{}]", items.join(", "));
+    }
+    let desc = match host.model_name {
+        Some(ref model) => format!(
+            "Captured {} host profile ({})",
+            host.arch.as_str(),
+            sanitize_toml_comment(model)
+        ),
+        None => format!(
+            "Captured {} host profile ({})",
+            host.arch.as_str(),
+            sanitize_toml_comment(&host.os)
+        ),
+    };
+    let _ = writeln!(out, "description = {}", toml_basic_string(&desc));
+    Ok(out)
+}
+
+fn validate_host_profile_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "invalid --profile-name '{raw}' (use ASCII letters, digits, '-' or '_', not starting with '-')"
+        ));
+    }
+    let norm = trimmed.to_ascii_lowercase();
+    if is_host_target_name(&norm) {
+        return Err(format!(
+            "invalid --profile-name '{raw}' ('host' and 'native' are reserved for dynamic runtime detection)"
+        ));
+    }
+    if let Ok(builtin) = TargetProfile::from_str(&norm) {
+        return Err(format!(
+            "invalid --profile-name '{raw}' (collides with built-in target profile '{}')",
+            builtin.id()
+        ));
+    }
+    Ok(norm)
+}
+
+fn sanitize_toml_comment(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\r' | '\n' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn toml_basic_string(raw: &str) -> String {
+    json_escape(raw)
 }
 
 fn write_json_str_array(out: &mut String, key: &str, items: &[&str], trailing_comma: bool) {

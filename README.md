@@ -25,6 +25,7 @@ isa-audit check ./build/libvendor.a --target x86-64-v3 --member "core_*.o" --exc
 
 # Fail CI if any instruction exceeds an x86-64, AArch64, or RISC-V 64 target profile (or the local CPU)
 isa-audit host --format json
+isa-audit host --format toml --profile-name prod-node --out isa-audit.toml
 isa-audit check ./build/app --target host
 isa-audit check ./build/app --target avx-no-fma
 isa-audit check ./build/app --target x86-64-v2 --allow aes,pclmulqdq
