@@ -355,7 +355,7 @@ fn matrix_csv_format_handles_multi_arch_commas_quotes_and_rejects_non_matrix_csv
     assert_eq!(csv_escape("say \"hi\""), "\"say \"\"hi\"\"\"");
     assert_eq!(csv_escape("line1\nline2"), "\"line1\nline2\"");
 
-    // `diff` still rejects `--format csv` with exit 2 (CSV is supported by scan, check, and matrix)
+    // `diff` now supports `--format csv` cleanly (exit 0 when identical, exit 1 on regression)
     let diff_csv = run_cli(&[
         "diff",
         x86_p.to_str().unwrap(),
@@ -363,7 +363,13 @@ fn matrix_csv_format_handles_multi_arch_commas_quotes_and_rejects_non_matrix_csv
         "--format",
         "csv",
     ]);
-    assert_eq!(diff_csv.status.code(), Some(2));
+    assert_eq!(diff_csv.status.code(), Some(0));
+    let diff_csv_out = String::from_utf8_lossy(&diff_csv.stdout);
+    let diff_rows = parse_rfc4180_csv(&diff_csv_out).unwrap();
+    assert_eq!(diff_rows.len(), 2);
+    assert_eq!(diff_rows[0][0], "target");
+    assert_eq!(diff_rows[1][1], "unchanged");
+    assert_eq!(diff_rows[1][13], "false");
 
     let _ = fs::remove_dir_all(&dir);
 }

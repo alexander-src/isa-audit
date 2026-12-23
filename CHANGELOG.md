@@ -2,6 +2,14 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.15.0] - 2026-12-23
+
+### Strict RFC 4180 CSV export for `isa-audit diff`
+
+- Added `render_diff_csv` and `render_dir_diff_csv` (`src/report.rs`) implementing strict RFC 4180 CSV output (`--format csv` / `-f csv`) for single-binary, static-archive, Universal/Fat slice, recursive directory (`-r`), and JSON-baseline-to-directory diffs.
+- Emits deterministic target, status (`regressed`, `improved`, `unchanged`, `added_file`, `removed_file`), architecture, min-profile transitions, instruction counts, semicolon-delimited feature deltas, boolean `regression`, and optional `--by-symbol` attributions, preserving `--fail-on-regression` exit gating and atomic `-o`/`--out` writes.
+- Updated `diff --help`, all 4 shell completions (`bash`, `zsh`, `fish`, `powershell`), the `isa-audit(1)` man page, `README.md`, and integration tests (`tests/init_and_matrix_csv.rs`, `tests/diff_csv.rs`).
+
 ## [0.14.0] - 2026-12-16
 
 ### Native host CPU detection (`isa-audit host` and `--target host`)

@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use crate::isa::{IsaFeature, TargetArch, TargetProfile};
 
-const MAN_DATE: &str = "2026-12-03";
+const MAN_DATE: &str = "2026-12-23";
 
 fn escape_roff(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -410,7 +410,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-f \", \" \\-\\-format \" \" \\fIFORMAT\\fR");
     let _ = writeln!(
         out,
-        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, \\fBjunit\\fR, and \\fBcsv\\fR for \\fBscan\\fR and \\fBcheck\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR, \\fBgithub\\fR, \\fBhtml\\fR, and \\fBjunit\\fR for \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR, and \\fBcsv\\fR for \\fBmatrix\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
+        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, \\fBjunit\\fR, and \\fBcsv\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR, and \\fBcsv\\fR for \\fBmatrix\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
     );
 
     let _ = writeln!(out, ".TP");
@@ -586,7 +586,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B csv");
     let _ = writeln!(
         out,
-        "Strict RFC 4180 CSV output for \\fBscan\\fR, \\fBcheck\\fR (columns: \\fBpath\\fR, \\fBarch\\fR, \\fBcontainer\\fR, \\fBprofile\\fR, \\fBstatus\\fR, \\fBmin_profile\\fR, \\fBtotal_insns\\fR, \\fBnon_baseline_insns\\fR, \\fBfeatures\\fR, and \\fBviolation_count\\fR), \\fBbaseline\\-diff\\fR, and \\fBmatrix\\fR (\\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells) for DuckDB, pandas, CI ingestion, and spreadsheets."
+        "Strict RFC 4180 CSV output for \\fBscan\\fR, \\fBcheck\\fR (columns: \\fBpath\\fR, \\fBarch\\fR, \\fBcontainer\\fR, \\fBprofile\\fR, \\fBstatus\\fR, \\fBmin_profile\\fR, \\fBtotal_insns\\fR, \\fBnon_baseline_insns\\fR, \\fBfeatures\\fR, and \\fBviolation_count\\fR), \\fBdiff\\fR (single\\-binary, recursive directory, and snapshot diffs), \\fBbaseline\\-diff\\fR, and \\fBmatrix\\fR (\\fBPASS\\fR, \\fBFAIL:<features>\\fR, and \\fBN/A\\fR cells) for DuckDB, pandas, CI ingestion, and spreadsheets."
     );
 
     // CONFIGURATION FILE

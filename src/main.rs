@@ -48,14 +48,15 @@ use isa_audit::report::{
     render_batch_csv, render_batch_github, render_batch_html_with_top_symbols, render_batch_json,
     render_batch_junit, render_batch_markdown_with_top_symbols, render_batch_sarif,
     render_batch_text_with_top_symbols, render_bench_json, render_bench_suite_json,
-    render_bench_suite_text, render_bench_text, render_csv, render_diff_github, render_diff_html,
-    render_diff_json, render_diff_junit, render_diff_markdown, render_diff_sarif, render_diff_text,
-    render_dir_diff_github, render_dir_diff_html, render_dir_diff_json, render_dir_diff_junit,
-    render_dir_diff_markdown, render_dir_diff_sarif, render_dir_diff_text, render_github,
-    render_html, render_json, render_junit, render_markdown, render_profiles_json_with_custom,
-    render_profiles_markdown_with_custom, render_profiles_text_with_custom, render_sarif,
-    render_summary_csv, render_summary_json, render_summary_markdown, render_summary_text,
-    render_text, BenchReport, FleetSummary, ReportFormat,
+    render_bench_suite_text, render_bench_text, render_csv, render_diff_csv, render_diff_github,
+    render_diff_html, render_diff_json, render_diff_junit, render_diff_markdown, render_diff_sarif,
+    render_diff_text, render_dir_diff_csv, render_dir_diff_github, render_dir_diff_html,
+    render_dir_diff_json, render_dir_diff_junit, render_dir_diff_markdown, render_dir_diff_sarif,
+    render_dir_diff_text, render_github, render_html, render_json, render_junit, render_markdown,
+    render_profiles_json_with_custom, render_profiles_markdown_with_custom,
+    render_profiles_text_with_custom, render_sarif, render_summary_csv, render_summary_json,
+    render_summary_markdown, render_summary_text, render_text, BenchReport, FleetSummary,
+    ReportFormat,
 };
 use isa_audit::snapshot::{
     is_json_snapshot_path, load_json_snapshot, parse_json_snapshot, BaselineIndex, JsonSnapshot,
@@ -368,7 +369,7 @@ OPTIONS:
       --ignore <FEAT,...>                              Exclude expected added ISA features from regression failure (repeatable)
       --by-symbol                                      Attribute newly added and removed ISA features to symbols
   -q, --quiet                                          Suppress stdout when exit code is 0
-  -f, --format <text|json|sarif|markdown|github|html|junit>  Output format (default: text)
+  -f, --format <text|json|sarif|markdown|github|html|junit|csv>  Output format (default: text)
   -o, --out <FILE>                                     Write output to FILE instead of stdout
   -s, --section <NAME>                                 Diff only executable section NAME (errors if unmatched)
       --fail-on-regression                             Exit 1 if <after> introduces non-ignored ISA extensions
@@ -1278,14 +1279,7 @@ fn parse_diff(rest: &[String]) -> Result<Command, String> {
             }
             "--format" | "-f" => {
                 let v = take_value(rest, &mut i, "--format", inline)?;
-                let parsed = parse_format(&v)?;
-                if parsed == ReportFormat::Csv {
-                    return Err(
-                        "unsupported diff --format 'csv' (csv output is supported by 'scan', 'check', and 'matrix')"
-                            .to_string(),
-                    );
-                }
-                format = parsed;
+                format = parse_format(&v)?;
             }
             "--out" | "-o" => {
                 out = Some(PathBuf::from(take_value(rest, &mut i, "--out", inline)?));
@@ -1878,7 +1872,7 @@ fn render_single_diff(format: ReportFormat, diff: &DiffReport) -> String {
         ReportFormat::Github => render_diff_github(diff),
         ReportFormat::Html => render_diff_html(diff),
         ReportFormat::Junit => render_diff_junit(diff),
-        ReportFormat::Csv => unreachable!(),
+        ReportFormat::Csv => render_diff_csv(diff),
     }
 }
 
@@ -1891,7 +1885,7 @@ fn render_multi_diff(format: ReportFormat, diff: &DirDiffReport) -> String {
         ReportFormat::Github => render_dir_diff_github(diff),
         ReportFormat::Html => render_dir_diff_html(diff),
         ReportFormat::Junit => render_dir_diff_junit(diff),
-        ReportFormat::Csv => unreachable!(),
+        ReportFormat::Csv => render_dir_diff_csv(diff),
     }
 }
 

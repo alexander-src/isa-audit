@@ -62,7 +62,7 @@ const SUBCOMMANDS: &[&str] = &[
 ];
 
 const AUDIT_FORMATS: &str = "text json sarif markdown github html junit csv";
-const DIFF_FORMATS: &str = "text json sarif markdown github html junit";
+const DIFF_FORMATS: &str = "text json sarif markdown github html junit csv";
 const BASELINE_DIFF_FORMATS: &str = "text json markdown csv";
 const MATRIX_FORMATS: &str = "text json markdown html csv";
 const PROFILE_FORMATS: &str = "text json markdown";

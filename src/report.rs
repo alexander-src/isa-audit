@@ -2370,6 +2370,114 @@ pub fn render_dir_diff_sarif(report: &DirDiffReport) -> String {
     out
 }
 
+fn format_diff_symbols_csv(diff: &DiffReport) -> String {
+    let mut items: Vec<String> = Vec::new();
+    for (prefix, map) in [("+", &diff.added_by_symbol), ("-", &diff.removed_by_symbol)] {
+        if let Some(sym_map) = map {
+            for (feat, syms) in sym_map {
+                for s in syms {
+                    let sym_name = match &s.member {
+                        Some(m) => format!("{m}::{}", s.symbol),
+                        None => s.symbol.clone(),
+                    };
+                    items.push(format!("{prefix}{}:{sym_name}({})", feat.id(), s.count));
+                }
+            }
+        }
+    }
+    items.join(";")
+}
+
+fn write_diff_csv_row(out: &mut String, target: &str, diff: &DiffReport) {
+    let status = if diff.has_regression() {
+        "regressed"
+    } else if diff.is_improved() {
+        "improved"
+    } else {
+        "unchanged"
+    };
+    let added: String = diff
+        .added_features
+        .iter()
+        .map(|f| f.id())
+        .collect::<Vec<_>>()
+        .join(";");
+    let removed: String = diff
+        .removed_features
+        .iter()
+        .map(|f| f.id())
+        .collect::<Vec<_>>()
+        .join(";");
+    let ignored: String = diff
+        .ignored_added_features
+        .iter()
+        .map(|f| f.id())
+        .collect::<Vec<_>>()
+        .join(";");
+    let feature_deltas: String = diff
+        .deltas
+        .iter()
+        .filter(|d| {
+            d.delta != 0
+                || diff.added_features.contains(&d.feature)
+                || diff.removed_features.contains(&d.feature)
+                || diff.ignored_added_features.contains(&d.feature)
+        })
+        .map(|d| format!("{}:{}:{}:{:+}", d.feature.id(), d.before, d.after, d.delta))
+        .collect::<Vec<_>>()
+        .join(";");
+    let symbols = format_diff_symbols_csv(diff);
+
+    let _ = writeln!(
+        out,
+        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        csv_escape(target),
+        status,
+        csv_escape(diff.arch.as_str()),
+        csv_escape(&diff.before_path),
+        csv_escape(&diff.after_path),
+        csv_escape(diff.before_min_profile),
+        csv_escape(diff.after_min_profile),
+        diff.before_instructions,
+        diff.after_instructions,
+        csv_escape(&added),
+        csv_escape(&removed),
+        csv_escape(&ignored),
+        csv_escape(&feature_deltas),
+        diff.has_regression(),
+        csv_escape(&symbols),
+    );
+}
+
+const DIFF_CSV_HEADER: &str = "target,status,arch,before_path,after_path,before_min_profile,after_min_profile,before_insns,after_insns,added_features,removed_features,ignored_features,feature_deltas,regression,symbols\n";
+
+/// Renders a strict RFC 4180 CSV report for a single binary or archive ISA diff.
+pub fn render_diff_csv(diff: &DiffReport) -> String {
+    let mut out = String::with_capacity(256);
+    out.push_str(DIFF_CSV_HEADER);
+    write_diff_csv_row(&mut out, &diff.after_path, diff);
+    out
+}
+
+/// Renders a strict RFC 4180 CSV report for a directory-to-directory or batch ISA diff.
+pub fn render_dir_diff_csv(report: &DirDiffReport) -> String {
+    let rows = report.matched.len() + report.added_files.len() + report.removed_files.len();
+    let mut out = String::with_capacity(192 + rows * 160);
+    out.push_str(DIFF_CSV_HEADER);
+    for entry in &report.matched {
+        write_diff_csv_row(&mut out, &entry.rel_path, &entry.diff);
+    }
+    for rel in &report.added_files {
+        let escaped = csv_escape(rel);
+        let _ = writeln!(out, "{escaped},added_file,,,{escaped},,,,,,,,,,false,");
+    }
+    for rel in &report.removed_files {
+        let escaped = csv_escape(rel);
+        let _ = writeln!(out, "{escaped},removed_file,,{escaped},,,,,,,,,,,false,");
+    }
+    out
+}
+
 /// Renders GitHub Actions workflow annotations (`::error` / `::notice`) for a directory diff.
 pub fn render_dir_diff_github(report: &DirDiffReport) -> String {
     let mut out = String::new();
@@ -4253,5 +4361,104 @@ mod tests {
         let batch_md = render_batch_markdown(&[rep], 0, 10);
         assert!(batch_md
             .contains("- Policy status: **PASS** (forbid: `avx2`, violations: 0, suppressed: 3)"));
+    }
+
+    #[test]
+    fn diff_csv_renders_regression_improvement_and_dir_diff_rows() {
+        use crate::diff::{
+            DiffReport, DirDiffEntry, DirDiffReport, FeatureDelta, SymbolFeatureAttribution,
+        };
+
+        let mut added_by_symbol = BTreeMap::new();
+        added_by_symbol.insert(
+            IsaFeature::Avx2,
+            vec![SymbolFeatureAttribution {
+                member: Some("vec.o".to_string()),
+                symbol: "fast_mix,v2".to_string(),
+                section: ".text".to_string(),
+                count: 4,
+            }],
+        );
+        let reg_diff = DiffReport {
+            arch: TargetArch::X86_64,
+            before_path: "old/app.elf".to_string(),
+            after_path: "new/app,1.elf".to_string(),
+            before_min_profile: "x86-64-v2",
+            after_min_profile: "x86-64-v3",
+            before_instructions: 100,
+            after_instructions: 112,
+            deltas: vec![FeatureDelta {
+                feature: IsaFeature::Avx2,
+                before: 0,
+                after: 4,
+                delta: 4,
+            }],
+            added_features: BTreeSet::from([IsaFeature::Avx2]),
+            ignored_added_features: BTreeSet::new(),
+            removed_features: BTreeSet::new(),
+            added_by_symbol: Some(added_by_symbol),
+            removed_by_symbol: None,
+        };
+        let single_csv = render_diff_csv(&reg_diff);
+        let mut lines = single_csv.lines();
+        assert_eq!(
+            lines.next().unwrap(),
+            "target,status,arch,before_path,after_path,before_min_profile,after_min_profile,before_insns,after_insns,added_features,removed_features,ignored_features,feature_deltas,regression,symbols"
+        );
+        let row = lines.next().unwrap();
+        assert!(row.starts_with("\"new/app,1.elf\",regressed,x86-64,old/app.elf,\"new/app,1.elf\",x86-64-v2,x86-64-v3,100,112,avx2,,,avx2:0:4:+4,true,"));
+        assert!(row.contains("\"+avx2:vec.o::fast_mix,v2(4)\""));
+
+        let imp_diff = DiffReport {
+            arch: TargetArch::X86_64,
+            before_path: "old/lib.a".to_string(),
+            after_path: "new/lib.a".to_string(),
+            before_min_profile: "x86-64-v3",
+            after_min_profile: "x86-64-v2",
+            before_instructions: 80,
+            after_instructions: 70,
+            deltas: vec![FeatureDelta {
+                feature: IsaFeature::Avx2,
+                before: 3,
+                after: 0,
+                delta: -3,
+            }],
+            added_features: BTreeSet::new(),
+            ignored_added_features: BTreeSet::new(),
+            removed_features: BTreeSet::from([IsaFeature::Avx2]),
+            added_by_symbol: None,
+            removed_by_symbol: None,
+        };
+        let dir_rep = DirDiffReport {
+            before_dir: "old".to_string(),
+            after_dir: "new".to_string(),
+            matched: vec![
+                DirDiffEntry {
+                    rel_path: "app,1.elf".to_string(),
+                    diff: reg_diff,
+                },
+                DirDiffEntry {
+                    rel_path: "lib.a".to_string(),
+                    diff: imp_diff,
+                },
+            ],
+            added_files: vec!["extra.so".to_string()],
+            removed_files: vec!["legacy.so".to_string()],
+            skipped_non_elf: 0,
+            excluded: 0,
+        };
+        let dir_csv = render_dir_diff_csv(&dir_rep);
+        let dir_lines: Vec<&str> = dir_csv.lines().collect();
+        assert_eq!(dir_lines.len(), 5);
+        assert!(dir_lines[2].contains("lib.a,improved,x86-64"));
+        assert!(dir_lines[2].contains(",avx2,,avx2:3:0:-3,false,"));
+        assert_eq!(
+            dir_lines[3],
+            "extra.so,added_file,,,extra.so,,,,,,,,,,false,"
+        );
+        assert_eq!(
+            dir_lines[4],
+            "legacy.so,removed_file,,legacy.so,,,,,,,,,,,false,"
+        );
     }
 }
