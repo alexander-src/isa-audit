@@ -2,6 +2,14 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.16.0] - 2026-12-28
+
+### Markdown and RFC 4180 CSV export for `isa-audit bench` and `isa-audit profiles`
+
+- Added `render_bench_markdown`, `render_bench_suite_markdown`, `render_bench_csv`, and `render_bench_suite_csv` (`src/report.rs`) supporting `--format markdown` (`md`) and `--format csv` across both single-target binary/archive benchmarks and `--arch all` synthetic suites.
+- Added `render_profiles_csv` and `render_profiles_csv_with_custom` (`src/report.rs`) supporting `--format csv` on `isa-audit profiles` (exporting `built-in` and custom `[profiles.<name>]` rows with semicolon-delimited aliases and features).
+- Updated CLI help (`src/main.rs`), all 4 shell completions (`bash`, `zsh`, `fish`, `powershell`), `isa-audit(1)` man page (`src/manpage.rs`), `action.yml`, `README.md`, and unit and CLI integration tests (`tests/init_and_matrix_csv.rs`).
+
 ## [0.15.0] - 2026-12-23
 
 ### Strict RFC 4180 CSV export for `isa-audit diff`

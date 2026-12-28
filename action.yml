@@ -8,7 +8,7 @@ branding:
 
 inputs:
   version:
-    description: 'Release version tag to install (e.g. v0.15.0 or latest)'
+    description: 'Release version tag to install (e.g. v0.16.0 or latest)'
     required: false
     default: 'latest'
   command:
@@ -96,7 +96,7 @@ inputs:
     required: false
     default: 'true'
   format:
-    description: 'Primary console output format (text, json, sarif, markdown, github, html, junit)'
+    description: 'Primary console output format (text, json, sarif, markdown, github, html, junit, csv)'
     required: false
     default: 'github'
   sarif-file:

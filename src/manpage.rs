@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use crate::isa::{IsaFeature, TargetArch, TargetProfile};
 
-const MAN_DATE: &str = "2026-12-23";
+const MAN_DATE: &str = "2026-12-28";
 
 fn escape_roff(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -202,7 +202,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B bench");
     let _ = writeln!(
         out,
-        "Benchmark decoding throughput (MiB/s, million instructions per second, and ns/insn) over an ELF64/Mach\\-O/PE32+ binary or \\&.a archive, or run deterministic synthetic multi\\-architecture benchmarks with \\fB\\-\\-arch x86\\-64|aarch64|riscv64|all\\fR when no path is given."
+        "Benchmark decoding throughput (MiB/s, million instructions per second, and ns/insn) over an ELF64/Mach\\-O/PE32+ binary or \\&.a archive, or run deterministic synthetic multi\\-architecture benchmarks with \\fB\\-\\-arch x86\\-64|aarch64|riscv64|all\\fR when no path is given (\\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, or \\fBcsv\\fR)."
     );
 
     let _ = writeln!(out, ".TP");
@@ -216,7 +216,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B profiles");
     let _ = writeln!(
         out,
-        "List all built\\-in x86\\-64, AArch64, and RISC\\-V 64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, or markdown format. Pass \\fB\\-c\\fR/\\fB\\-\\-config\\fR to include custom \\fB[profiles.<name>]\\fR definitions from an \\fBisa\\-audit.toml\\fR file."
+        "List all built\\-in x86\\-64, AArch64, and RISC\\-V 64 target profiles, their CLI aliases, and their allowed ISA extensions in text, json, markdown, or csv format. Pass \\fB\\-c\\fR/\\fB\\-\\-config\\fR to include custom \\fB[profiles.<name>]\\fR definitions from an \\fBisa\\-audit.toml\\fR file."
     );
 
     let _ = writeln!(out, ".TP");
@@ -410,7 +410,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".BR \\-f \", \" \\-\\-format \" \" \\fIFORMAT\\fR");
     let _ = writeln!(
         out,
-        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, \\fBjunit\\fR, and \\fBcsv\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR, and \\fBcsv\\fR for \\fBmatrix\\fR; \\fBtext\\fR, \\fBjson\\fR, and \\fBmarkdown\\fR for \\fBprofiles\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBbench\\fR and \\fBexplain\\fR."
+        "Select output format. Supported values are \\fBtext\\fR (default), \\fBjson\\fR, \\fBsarif\\fR, \\fBmarkdown\\fR (alias \\fBmd\\fR), \\fBgithub\\fR, \\fBhtml\\fR, \\fBjunit\\fR, and \\fBcsv\\fR for \\fBscan\\fR, \\fBcheck\\fR, and \\fBdiff\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, \\fBhtml\\fR, and \\fBcsv\\fR for \\fBmatrix\\fR; \\fBtext\\fR, \\fBjson\\fR, \\fBmarkdown\\fR, and \\fBcsv\\fR for \\fBprofiles\\fR and \\fBbench\\fR; and \\fBtext\\fR or \\fBjson\\fR for \\fBexplain\\fR."
     );
 
     let _ = writeln!(out, ".TP");

@@ -65,10 +65,11 @@ isa-audit scan ./build/app --by-symbol --top-symbols 20 --format html --out isa-
 isa-audit check ./build/libvendor.a --target x86-64-v3 --format junit --out isa-junit.xml
 isa-audit check ./build/app --forbid fma3,avx2,avx512 --format sarif --out isa.sarif
 isa-audit bench ./build/app --iterations 50 --section .text --format json
-isa-audit bench --arch all --iterations 20 --format json
+isa-audit bench --arch all --iterations 20 --format csv --out bench.csv
 
 # Inspect built-in profiles, look up CPU generations and compiler flags, or emit completions/manpage
 isa-audit profiles --format markdown
+isa-audit profiles -c isa-audit.toml --format csv --out profiles.csv
 isa-audit explain avx512bf16
 isa-audit explain graviton3 --format json
 isa-audit explain --list
@@ -84,9 +85,9 @@ Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, archi
 Use the composite action (`action.yml`) in CI to verify release checksums against `SHA256SUMS.txt`, enforce target profiles, and emit GitHub annotations, step summaries, SARIF, HTML, JUnit XML, or JSON reports:
 
 ```yaml
-- uses: alexander-src/isa-audit@v0.15.0
+- uses: alexander-src/isa-audit@v0.16.0
   with:
-    version: v0.15.0
+    version: v0.16.0
     paths: ./target/release/my-app
     target: x86-64-v3
     by-symbol: 'true'

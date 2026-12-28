@@ -242,6 +242,26 @@ fn starter_config_roundtrips_through_parser_and_cli_commands() {
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("prod-fleet"));
 
+    let out = run_cli(&["profiles", "-c", cfg_str, "--format", "csv"]);
+    assert_eq!(out.status.code(), Some(0));
+    let prof_csv = String::from_utf8_lossy(&out.stdout);
+    let prof_rows = parse_rfc4180_csv(&prof_csv).expect("valid profiles RFC 4180 CSV");
+    assert_eq!(prof_rows[0][0], "source");
+    assert!(prof_rows
+        .iter()
+        .any(|r| r[0] == "custom" && r[1] == "prod-fleet" && r[4] == "x86-64-v3"));
+
+    let out = run_cli(&["bench", "--arch", "all", "-n", "2", "--format", "csv"]);
+    assert_eq!(out.status.code(), Some(0));
+    let bench_csv = String::from_utf8_lossy(&out.stdout);
+    let bench_rows = parse_rfc4180_csv(&bench_csv).expect("valid bench RFC 4180 CSV");
+    assert_eq!(bench_rows.len(), 4);
+    assert_eq!(bench_rows[0][0], "arch");
+
+    let out = run_cli(&["bench", "--arch", "x86-64", "-n", "2", "--format", "md"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("### isa-audit benchmark"));
+
     let out = run_cli(&["explain", "prod-fleet", "-c", cfg_str]);
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("extends       : x86-64-v3"));

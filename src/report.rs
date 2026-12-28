@@ -1826,6 +1826,73 @@ pub fn render_profiles_markdown_with_custom(custom: &[CustomProfile]) -> String 
     out
 }
 
+fn write_profiles_csv_row(out: &mut String, cols: [&str; 7]) {
+    let [source, profile, arch, aliases, extends, description, features] = cols;
+    let _ = writeln!(
+        out,
+        "{},{},{},{},{},{},{}",
+        csv_escape(source),
+        csv_escape(profile),
+        csv_escape(arch),
+        csv_escape(aliases),
+        csv_escape(extends),
+        csv_escape(description),
+        csv_escape(features),
+    );
+}
+
+const PROFILES_CSV_HEADER: &str = "source,profile,arch,aliases,extends,description,features\n";
+
+/// Renders all built-in microarchitecture target profiles as strict RFC 4180 CSV.
+pub fn render_profiles_csv() -> String {
+    render_profiles_csv_with_custom(&[])
+}
+
+/// Renders built-in target profiles plus optional custom config profiles as strict RFC 4180 CSV.
+pub fn render_profiles_csv_with_custom(custom: &[CustomProfile]) -> String {
+    let mut out = String::with_capacity(2048);
+    out.push_str(PROFILES_CSV_HEADER);
+    for (arch_name, profiles) in [
+        ("x86-64", TargetProfile::X86_64_ALL),
+        ("aarch64", TargetProfile::AARCH64_ALL),
+        ("riscv64", TargetProfile::RISCV64_ALL),
+    ] {
+        for &profile in profiles {
+            let aliases = profile.aliases().join(";");
+            let allowed = profile.allowed_features();
+            let features: Vec<&str> = allowed.iter().map(|f| f.id()).collect();
+            write_profiles_csv_row(
+                &mut out,
+                [
+                    "built-in",
+                    profile.id(),
+                    arch_name,
+                    &aliases,
+                    "",
+                    profile.description(),
+                    &features.join(";"),
+                ],
+            );
+        }
+    }
+    for profile in custom {
+        let features: Vec<&str> = profile.allowed_features.iter().map(|f| f.id()).collect();
+        write_profiles_csv_row(
+            &mut out,
+            [
+                "custom",
+                &profile.name,
+                profile.arch.as_str(),
+                "",
+                profile.extends.as_deref().unwrap_or(""),
+                &profile.description,
+                &features.join(";"),
+            ],
+        );
+    }
+    out
+}
+
 fn gh_escape_prop(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -3611,6 +3678,102 @@ pub fn render_bench_suite_json(results: &[BenchReport]) -> String {
     out
 }
 
+fn fmt_finite(val: f64, decimals: usize) -> String {
+    if val.is_finite() {
+        format!("{val:.decimals$}")
+    } else {
+        String::new()
+    }
+}
+
+fn write_bench_csv_row(out: &mut String, b: &BenchReport) {
+    let arch = b.arch.as_deref().unwrap_or("");
+    let section = b.section_filter.as_deref().unwrap_or("");
+    let insns_per_sec = if b.m_insns_per_sec.is_finite() {
+        b.m_insns_per_sec * 1_000_000.0
+    } else {
+        f64::NAN
+    };
+    let _ = writeln!(
+        out,
+        "{},{},{},{},{},{},{},{},{},{},{}",
+        csv_escape(arch),
+        csv_escape(&b.path),
+        csv_escape(section),
+        b.executable_bytes,
+        b.instructions_per_pass,
+        b.iterations,
+        fmt_finite(b.elapsed_secs, 6),
+        fmt_finite(b.mib_per_sec, 2),
+        fmt_finite(insns_per_sec, 2),
+        fmt_finite(b.m_insns_per_sec, 2),
+        fmt_finite(b.ns_per_insn, 2),
+    );
+}
+
+const BENCH_CSV_HEADER: &str = "arch,path,section,executable_bytes,instructions_per_pass,iterations,elapsed_secs,mib_per_sec,insns_per_sec,m_insns_per_sec,ns_per_insn\n";
+
+/// Renders benchmark results as GitHub-flavored Markdown.
+pub fn render_bench_markdown(bench: &BenchReport) -> String {
+    render_bench_table_markdown("isa-audit benchmark", std::slice::from_ref(bench))
+}
+
+/// Renders multi-architecture benchmark suite results as GitHub-flavored Markdown.
+pub fn render_bench_suite_markdown(results: &[BenchReport]) -> String {
+    render_bench_table_markdown("isa-audit multi-architecture benchmark", results)
+}
+
+fn render_bench_table_markdown(heading: &str, results: &[BenchReport]) -> String {
+    let mut out = String::with_capacity(512 + results.len() * 120);
+    let _ = writeln!(out, "### {heading}\n");
+    let _ = writeln!(
+        out,
+        "| Arch | Target | Section | Bytes | Insns/Pass | Iterations | Elapsed (s) | MiB/s | M insns/s | ns/insn |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
+    for r in results {
+        let arch = r.arch.as_deref().unwrap_or("-");
+        let section = r.section_filter.as_deref().unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            md_cell(arch),
+            md_code_span(&r.path),
+            md_code_span(section),
+            r.executable_bytes,
+            r.instructions_per_pass,
+            r.iterations,
+            fmt_finite(r.elapsed_secs, 4),
+            fmt_finite(r.mib_per_sec, 2),
+            fmt_finite(r.m_insns_per_sec, 2),
+            fmt_finite(r.ns_per_insn, 2),
+        );
+    }
+    out
+}
+
+/// Renders single-target benchmark results as strict RFC 4180 CSV.
+pub fn render_bench_csv(bench: &BenchReport) -> String {
+    render_bench_suite_csv(std::slice::from_ref(bench))
+}
+
+/// Renders multi-architecture benchmark suite results (`bench --arch all`) as strict RFC 4180 CSV.
+pub fn render_bench_suite_csv(results: &[BenchReport]) -> String {
+    let mut out = String::with_capacity(256 + results.len() * 128);
+    out.push_str(BENCH_CSV_HEADER);
+    for r in results {
+        write_bench_csv_row(&mut out, r);
+    }
+    out
+}
+
+fn md_cell(raw: &str) -> String {
+    raw.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -4460,5 +4623,44 @@ mod tests {
             dir_lines[4],
             "legacy.so,removed_file,,legacy.so,,,,,,,,,,,false,"
         );
+    }
+
+    #[test]
+    fn renders_profiles_csv_and_bench_markdown_and_csv_cleanly() {
+        let custom = vec![CustomProfile {
+            name: "fleet,v1|test".to_string(),
+            arch: TargetArch::X86_64,
+            extends: Some("x86-64-v3".to_string()),
+            allow: BTreeSet::from([IsaFeature::Avx2]),
+            forbid: BTreeSet::new(),
+            allowed_features: BTreeSet::from([IsaFeature::Avx2]),
+            description: "node \"alpha\"".to_string(),
+        }];
+        let p_csv = render_profiles_csv_with_custom(&custom);
+        assert!(p_csv.starts_with("source,profile,arch,aliases,extends,description,features\n"));
+        assert!(p_csv.contains("built-in,x86-64-v3,x86-64,"));
+        assert!(p_csv
+            .contains("custom,\"fleet,v1|test\",x86-64,,x86-64-v3,\"node \"\"alpha\"\"\",avx2"));
+
+        let bench = BenchReport {
+            path: "bin|\"a,1\"".to_string(),
+            arch: Some("x86-64".to_string()),
+            section_filter: Some(".text".to_string()),
+            executable_bytes: 1024,
+            instructions_per_pass: 256,
+            iterations: 5,
+            elapsed_secs: 0.25,
+            mib_per_sec: 120.5,
+            m_insns_per_sec: 50.25,
+            ns_per_insn: 19.9,
+        };
+        let md = render_bench_markdown(&bench);
+        assert!(md.contains("### isa-audit benchmark"));
+        assert!(md.contains("| x86-64 |"));
+        let csv = render_bench_csv(&bench);
+        assert!(csv.starts_with("arch,path,section,executable_bytes,"));
+        assert!(csv.contains(
+            "x86-64,\"bin|\"\"a,1\"\"\",.text,1024,256,5,0.250000,120.50,50250000.00,50.25,19.90\n"
+        ));
     }
 }

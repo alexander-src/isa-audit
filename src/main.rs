@@ -47,16 +47,17 @@ use isa_audit::matrix::{
 use isa_audit::report::{
     render_batch_csv, render_batch_github, render_batch_html_with_top_symbols, render_batch_json,
     render_batch_junit, render_batch_markdown_with_top_symbols, render_batch_sarif,
-    render_batch_text_with_top_symbols, render_bench_json, render_bench_suite_json,
+    render_batch_text_with_top_symbols, render_bench_csv, render_bench_json, render_bench_markdown,
+    render_bench_suite_csv, render_bench_suite_json, render_bench_suite_markdown,
     render_bench_suite_text, render_bench_text, render_csv, render_diff_csv, render_diff_github,
     render_diff_html, render_diff_json, render_diff_junit, render_diff_markdown, render_diff_sarif,
     render_diff_text, render_dir_diff_csv, render_dir_diff_github, render_dir_diff_html,
     render_dir_diff_json, render_dir_diff_junit, render_dir_diff_markdown, render_dir_diff_sarif,
     render_dir_diff_text, render_github, render_html, render_json, render_junit, render_markdown,
-    render_profiles_json_with_custom, render_profiles_markdown_with_custom,
-    render_profiles_text_with_custom, render_sarif, render_summary_csv, render_summary_json,
-    render_summary_markdown, render_summary_text, render_text, BenchReport, FleetSummary,
-    ReportFormat,
+    render_profiles_csv_with_custom, render_profiles_json_with_custom,
+    render_profiles_markdown_with_custom, render_profiles_text_with_custom, render_sarif,
+    render_summary_csv, render_summary_json, render_summary_markdown, render_summary_text,
+    render_text, BenchReport, FleetSummary, ReportFormat,
 };
 use isa_audit::snapshot::{
     is_json_snapshot_path, load_json_snapshot, parse_json_snapshot, BaselineIndex, JsonSnapshot,
@@ -408,7 +409,7 @@ USAGE:
 OPTIONS:
   -n, --iterations <N>                         Number of decode passes to time (default: 50)
       --arch <x86-64|aarch64|riscv64|all>      Benchmark synthetic decoder(s) or select a Universal/Fat slice
-  -f, --format <text|json>                     Output format (default: text)
+  -f, --format <text|json|markdown|csv>        Output format (default: text; alias: md)
   -o, --out <FILE>                             Write output to FILE instead of stdout
   -s, --section <NAME>                         Benchmark only executable section NAME (errors if unmatched)
   -h, --help                                   Show this help message
@@ -438,7 +439,7 @@ USAGE:
 
 OPTIONS:
   -c, --config <FILE>                      Include custom [profiles.<name>] definitions from TOML config
-  -f, --format <text|json|markdown>        Output format (default: text)
+  -f, --format <text|json|markdown|csv>    Output format (default: text; alias: md)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
 "
@@ -1476,7 +1477,13 @@ fn parse_bench(rest: &[String]) -> Result<Command, String> {
                 format = match parse_format(&v)? {
                     ReportFormat::Text => ReportFormat::Text,
                     ReportFormat::Json => ReportFormat::Json,
-                    _ => return Err("bench supports --format text or json".to_string()),
+                    ReportFormat::Markdown => ReportFormat::Markdown,
+                    ReportFormat::Csv => ReportFormat::Csv,
+                    _ => {
+                        return Err(
+                            "bench supports --format text, json, markdown, or csv".to_string()
+                        )
+                    }
                 };
             }
             "--out" | "-o" => {
@@ -1600,9 +1607,10 @@ fn parse_profiles(rest: &[String]) -> Result<Command, String> {
                     ReportFormat::Text => ReportFormat::Text,
                     ReportFormat::Json => ReportFormat::Json,
                     ReportFormat::Markdown => ReportFormat::Markdown,
+                    ReportFormat::Csv => ReportFormat::Csv,
                     _ => {
                         return Err(
-                            "profiles supports --format text, json, or markdown".to_string()
+                            "profiles supports --format text, json, markdown, or csv".to_string()
                         );
                     }
                 };
@@ -2401,6 +2409,8 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                         match format {
                             ReportFormat::Text => render_bench_text(&bench),
                             ReportFormat::Json => render_bench_json(&bench),
+                            ReportFormat::Markdown => render_bench_markdown(&bench),
+                            ReportFormat::Csv => render_bench_csv(&bench),
                             _ => unreachable!(),
                         }
                     }
@@ -2409,6 +2419,8 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                         match format {
                             ReportFormat::Text => render_bench_suite_text(&results),
                             ReportFormat::Json => render_bench_suite_json(&results),
+                            ReportFormat::Markdown => render_bench_suite_markdown(&results),
+                            ReportFormat::Csv => render_bench_suite_csv(&results),
                             _ => unreachable!(),
                         }
                     }
@@ -2506,6 +2518,8 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
             let rendered = match format {
                 ReportFormat::Text => render_bench_text(&bench),
                 ReportFormat::Json => render_bench_json(&bench),
+                ReportFormat::Markdown => render_bench_markdown(&bench),
+                ReportFormat::Csv => render_bench_csv(&bench),
                 _ => unreachable!(),
             };
             write_output(out.as_deref(), &rendered)?;
@@ -2542,6 +2556,7 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 ReportFormat::Text => render_profiles_text_with_custom(&custom),
                 ReportFormat::Json => render_profiles_json_with_custom(&custom),
                 ReportFormat::Markdown => render_profiles_markdown_with_custom(&custom),
+                ReportFormat::Csv => render_profiles_csv_with_custom(&custom),
                 _ => unreachable!(),
             };
             write_output(out.as_deref(), &rendered)?;
@@ -3107,6 +3122,16 @@ mod tests {
                 out: None,
             }
         );
+        assert_eq!(
+            parse_args(&sv(&["profiles", "--format=csv"])).unwrap(),
+            Command::Profiles {
+                config: None,
+                format: ReportFormat::Csv,
+                out: None,
+            }
+        );
+        assert!(parse_args(&sv(&["bench", "--arch=all", "--format=csv"])).is_ok());
+        assert!(parse_args(&sv(&["bench", "--arch=x86-64", "--format=markdown"])).is_ok());
         assert!(parse_args(&sv(&["profiles", "--format=github"])).is_err());
         assert!(parse_args(&sv(&["profiles", "extra"])).is_err());
 
