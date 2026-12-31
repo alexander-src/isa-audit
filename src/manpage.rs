@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use crate::isa::{IsaFeature, TargetArch, TargetProfile};
 
-const MAN_DATE: &str = "2026-12-28";
+const MAN_DATE: &str = "2026-12-31";
 
 fn escape_roff(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -223,7 +223,7 @@ pub fn render_manpage() -> String {
     let _ = writeln!(out, ".B explain");
     let _ = writeln!(
         out,
-        "Display a concise systems reference for any tracked x86\\-64, AArch64, or RISC\\-V 64 ISA feature, built\\-in target profile, or custom \\fB[profiles.<name>]\\fR profile (with \\fB\\-c\\fR/\\fB\\-\\-config\\fR). Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
+        "Display a concise systems reference for any tracked x86\\-64, AArch64, or RISC\\-V 64 ISA feature, built\\-in target profile, or custom \\fB[profiles.<name>]\\fR profile (with \\fB\\-c\\fR/\\fB\\-\\-config\\fR) in text, json, markdown, or csv format. Pass \\fB\\-\\-list\\fR to list all documented features and profiles."
     );
 
     let _ = writeln!(out, ".TP");

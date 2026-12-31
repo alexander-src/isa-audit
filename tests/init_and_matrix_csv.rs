@@ -391,5 +391,43 @@ fn matrix_csv_format_handles_multi_arch_commas_quotes_and_rejects_non_matrix_csv
     assert_eq!(diff_rows[1][1], "unchanged");
     assert_eq!(diff_rows[1][13], "false");
 
+    // `explain` supports `--format markdown` and strict RFC 4180 `--format csv` across feature, profile, custom, and --list
+    let explain_md_out = dir.join("explain.md");
+    let explain_md = run_cli(&[
+        "explain",
+        "avx2",
+        "--format",
+        "md",
+        "--out",
+        explain_md_out.to_str().unwrap(),
+    ]);
+    assert_eq!(explain_md.status.code(), Some(0));
+    let explain_md_txt = fs::read_to_string(&explain_md_out).unwrap();
+    assert!(explain_md_txt.contains("### ISA Feature: AVX2 (`avx2`)"));
+    assert!(explain_md_txt.contains("| GCC / Clang | `-mavx2`"));
+
+    let cfg_path = write_file(
+        &dir,
+        "custom.toml",
+        b"target = \"edge\"\n[profiles.edge]\nextends = \"x86-64-v2\"\nallow = [\"aes\"]\ndescription = \"edge, fleet\"\n",
+    );
+    let explain_csv = run_cli(&[
+        "explain",
+        "--list",
+        "-c",
+        cfg_path.to_str().unwrap(),
+        "--format",
+        "csv",
+    ]);
+    assert_eq!(explain_csv.status.code(), Some(0));
+    let explain_csv_out = String::from_utf8_lossy(&explain_csv.stdout);
+    let explain_rows = parse_rfc4180_csv(&explain_csv_out).unwrap();
+    assert_eq!(explain_rows.len(), 1 + 19 + 1 + 73);
+    assert_eq!(explain_rows[0][0], "kind");
+    let edge_row = explain_rows.iter().find(|r| r[1] == "edge").unwrap();
+    assert_eq!(edge_row[0], "custom-profile");
+    assert_eq!(edge_row[4], "x86-64-v2");
+    assert_eq!(edge_row[10], "edge, fleet");
+
     let _ = fs::remove_dir_all(&dir);
 }

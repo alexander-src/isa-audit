@@ -1251,7 +1251,7 @@ pub fn render_diff_json(diff: &DiffReport) -> String {
     out
 }
 
-fn md_code_span(s: &str) -> String {
+pub(crate) fn md_code_span(s: &str) -> String {
     let mut sanitized = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

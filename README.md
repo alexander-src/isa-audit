@@ -72,7 +72,8 @@ isa-audit profiles --format markdown
 isa-audit profiles -c isa-audit.toml --format csv --out profiles.csv
 isa-audit explain avx512bf16
 isa-audit explain graviton3 --format json
-isa-audit explain --list
+isa-audit explain --list --format markdown --out isa-reference.md
+isa-audit explain --list -c isa-audit.toml --format csv --out isa-reference.csv
 isa-audit completions bash --out /etc/bash_completion.d/isa-audit
 isa-audit completions powershell --out isa-audit.ps1
 isa-audit man --out /usr/local/share/man/man1/isa-audit.1
@@ -85,9 +86,9 @@ Exit codes: `0` pass, `1` policy violation or regression, `2` CLI, config, archi
 Use the composite action (`action.yml`) in CI to verify release checksums against `SHA256SUMS.txt`, enforce target profiles, and emit GitHub annotations, step summaries, SARIF, HTML, JUnit XML, or JSON reports:
 
 ```yaml
-- uses: alexander-src/isa-audit@v0.16.0
+- uses: alexander-src/isa-audit@v0.17.0
   with:
-    version: v0.16.0
+    version: v0.17.0
     paths: ./target/release/my-app
     target: x86-64-v3
     by-symbol: 'true'

@@ -29,9 +29,11 @@ use isa_audit::diff::{
     DiffReport, DirDiffReport,
 };
 use isa_audit::explain::{
-    render_explain_custom_profile_json, render_explain_custom_profile_text, render_explain_json,
-    render_explain_list_json_with_custom, render_explain_list_text_with_custom,
-    render_explain_text, resolve_explain_target,
+    render_explain_csv, render_explain_custom_profile_csv, render_explain_custom_profile_json,
+    render_explain_custom_profile_markdown, render_explain_custom_profile_text,
+    render_explain_json, render_explain_list_csv_with_custom, render_explain_list_json_with_custom,
+    render_explain_list_markdown_with_custom, render_explain_list_text_with_custom,
+    render_explain_markdown, render_explain_text, resolve_explain_target,
 };
 use isa_audit::host::{
     detect_host, is_host_target_name, render_host_json, render_host_markdown, render_host_text,
@@ -453,7 +455,7 @@ USAGE:
 OPTIONS:
   -c, --config <FILE>                      Load custom [profiles.<name>] definitions from TOML config
   -l, --list                               List all documented x86-64, AArch64, and RISC-V 64 features and profiles
-  -f, --format <text|json>                 Output format (default: text)
+  -f, --format <text|json|markdown|csv>    Output format (default: text; alias: md)
   -o, --out <FILE>                         Write output to FILE instead of stdout
   -h, --help                               Show this help message
 "
@@ -1675,7 +1677,13 @@ fn parse_explain(rest: &[String]) -> Result<Command, String> {
                 format = match parse_format(&v)? {
                     ReportFormat::Text => ReportFormat::Text,
                     ReportFormat::Json => ReportFormat::Json,
-                    _ => return Err("explain supports --format text or json".to_string()),
+                    ReportFormat::Markdown => ReportFormat::Markdown,
+                    ReportFormat::Csv => ReportFormat::Csv,
+                    _ => {
+                        return Err(
+                            "explain supports --format text, json, markdown, or csv".to_string()
+                        );
+                    }
                 };
             }
             "--out" | "-o" => {
@@ -2578,6 +2586,8 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                 match format {
                     ReportFormat::Text => render_explain_list_text_with_custom(&custom),
                     ReportFormat::Json => render_explain_list_json_with_custom(&custom),
+                    ReportFormat::Markdown => render_explain_list_markdown_with_custom(&custom),
+                    ReportFormat::Csv => render_explain_list_csv_with_custom(&custom),
                     _ => unreachable!(),
                 }
             } else {
@@ -2586,6 +2596,8 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                     match format {
                         ReportFormat::Text => render_explain_custom_profile_text(custom),
                         ReportFormat::Json => render_explain_custom_profile_json(custom),
+                        ReportFormat::Markdown => render_explain_custom_profile_markdown(custom),
+                        ReportFormat::Csv => render_explain_custom_profile_csv(custom),
                         _ => unreachable!(),
                     }
                 } else {
@@ -2593,6 +2605,8 @@ fn exec(cmd: Command) -> Result<ExitCode, String> {
                     match format {
                         ReportFormat::Text => render_explain_text(resolved),
                         ReportFormat::Json => render_explain_json(resolved),
+                        ReportFormat::Markdown => render_explain_markdown(resolved),
+                        ReportFormat::Csv => render_explain_csv(resolved),
                         _ => unreachable!(),
                     }
                 }
@@ -3221,6 +3235,26 @@ mod tests {
                 list: true,
                 format: ReportFormat::Json,
                 out: Some(PathBuf::from("ref.json")),
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["explain", "avx2", "--format=md"])).unwrap(),
+            Command::Explain {
+                config: None,
+                target: Some("avx2".to_string()),
+                list: false,
+                format: ReportFormat::Markdown,
+                out: None,
+            }
+        );
+        assert_eq!(
+            parse_args(&sv(&["explain", "--list", "--format=csv"])).unwrap(),
+            Command::Explain {
+                config: None,
+                target: None,
+                list: true,
+                format: ReportFormat::Csv,
+                out: None,
             }
         );
         assert_eq!(

@@ -2,6 +2,13 @@
 
 All notable changes to `isa-audit` are documented here.
 
+## [0.17.0] - 2026-12-31
+
+### Markdown and RFC 4180 CSV export for `isa-audit explain`
+
+- Added `render_explain_markdown`, `render_explain_custom_profile_markdown`, `render_explain_list_markdown`, `render_explain_list_markdown_with_custom`, `render_explain_csv`, `render_explain_custom_profile_csv`, `render_explain_list_csv`, and `render_explain_list_csv_with_custom` (`src/explain.rs`) supporting `--format markdown` (`md`) and strict RFC 4180 `--format csv` across single ISA features, built-in profiles, custom `[profiles.<name>]` profiles, and `--list` directories.
+- Updated `explain --help` (`src/main.rs`), all 4 shell completions (`src/completions.rs`), `isa-audit(1)` man page (`src/manpage.rs`), `action.yml`, `README.md`, and unit and CLI integration tests (`tests/init_and_matrix_csv.rs`).
+
 ## [0.16.0] - 2026-12-28
 
 ### Markdown and RFC 4180 CSV export for `isa-audit bench` and `isa-audit profiles`

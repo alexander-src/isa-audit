@@ -4,7 +4,8 @@ use std::str::FromStr;
 
 use crate::config::CustomProfile;
 use crate::isa::{infer_min_profile_for_arch, IsaFeature, TargetArch, TargetProfile};
-use crate::report::json_escape;
+use crate::matrix::csv_escape;
+use crate::report::{json_escape, md_code_span};
 
 /// Target resolved by `isa-audit explain <NAME>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1311,6 +1312,367 @@ pub fn render_explain_list_json_with_custom(custom: &[CustomProfile]) -> String 
     out
 }
 
+fn md_cell_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '|' => out.push_str("\\|"),
+            '\r' | '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+const EXPLAIN_CSV_HEADER: &str = "kind,id,label,arch,min_profile_or_extends,aliases_or_instructions,cpu_examples,gcc_clang,rustc,features,description_or_summary\n";
+
+fn write_explain_csv_row(out: &mut String, cols: [&str; 11]) {
+    for (idx, col) in cols.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&csv_escape(col));
+    }
+    out.push('\n');
+}
+
+fn append_feature_csv_row(out: &mut String, feat: IsaFeature) {
+    let info = feature_reference(feat);
+    let gcc_clang = format!(
+        "enable: {}; disable: {}",
+        info.gcc_clang_enable, info.gcc_clang_disable
+    );
+    let rustc = format!(
+        "enable: {}; disable: {}",
+        info.rustc_enable, info.rustc_disable
+    );
+    write_explain_csv_row(
+        out,
+        [
+            "feature",
+            feat.id(),
+            feat.label(),
+            info.arch.as_str(),
+            info.min_profile,
+            info.instructions,
+            info.cpu_examples,
+            &gcc_clang,
+            &rustc,
+            "",
+            info.summary,
+        ],
+    );
+}
+
+fn append_profile_csv_row(out: &mut String, profile: TargetProfile) {
+    let info = profile_reference(profile);
+    let aliases = profile.aliases().join(";");
+    let allowed = profile.allowed_features();
+    let features: Vec<&str> = allowed.iter().map(|f| f.id()).collect();
+    write_explain_csv_row(
+        out,
+        [
+            "profile",
+            profile.id(),
+            profile.id(),
+            info.arch.as_str(),
+            "",
+            &aliases,
+            info.cpu_examples,
+            info.gcc_clang_flag,
+            info.rustc_flag,
+            &features.join(";"),
+            profile.description(),
+        ],
+    );
+}
+
+fn append_custom_profile_csv_row(out: &mut String, profile: &CustomProfile) {
+    let features: Vec<&str> = profile.allowed_features.iter().map(|f| f.id()).collect();
+    write_explain_csv_row(
+        out,
+        [
+            "custom-profile",
+            &profile.name,
+            &profile.name,
+            profile.arch.as_str(),
+            profile.extends.as_deref().unwrap_or(""),
+            "",
+            "",
+            "",
+            "",
+            &features.join(";"),
+            &profile.description,
+        ],
+    );
+}
+
+/// Renders a Markdown reference card for a single built-in feature or profile.
+pub fn render_explain_markdown(target: ExplainTarget) -> String {
+    let mut out = String::new();
+    match target {
+        ExplainTarget::Feature(feat) => {
+            let info = feature_reference(feat);
+            let _ = writeln!(
+                out,
+                "### ISA Feature: {} ({})\n",
+                feat.label(),
+                md_code_span(feat.id())
+            );
+            let _ = writeln!(out, "| Field | Value |");
+            let _ = writeln!(out, "| --- | --- |");
+            let _ = writeln!(out, "| Arch | `{}` |", info.arch.as_str());
+            let _ = writeln!(out, "| Min Profile | {} |", md_code_span(info.min_profile));
+            let _ = writeln!(out, "| Summary | {} |", md_cell_text(info.summary));
+            let _ = writeln!(
+                out,
+                "| Instructions | {} |",
+                md_code_span(info.instructions)
+            );
+            let _ = writeln!(out, "| CPUs | {} |", md_cell_text(info.cpu_examples));
+            let _ = writeln!(
+                out,
+                "| GCC / Clang | {} (disable: {}) |",
+                md_code_span(info.gcc_clang_enable),
+                md_code_span(info.gcc_clang_disable)
+            );
+            let _ = writeln!(
+                out,
+                "| rustc | {} (disable: {}) |",
+                md_code_span(info.rustc_enable),
+                md_code_span(info.rustc_disable)
+            );
+        }
+        ExplainTarget::Profile(profile) => {
+            let info = profile_reference(profile);
+            let aliases = profile.aliases();
+            let allowed = profile.allowed_features();
+            let added = profile_incremental_features(profile);
+            let alias_cell = if aliases.is_empty() {
+                "-".to_string()
+            } else {
+                aliases
+                    .iter()
+                    .map(|a| md_code_span(a))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let added_cell = if added.is_empty() {
+                "none beyond previous profile".to_string()
+            } else {
+                added
+                    .iter()
+                    .map(|f| md_code_span(f.id()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let feat_cell = allowed
+                .iter()
+                .map(|f| md_code_span(f.id()))
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            let _ = writeln!(out, "### Target Profile: {}\n", md_code_span(profile.id()));
+            let _ = writeln!(out, "| Field | Value |");
+            let _ = writeln!(out, "| --- | --- |");
+            let _ = writeln!(out, "| Arch | `{}` |", info.arch.as_str());
+            let _ = writeln!(out, "| Aliases | {alias_cell} |");
+            let _ = writeln!(
+                out,
+                "| Description | {} |",
+                md_cell_text(profile.description())
+            );
+            let _ = writeln!(out, "| Summary | {} |", md_cell_text(info.summary));
+            let _ = writeln!(out, "| CPUs | {} |", md_cell_text(info.cpu_examples));
+            let _ = writeln!(
+                out,
+                "| GCC / Clang | {} |",
+                md_code_span(info.gcc_clang_flag)
+            );
+            let _ = writeln!(out, "| rustc | {} |", md_code_span(info.rustc_flag));
+            let _ = writeln!(out, "| Adds | {added_cell} |");
+            let _ = writeln!(out, "| Features ({}) | {feat_cell} |", allowed.len());
+        }
+    }
+    out
+}
+
+/// Renders a Markdown reference card for a custom profile from `isa-audit.toml`.
+pub fn render_explain_custom_profile_markdown(profile: &CustomProfile) -> String {
+    let mut out = String::new();
+    let allow_cell = if profile.allow.is_empty() {
+        "-".to_string()
+    } else {
+        profile
+            .allow
+            .iter()
+            .map(|f| md_code_span(f.id()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let forbid_cell = if profile.forbid.is_empty() {
+        "-".to_string()
+    } else {
+        profile
+            .forbid
+            .iter()
+            .map(|f| md_code_span(f.id()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let feat_cell = if profile.allowed_features.is_empty() {
+        "-".to_string()
+    } else {
+        profile
+            .allowed_features
+            .iter()
+            .map(|f| md_code_span(f.id()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let ext_cell = profile
+        .extends
+        .as_deref()
+        .map(md_code_span)
+        .unwrap_or_else(|| "-".to_string());
+
+    let _ = writeln!(
+        out,
+        "### Custom Target Profile: {}\n",
+        md_code_span(&profile.name)
+    );
+    let _ = writeln!(out, "| Field | Value |");
+    let _ = writeln!(out, "| --- | --- |");
+    let _ = writeln!(out, "| Arch | `{}` |", profile.arch.as_str());
+    let _ = writeln!(out, "| Extends | {ext_cell} |");
+    let _ = writeln!(
+        out,
+        "| Description | {} |",
+        md_cell_text(&profile.description)
+    );
+    let _ = writeln!(out, "| Allow | {allow_cell} |");
+    let _ = writeln!(out, "| Forbid | {forbid_cell} |");
+    let _ = writeln!(
+        out,
+        "| Features ({}) | {feat_cell} |",
+        profile.allowed_features.len()
+    );
+    out
+}
+
+/// Renders all built-in profiles and ISA features as Markdown tables.
+pub fn render_explain_list_markdown() -> String {
+    render_explain_list_markdown_with_custom(&[])
+}
+
+/// Renders built-in profiles, custom profiles, and ISA features as Markdown tables.
+pub fn render_explain_list_markdown_with_custom(custom: &[CustomProfile]) -> String {
+    let mut out = String::with_capacity(16 * 1024);
+    let _ = writeln!(out, "### isa-audit Explain Reference");
+
+    let _ = writeln!(
+        out,
+        "\n#### Target Profiles ({})\n",
+        TargetProfile::ALL.len()
+    );
+    let _ = writeln!(out, "| ID | Arch | GCC / Clang | rustc | Description |");
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    for &p in TargetProfile::ALL {
+        let info = profile_reference(p);
+        let _ = writeln!(
+            out,
+            "| {} | `{}` | {} | {} | {} |",
+            md_code_span(p.id()),
+            info.arch.as_str(),
+            md_code_span(info.gcc_clang_flag),
+            md_code_span(info.rustc_flag),
+            md_cell_text(p.description())
+        );
+    }
+
+    if !custom.is_empty() {
+        let _ = writeln!(out, "\n#### Custom Profiles ({})\n", custom.len());
+        let _ = writeln!(out, "| ID | Arch | Extends | Description |");
+        let _ = writeln!(out, "| --- | --- | --- | --- |");
+        for p in custom {
+            let ext_cell = p
+                .extends
+                .as_deref()
+                .map(md_code_span)
+                .unwrap_or_else(|| "-".to_string());
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | {} | {} |",
+                md_code_span(&p.name),
+                p.arch.as_str(),
+                ext_cell,
+                md_cell_text(&p.description)
+            );
+        }
+    }
+
+    let _ = writeln!(out, "\n#### ISA Features ({})\n", IsaFeature::ALL.len());
+    let _ = writeln!(
+        out,
+        "| ID | Arch | Min Profile | GCC / Clang | rustc | Summary |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+    for &f in IsaFeature::ALL {
+        let info = feature_reference(f);
+        let _ = writeln!(
+            out,
+            "| {} | `{}` | {} | {} | {} | {} |",
+            md_code_span(f.id()),
+            info.arch.as_str(),
+            md_code_span(info.min_profile),
+            md_code_span(info.gcc_clang_enable),
+            md_code_span(info.rustc_enable),
+            md_cell_text(info.summary)
+        );
+    }
+    out
+}
+
+/// Renders a single built-in feature or profile as strict RFC 4180 CSV.
+pub fn render_explain_csv(target: ExplainTarget) -> String {
+    let mut out = String::with_capacity(512);
+    out.push_str(EXPLAIN_CSV_HEADER);
+    match target {
+        ExplainTarget::Feature(feat) => append_feature_csv_row(&mut out, feat),
+        ExplainTarget::Profile(profile) => append_profile_csv_row(&mut out, profile),
+    }
+    out
+}
+
+/// Renders a custom profile from `isa-audit.toml` as strict RFC 4180 CSV.
+pub fn render_explain_custom_profile_csv(profile: &CustomProfile) -> String {
+    let mut out = String::with_capacity(512);
+    out.push_str(EXPLAIN_CSV_HEADER);
+    append_custom_profile_csv_row(&mut out, profile);
+    out
+}
+
+/// Renders all built-in profiles and ISA features as strict RFC 4180 CSV.
+pub fn render_explain_list_csv() -> String {
+    render_explain_list_csv_with_custom(&[])
+}
+
+/// Renders all built-in profiles, custom profiles, and ISA features as strict RFC 4180 CSV.
+pub fn render_explain_list_csv_with_custom(custom: &[CustomProfile]) -> String {
+    let mut out = String::with_capacity(16 * 1024);
+    out.push_str(EXPLAIN_CSV_HEADER);
+    for &p in TargetProfile::ALL {
+        append_profile_csv_row(&mut out, p);
+    }
+    for p in custom {
+        append_custom_profile_csv_row(&mut out, p);
+    }
+    for &f in IsaFeature::ALL {
+        append_feature_csv_row(&mut out, f);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1431,5 +1793,49 @@ mod tests {
         assert!(list_json.contains("\"id\": \"neoverse-v2\""));
         assert!(list_json.contains("\"id\": \"rv-v\""));
         assert!(list_json.contains("\"id\": \"rva23u64\""));
+    }
+
+    #[test]
+    fn renders_markdown_and_csv_for_features_profiles_custom_and_list() {
+        let feat_md = render_explain_markdown(ExplainTarget::Feature(IsaFeature::Avx2));
+        assert!(feat_md.contains("### ISA Feature: AVX2 (`avx2`)"));
+        assert!(feat_md.contains("| GCC / Clang | `-mavx2` (disable: `-mno-avx2`) |"));
+        assert!(!feat_md.contains('\u{2014}'));
+        assert!(!feat_md.contains('\u{2013}'));
+
+        let prof_md = render_explain_markdown(ExplainTarget::Profile(TargetProfile::X86_64V3));
+        assert!(prof_md.contains("### Target Profile: `x86-64-v3`"));
+        assert!(prof_md.contains("| Aliases | `v3`"));
+
+        let custom = CustomProfile {
+            name: "prod|edge".to_string(),
+            arch: TargetArch::X86_64,
+            extends: Some("x86-64-v2".to_string()),
+            allow: BTreeSet::from([IsaFeature::Aes]),
+            forbid: BTreeSet::new(),
+            allowed_features: BTreeSet::from([IsaFeature::Baseline, IsaFeature::Aes]),
+            description: "custom | edge\nprofile".to_string(),
+        };
+        let custom_md = render_explain_custom_profile_markdown(&custom);
+        assert!(custom_md.contains("### Custom Target Profile: `prod\\|edge`"));
+        assert!(custom_md.contains("| Description | custom \\| edge profile |"));
+
+        let list_md = render_explain_list_markdown_with_custom(std::slice::from_ref(&custom));
+        assert!(list_md.contains("#### Target Profiles (19)"));
+        assert!(list_md.contains("#### Custom Profiles (1)"));
+        assert!(list_md.contains("#### ISA Features (73)"));
+
+        let feat_csv = render_explain_csv(ExplainTarget::Feature(IsaFeature::Avx2));
+        assert!(feat_csv.starts_with(EXPLAIN_CSV_HEADER));
+        assert!(feat_csv.contains("feature,avx2,AVX2,x86-64,x86-64-v3,"));
+
+        let custom_csv = render_explain_custom_profile_csv(&custom);
+        assert!(custom_csv
+            .contains("custom-profile,prod|edge,prod|edge,x86-64,x86-64-v2,,,,,baseline;aes,"));
+        assert!(custom_csv.contains("\"custom | edge\nprofile\""));
+
+        let list_csv = render_explain_list_csv_with_custom(std::slice::from_ref(&custom));
+        assert!(list_csv.contains("\"custom | edge\nprofile\""));
+        assert_eq!(render_explain_list_csv().lines().count(), 1 + 19 + 73);
     }
 }
